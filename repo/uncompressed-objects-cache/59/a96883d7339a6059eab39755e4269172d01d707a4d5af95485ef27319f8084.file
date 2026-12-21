@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The monitor's listening level: a click opens a slider, the wheel nudges it,
+// and a middle click mutes.
+ToolButton {
+    id: root
+
+    readonly property real level: Studio.PlaybackPrefs.level
+
+    display: AbstractButton.IconOnly
+    text: i18n("Listening volume")
+    icon.name: root.level <= 0 ? "audio-volume-muted" : root.level < 0.34 ? "audio-volume-low"
+             : root.level < 0.67 ? "audio-volume-medium" : "audio-volume-high"
+    checked: popup.visible
+    onClicked: popup.visible ? popup.close() : popup.open()
+
+    ToolTip.visible: hovered && !popup.visible
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+    ToolTip.text: i18nc("@info:tooltip", "Listening volume: %1%", Math.round(root.level * 100))
+
+    function setVolume(v) {
+        Studio.PlaybackPrefs.volume = Math.max(0, Math.min(1, v))
+        Studio.PlaybackPrefs.muted = false
+    }
+
+    WheelHandler {
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        // A notch of 120 is five percent.
+        onWheel: (event) => root.setVolume(Studio.PlaybackPrefs.volume + event.angleDelta.y / 2400)
+    }
+    TapHandler {
+        acceptedButtons: Qt.MiddleButton
+        onTapped: Studio.PlaybackPrefs.muted = !Studio.PlaybackPrefs.muted
+    }
+
+    Popup {
+        id: popup
+        x: (root.width - width) / 2
+        padding: Kirigami.Units.smallSpacing
+        // Below the button, or above it where the window ends first, as in a strip along the bottom.
+        onAboutToShow: {
+            const below = root.mapToItem(null, 0, root.height).y + implicitHeight + Kirigami.Units.smallSpacing
+            y = root.Window.height > 0 && below > root.Window.height ? -implicitHeight - Kirigami.Units.smallSpacing
+                                                                    : root.height + Kirigami.Units.smallSpacing
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                text: i18nc("@label a percentage", "%1%", Math.round(root.level * 100))
+                font: Kirigami.Theme.smallFont
+            }
+            Slider {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredHeight: Kirigami.Units.gridUnit * 6
+                orientation: Qt.Vertical
+                from: 0
+                to: 1
+                value: root.level
+                onMoved: root.setVolume(value)
+            }
+            ToolButton {
+                Layout.alignment: Qt.AlignHCenter
+                icon.name: Studio.PlaybackPrefs.muted ? "audio-volume-muted" : "player-volume"
+                display: AbstractButton.IconOnly
+                text: Studio.PlaybackPrefs.muted ? i18n("Unmute") : i18n("Mute")
+                checkable: true
+                checked: Studio.PlaybackPrefs.muted
+                onToggled: Studio.PlaybackPrefs.muted = checked
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: text
+            }
+        }
+    }
+}

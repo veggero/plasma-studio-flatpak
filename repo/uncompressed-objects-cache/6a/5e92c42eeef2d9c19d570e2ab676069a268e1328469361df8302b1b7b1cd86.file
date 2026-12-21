@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What an edit in progress makes of its clip, riding inside the clip's lane:
+// a trim's or a roll's new length and by how much it changed, beside the
+// edge being dragged; how far a slip moves what the clip shows, or a slide
+// moves the clip, over its middle.
+Rectangle {
+    id: readout
+
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimeAxis axis
+    required property Studio.TimelineGesture gesture
+    required property Studio.LaneStack stack
+
+    readonly property string mode: readout.gesture.trimMode
+    readonly property var trimmedClip: readout.gesture.trimRef ? readout.tracks.clipFor(readout.gesture.trimRef) : null
+    readonly property bool leftEdge: readout.gesture.trimEdge === "left"
+    readonly property bool edgeEdit: mode === "trim" || mode === "roll"
+    readonly property real length: trimmedClip ? trimmedClip.end - trimmedClip.start + (leftEdge ? -readout.gesture.trimDelta : readout.gesture.trimDelta) : 0
+    readonly property real edgeTime: trimmedClip ? (leftEdge ? trimmedClip.start : trimmedClip.end) + readout.gesture.trimDelta : 0
+    // A slip or a slide: the amount, signed.
+    readonly property real shift: mode === "slip" ? -readout.gesture.slipDelta : readout.gesture.moveDelta
+
+    visible: trimmedClip !== null && mode !== ""
+    x: Math.max(2, Math.min(parent.width - width - 2, edgeEdit ? readout.axis.viewXOf(edgeTime) + (leftEdge ? 6 : -width - 6)
+        : readout.axis.viewXOf(trimmedClip ? (trimmedClip.start + trimmedClip.end) / 2 + (mode === "slide" ? readout.gesture.moveDelta : 0) : 0) - width / 2))
+    // Inside the clip's own lane, centred on it: never over the lanes around.
+    readonly property real laneTop: trimmedClip ? readout.stack.laneY(trimmedClip.lane) - readout.stack.contentY : 0
+    y: Math.round(laneTop + ((trimmedClip ? readout.stack.laneHeight(trimmedClip.lane) : 0) - height) / 2)
+    width: text.implicitWidth + Kirigami.Units.largeSpacing
+    height: text.implicitHeight + Kirigami.Units.smallSpacing
+    radius: height / 2
+    color: Kirigami.Theme.highlightColor
+
+    function seconds(ms) { return (ms / 1000).toFixed(2) }
+    readonly property string sign: readout.gesture.trimDelta * (leftEdge ? -1 : 1) >= 0 ? "+" : "−"
+    function signed(ms) { return (ms >= 0 ? "+" : "−") + readout.seconds(Math.abs(ms)) }
+
+    Label {
+        id: text
+        anchors.centerIn: parent
+        color: Kirigami.Theme.highlightedTextColor
+        font: Kirigami.Theme.smallFont
+        text: readout.mode === "slip" ? i18nc("@info how far a slip moves what a clip shows, in seconds", "Slip %1 s", readout.signed(readout.shift))
+            : readout.mode === "slide" ? i18nc("@info how far a slide moves a clip, in seconds", "Slide %1 s", readout.signed(readout.shift))
+            : readout.mode === "roll" ? i18nc("@info a rolled cut: the clip's new length and the change, in seconds", "Roll %1 s  (%2%3)",
+                    readout.seconds(readout.length), readout.sign, readout.seconds(Math.abs(readout.gesture.trimDelta)))
+            : i18nc("@info a trimmed clip's new length and the change, in seconds", "%1 s  (%2%3)",
+                    readout.seconds(readout.length), readout.sign, readout.seconds(Math.abs(readout.gesture.trimDelta)))
+    }
+}

@@ -1,0 +1,423 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Effects
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The foot of a media panel: the picked file, playable, with the in and out
+// points that pick a stretch of it. Dragging the picture carries the file -
+// or just that stretch - onto a lane, the graph or the preview.
+Item {
+    id: root
+
+    required property var manager
+    property string source
+    // How the project turns the file's picture (NodeManager::fileTurn), followed through every edit.
+    readonly property var fileTurn: root.manager && root.manager.turnRevision >= 0 && root.source !== ""
+                                    ? root.manager.fileTurn(root.source) : { turn: 0, mirror: false }
+    // "video", "audio", "image" or "raw".
+    property string kind
+    // A title line over the picture, as the bin shows it.
+    property bool showTitle: false
+    // Whether the pane is on screen; nothing loads or plays otherwise.
+    property bool active: true
+    // Lines under the picture: hints, how the file is used.
+    default property alias extra: extraColumn.data
+    // How tall the picture is: dragged at the pane's top edge, the same in every
+    // pane and kept between runs, and held under `maxStageHeight`, which leaves the
+    // panel the pane is in room for its header, its filter and a row of files.
+    readonly property real stageHeight: Studio.AppSettings.previewHeight > 0 ? Studio.AppSettings.previewHeight : root.defaultStageHeight
+    readonly property real defaultStageHeight: Math.round(Kirigami.Units.gridUnit * 7.33)
+    property real panelHeight: Kirigami.Units.gridUnit * 46
+    readonly property real maxStageHeight: root.panelHeight - Kirigami.Units.gridUnit * (root.showTitle ? 17 : 16)
+    readonly property bool resizing: resizeArea.pressed
+    // Shown whole rather than filling the stage, at `fixedStageHeight` rather
+    // than the height the user dragged it to: in the review, as large as the window.
+    property bool fitted: false
+    property real fixedStageHeight: -1
+    // Where the picture is drawn, for a view over it to line up with it.
+    readonly property Item stageItem: stage
+    // A click on a still picture, at that point of the stage; one on a timed file plays it.
+    signal stillClicked(real x, real y)
+    // How tall it is around its stage: its title, trim bar and times.
+    readonly property real chromeHeight: root.implicitHeight - (stage.visible ? stage.height : 0)
+
+    readonly property string nodeType: Studio.MediaResolver.nodeTypeFor(root.source)
+    readonly property bool timed: root.kind === "video" || root.kind === "audio"
+    // Each follows its service's generation, read as a condition: the QML
+    // compiler drops a read whose value goes unused, and the dependency with it.
+    readonly property string resolvedSource: Studio.MediaResolver.generation >= 0 ? (Studio.MediaResolver.resolve(root.source, root.manager || null) || root.source) : root.source
+    // A file the project reads that is written anew is described and shown afresh.
+    readonly property int rewrites: Studio.MediaResolver.contentGeneration >= 0 ? Studio.MediaResolver.rewritesOf(root.resolvedSource) : 0
+    readonly property var info: Studio.MediaLibrary.generation >= 0 && root.rewrites >= 0 ? Studio.MediaLibrary.info(root.source) : ({})
+    readonly property string still: Studio.MediaLibrary.generation >= 0 && root.rewrites >= 0 ? Studio.MediaLibrary.thumbnail(root.source) : ""
+    // A raw's own preview, sharper than its still, for the review.
+    readonly property string largeStill: root.fitted && root.kind === "raw" && Studio.MediaLibrary.generation >= 0 ? Studio.MediaLibrary.largeStill(root.source) : ""
+    readonly property string fileName: Studio.MediaResolver.fileName(root.source)
+
+    // The picked stretch in media ms; -1 on an end the user has not moved.
+    property real inPoint: -1
+    property real outPoint: -1
+    readonly property bool trimmed: root.inPoint >= 0 || root.outPoint >= 0
+    readonly property real inTime: root.inPoint >= 0 ? root.inPoint : 0
+    readonly property real outTime: root.outPoint >= 0 ? root.outPoint : root.mediaDuration
+    readonly property var trim: root.trimmed && root.outTime > root.inTime ? { inTime: root.inTime, outTime: root.outTime } : null
+
+    readonly property real mediaDuration: root.kind === "video" && player.duration > 0 ? player.duration : (root.info.durationMs ?? 0)
+    // One clock drives the sound and picture, including decoders that require
+    // an external playhead rather than advancing position themselves.
+    property real position: 0
+    property bool playing: false
+
+    implicitHeight: body.implicitHeight + body.anchors.margins * 2
+
+    function setIn() { root.inPoint = Math.max(0, Math.min(root.position, root.outTime)) }
+    function setOut() { root.outPoint = Math.min(root.mediaDuration, Math.max(root.position, root.inTime)) }
+    function clearTrim() { root.inPoint = -1; root.outPoint = -1 }
+
+    function seek(t) {
+        root.position = t
+        if (root.kind === "video") player.position = t
+        if (root.playing) root.anchorClock()
+    }
+
+    // Two seconds a press, or a frame with `fine`.
+    function step(dir, fine) {
+        root.seek(Math.max(0, Math.min(root.mediaDuration, root.position + dir * (fine ? 1000 / 30 : 2000))))
+    }
+
+    function togglePlay() {
+        if (!root.active || !root.timed || root.mediaDuration <= 0) return
+        if (!root.playing && root.position >= root.outTime - 1) root.seek(root.inTime)
+        root.playing = !root.playing
+    }
+
+    property real runFrom: 0
+    property real runSince: 0
+    function anchorClock() {
+        root.runFrom = root.position
+        root.runSince = Date.now()
+    }
+
+    onPlayingChanged: {
+        if (root.playing) {
+            root.anchorClock()
+            if (root.kind === "video") player.play()
+        } else {
+            player.pause()
+            if (root.kind === "video") player.position = root.position
+        }
+    }
+    onActiveChanged: if (!root.active) root.playing = false
+    // Playback stops at the out point, as the stretch is what is being judged.
+    onPositionChanged: if (root.playing && root.outPoint >= 0 && root.position >= root.outPoint) root.playing = false
+
+    // Each file keeps the stretch picked in it, in both media panels and, for
+    // the project's own files, in the project: written as it changes, a drag's once it ends.
+    readonly property Studio.SourceMarks marks: Studio.SourceMarks {
+        manager: root.manager
+        onChanged: (path) => { if (!root.trimDragging && (path === "" || path === Studio.MediaResolver.localPath(root.source))) root.readMarks() }
+    }
+    readonly property bool trimDragging: trimBar.dragging || rangeView.dragging
+    property bool readingMarks: false
+    function writeMarks() { if (!root.readingMarks && !root.trimDragging) root.marks.setMarks(root.source, root.inPoint, root.outPoint) }
+    onInPointChanged: root.writeMarks()
+    onOutPointChanged: root.writeMarks()
+    onTrimDraggingChanged: root.writeMarks()
+
+    function readMarks() {
+        let kept = root.marks.marksOf(root.source)
+        root.readingMarks = true
+        root.inPoint = kept.inPoint
+        root.outPoint = kept.outPoint
+        root.readingMarks = false
+    }
+
+    onSourceChanged: {
+        root.playing = false
+        root.readMarks()
+        // Opened on the stretch's first frame, or on the file's.
+        root.seek(root.inTime)
+    }
+
+    // The video decoder draws the picture; MiniAudio follows the same playhead.
+    readonly property Studio.MiniAudioNode previewAudio: Studio.MiniAudioNode {
+        effectName: "source"
+        uri: root.active && root.timed && root.source !== "" ? root.resolvedSource : ""
+    }
+    readonly property Studio.MiniAudioEngine previewEngine: Studio.MiniAudioEngine {
+        target: root.active && root.timed ? root.previewAudio : null
+        playing: root.playing
+        timestamp: root.position
+        volume: Studio.PlaybackPrefs.level
+    }
+
+    FrameAnimation {
+        running: root.playing
+        onTriggered: {
+            let end = Math.min(root.outTime, root.mediaDuration)
+            root.position = Math.min(end, root.runFrom + Date.now() - root.runSince)
+            if (root.kind === "video") player.followClock(root.position)
+            if (root.position >= end) root.playing = false
+        }
+    }
+
+    ColumnLayout {
+        id: body
+        anchors.fill: parent
+        anchors.margins: Kirigami.Units.smallSpacing * 2.5
+        spacing: 0
+
+        RowLayout {
+            visible: root.showTitle
+            Layout.fillWidth: true
+            Layout.bottomMargin: Kirigami.Units.smallSpacing * 1.5
+            spacing: Kirigami.Units.smallSpacing
+            Label {
+                objectName: "previewName"
+                text: root.fileName
+                font.weight: Font.Bold
+                font.pointSize: Kirigami.Theme.smallFont.pointSize * 1.05
+                elide: Text.ElideMiddle
+                Layout.fillWidth: true
+            }
+            Label {
+                text: root.info.summary ?? ""
+                color: Kirigami.Theme.disabledTextColor
+                font.pointSize: Kirigami.Theme.smallFont.pointSize * 1.05
+            }
+        }
+
+        // The picture, cropped to fill, over its still until the player has a frame.
+        Item {
+            id: stage
+            objectName: "previewStage"
+            visible: root.kind !== "audio"
+            Layout.fillWidth: true
+            Layout.preferredHeight: root.fixedStageHeight >= 0 ? root.fixedStageHeight
+                : Math.round(Math.max(Kirigami.Units.gridUnit * 4, Math.min(root.stageHeight, root.maxStageHeight)))
+
+            Item {
+                anchors.fill: parent
+                layer.enabled: true
+                layer.effect: MultiEffect {
+                    maskEnabled: true
+                    maskSource: stageMask
+                    maskThresholdMin: 0.5
+                    maskSpreadAtMin: 1
+                }
+
+                Rectangle { anchors.fill: parent; color: "#1b1e20" }
+
+                // The still in a box turned as the project turns the file, which turned back fills the stage.
+                Item {
+                    id: stillBox
+                    readonly property bool across: root.fileTurn.turn % 180 !== 0
+                    anchors.centerIn: parent
+                    width: across ? stage.height : stage.width
+                    height: across ? stage.width : stage.height
+                    rotation: root.fileTurn.mirror ? -root.fileTurn.turn : root.fileTurn.turn
+                    transform: Scale { origin.x: stillBox.width / 2; xScale: root.fileTurn.mirror ? -1 : 1 }
+                    Image {
+                        objectName: "previewStill"
+                        anchors.fill: parent
+                        // Upright as the photo's EXIF orientation says, as everywhere else.
+                        autoTransform: true
+                        // Told apart from the picture cached before it was written anew; the part after # is not read.
+                        source: root.kind === "raw" && root.fitted && root.largeStill !== "" ? root.largeStill
+                            : root.kind !== "image" ? root.still
+                            : root.rewrites > 0 ? Studio.MediaResolver.uriFor(root.source, root.manager || null) + "#" + root.rewrites : root.source
+                        // A photo is decoded no larger than it is shown.
+                        // In the review a raw's own preview too, which can be the camera's full size.
+                        sourceSize: root.fitted && (root.kind === "image" || root.kind === "raw") ? Qt.size(Math.ceil(stillBox.width * Screen.devicePixelRatio), Math.ceil(stillBox.height * Screen.devicePixelRatio))
+                            : Qt.size(root.kind === "image" ? Math.ceil(stillBox.width * Screen.devicePixelRatio * 1.5) : 0, 0)
+                        fillMode: root.fitted ? Image.PreserveAspectFit : Image.PreserveAspectCrop
+                        asynchronous: true
+                        opacity: status === Image.Ready ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+                    }
+                }
+
+                // Covering the stage, as the still does.
+                Studio.VideoPlayer {
+                    id: player
+                    objectName: "previewPlayer"
+                    reportsFailures: false
+                    source: root.active && root.kind === "video" ? root.resolvedSource : ""
+                    turn: root.fileTurn.turn
+                    mirror: root.fileTurn.mirror
+                    readonly property real aspect: videoWidth > 0 && videoHeight > 0 ? videoWidth / videoHeight : 16 / 9
+                    readonly property bool wide: (aspect > stage.width / Math.max(1, stage.height)) !== root.fitted
+                    width: wide ? stage.height * aspect : stage.width
+                    height: wide ? stage.height : stage.width / aspect
+                    anchors.centerIn: parent
+                    property bool drawn: false
+                    onSourceChanged: drawn = false
+                    onFileLoaded: player.position = root.position
+                    onNewFrameDrawnChanged: if (newFrameDrawn) drawn = true
+                    opacity: drawn ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                }
+            }
+
+            Rectangle {
+                id: stageMask
+                anchors.fill: parent
+                radius: Kirigami.Units.cornerRadius
+                visible: false
+                layer.enabled: true
+            }
+
+            Label {
+                objectName: "previewBadge"
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: Kirigami.Units.smallSpacing * 1.5
+                visible: text !== ""
+                // A still's size as shown, its sides swapped by a quarter turn.
+                readonly property string summary: root.fileTurn.turn % 180 !== 0 && root.info.summary === root.info.width + "×" + root.info.height
+                                                  ? root.info.height + "×" + root.info.width : root.info.summary ?? ""
+                text: [root.info.duration ?? "", summary].filter(s => s !== "").join(" · ")
+                color: "white"
+                font.pointSize: Kirigami.Theme.smallFont.pointSize * 0.95
+                font.weight: Font.Medium
+                leftPadding: Kirigami.Units.smallSpacing * 1.5
+                rightPadding: leftPadding
+                topPadding: 1
+                bottomPadding: 1
+                background: Rectangle { radius: height / 2; color: Qt.rgba(0, 0, 0, 0.6) }
+            }
+
+            // Fades in over a playable picture under the pointer.
+            Rectangle {
+                anchors.centerIn: parent
+                width: Kirigami.Units.gridUnit * 2
+                height: width
+                radius: width / 2
+                color: Qt.rgba(0, 0, 0, 0.5)
+                visible: root.timed
+                opacity: stageArea.containsMouse && !stageArea.drag.active ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                Kirigami.Icon {
+                    anchors.centerIn: parent
+                    width: Kirigami.Units.iconSizes.smallMedium
+                    height: width
+                    source: root.playing ? "media-playback-pause" : "media-playback-start"
+                    color: "white"
+                    isMask: true
+                }
+            }
+
+            MouseArea {
+                id: stageArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: drag.active ? Qt.DragMoveCursor : Qt.PointingHandCursor
+                drag.target: root.nodeType !== "" ? stageGhost : null
+                // The card stays centred on the pointer from the press on, so a drop lands under the pointer.
+                drag.smoothed: false
+                onPressed: (m) => stageGhost.aim(m.x, m.y)
+                onClicked: (m) => { if (root.timed) root.togglePlay(); else root.stillClicked(m.x, m.y) }
+                onReleased: {
+                    if (!drag.active) return
+                    stageGhost.deliver([{ file: root.source, type: root.nodeType, trim: root.trim }])
+                    stageGhost.settle()
+                }
+                ToolTip.visible: containsMouse && !pressed
+                ToolTip.delay: Kirigami.Units.toolTipDelay * 2
+                ToolTip.text: root.timed ? i18n("Click to play, drag to add") : i18n("Drag to add")
+            }
+
+            Studio.MediaDragGhost {
+                id: stageGhost
+                delegateItem: stage
+                dragArea: stageArea
+                thumbnail: root.kind === "image" ? root.source : root.still
+                kind: root.kind
+                title: root.fileName
+                detail: root.trimmed ? Studio.MediaLibrary.formatPrecise(root.inTime) + " – " + Studio.MediaLibrary.formatPrecise(root.outTime)
+                                     : (root.info.duration ?? "")
+            }
+        }
+
+        // A sound is its waveform, with the stretch marked on it.
+        Studio.AudioRangeView {
+            id: rangeView
+            visible: root.kind === "audio"
+            Layout.fillWidth: true
+            Layout.preferredHeight: Kirigami.Units.gridUnit * 2.45
+            source: root.active && root.kind === "audio" ? root.source : ""
+            mediaDuration: root.mediaDuration
+            position: root.position
+            inPoint: root.inPoint
+            outPoint: root.outPoint
+            onSeekRequested: (t) => root.seek(t)
+            onInRequested: (t) => root.inPoint = t
+            onOutRequested: (t) => root.outPoint = t
+        }
+
+        Studio.MediaTrimBar {
+            id: trimBar
+            objectName: "previewTrimBar"
+            visible: root.kind === "video"
+            Layout.fillWidth: true
+            Layout.topMargin: Kirigami.Units.smallSpacing * 2
+            mediaDuration: root.mediaDuration
+            position: root.position
+            inPoint: root.inPoint
+            outPoint: root.outPoint
+            onSeekRequested: (t) => root.seek(t)
+            onInRequested: (t) => root.inPoint = t
+            onOutRequested: (t) => root.outPoint = t
+        }
+
+        RowLayout {
+            objectName: "previewTimes"
+            visible: root.mediaDuration > 0 && (root.kind === "video" || root.trimmed)
+            Layout.fillWidth: true
+            Layout.topMargin: 2
+            Label {
+                text: i18nc("in point, as in IN 0:07.10", "IN %1", Studio.MediaLibrary.formatPrecise(root.inTime))
+                font.family: Studio.SettingStyle.monoFamily
+                font.pointSize: Kirigami.Theme.smallFont.pointSize * 1.05
+                color: Kirigami.Theme.disabledTextColor
+            }
+            Item { Layout.fillWidth: true }
+            Label {
+                text: i18nc("out point, as in OUT 0:16.22", "OUT %1", Studio.MediaLibrary.formatPrecise(root.outTime))
+                font.family: Studio.SettingStyle.monoFamily
+                font.pointSize: Kirigami.Theme.smallFont.pointSize * 1.05
+                color: Kirigami.Theme.disabledTextColor
+            }
+        }
+
+        ColumnLayout {
+            id: extraColumn
+            Layout.fillWidth: true
+            Layout.topMargin: Kirigami.Units.smallSpacing * 1.5
+            spacing: Kirigami.Units.smallSpacing
+        }
+    }
+
+    // The pane's top edge, dragged, sets how tall the picture is; a double-click sets it back.
+    MouseArea {
+        id: resizeArea
+        objectName: "previewResize"
+        visible: root.kind !== "audio" && root.fixedStageHeight < 0
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: Kirigami.Units.smallSpacing * 2
+        cursorShape: Qt.SizeVerCursor
+        property real fromY: 0
+        property real fromHeight: 0
+        onPressed: (m) => { fromY = mapToItem(null, m.x, m.y).y; fromHeight = stage.height }
+        onPositionChanged: (m) => { if (pressed) Studio.AppSettings.previewHeight = Math.min(root.maxStageHeight, Math.max(Kirigami.Units.gridUnit * 4, fromHeight + fromY - mapToItem(null, m.x, m.y).y)) }
+        onDoubleClicked: Studio.AppSettings.previewHeight = 0
+    }
+}

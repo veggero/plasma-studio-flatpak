@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Stream format
+ */
+import QtQuick
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+
+// The stream's frame rate and its sound's bit rate, side by side, each
+// stepped through the values services take.
+OutputSetting {
+    id: root
+
+    readonly property var frameRates: [24, 25, 30, 50, 60]
+    readonly property var audioBitrates: [96, 128, 160, 192, 256, 320]
+    readonly property real fps: root.node ? root.node.fps : 0
+    readonly property real audioBitrate: root.node ? root.node.audioBitrate : 0
+
+    // The value `steps` along `list` from the nearest to `value`.
+    function stepped(list, value, steps) {
+        let i = list.findIndex(v => v >= value - 0.01)
+        if (i < 0) i = list.length - 1
+        return list[Math.max(0, Math.min(list.length - 1, i + steps))]
+    }
+
+    Studio.OutputField {
+        objectName: "streamFps"
+        Accessible.name: i18n("Frame rate")
+        Layout.preferredWidth: 2
+        text: Math.round(root.fps * 100) / 100
+        unit: i18nc("frames a second", "fps")
+        onStepped: (steps) => root.writeValues({ fps: root.stepped(root.frameRates, root.fps, steps) })
+        onEntered: (text) => { const v = parseFloat(text.replace(",", ".")); if (v >= 10 && v <= 120) root.writeValues({ fps: v }) }
+    }
+    Studio.OutputField {
+        objectName: "streamAudioBitrate"
+        Accessible.name: i18n("Audio bit rate")
+        Layout.preferredWidth: 3
+        text: Math.round(root.audioBitrate)
+        unit: i18nc("kilobits a second", "kb/s")
+        fill: root.audioBitrate / 320
+        onStepped: (steps) => root.writeValues({ audioBitrate: root.stepped(root.audioBitrates, root.audioBitrate, steps) })
+        onEntered: (text) => { const v = parseInt(text); if (v >= 32 && v <= 512) root.writeValues({ audioBitrate: v }) }
+    }
+}

@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Metalness Map
+ * @description Makes a 3D surface metal where a picture is bright.
+ * @keywords metallic texture
+ * @typedef {Texture3D} MetalnessMap3D
+ * @category 3D
+ * @icon color-picker-grey
+ * @group Surface Map
+ * @weight 24
+ */
+import Studio as Studio
+
+Studio.Texture3D {
+    channel: "metalnessMap"
+    brightness: true
+}

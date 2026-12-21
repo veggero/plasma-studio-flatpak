@@ -1,0 +1,64 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Which nodes the canvas draws as chips on a wire instead of as cards, as
+// the manager's foldsIntoWire() says: a Clip or Delay alone on a wire, and
+// the placement Transform, unless opened. Recomputed when the wiring changes.
+Item {
+    id: chips
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphLook look
+
+    property var ids: ({})
+    property int count: 0
+
+    function refresh() {
+        let found = {}, n = 0
+        for (const card of chips.cards.allCards()) {
+            if (chips.manager.layout.foldsIntoWire(card.sourceItem)) { found[card.slotId] = true; ++n }
+        }
+        chips.ids = found
+        chips.count = n
+    }
+    // A binding asking this follows `ids`, a new object on every recomputation.
+    function isChip(node) {
+        return !!chips.ids[chips.manager.nodeIdOf(node)]
+    }
+    // Opens a chip into a card, where it was, at `at` in canvas units, on a
+    // graph arranged by hand; or folds a card back onto its wire.
+    function open(node, on, at) {
+        chips.manager.layout.setFoldedIntoWire(node, !on)
+        chips.refresh()
+        if (on && at && chips.manager.layout.arrangedByHand)
+            chips.manager.layout.placeNode(node, Math.round(at.x - chips.look.cardWidth / 2), Math.round(at.y - chips.look.headerMiddle))
+    }
+
+    Timer {
+        id: later
+        interval: 0
+        onTriggered: chips.refresh()
+    }
+    function refreshSoon() { later.restart() }
+    Connections {
+        target: chips.manager.connections
+        function onCountChanged() { later.restart() }
+    }
+    Connections {
+        target: chips.manager.propertyLinks
+        function onCountChanged() { later.restart() }
+    }
+    Connections {
+        target: chips.manager
+        function onExposedParamsChanged() { later.restart() }
+    }
+    Connections {
+        target: chips.manager.layout
+        function onFoldsChanged() { later.restart() }
+    }
+}

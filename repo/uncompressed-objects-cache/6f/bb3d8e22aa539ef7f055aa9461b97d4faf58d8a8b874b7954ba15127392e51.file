@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting bool
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+
+// A bool. One that turns a feature of the node on or off (fog, shadows, the
+// microphone of a camera - its own settings follow it, and dim while it is
+// off) is a switch; one that qualifies how the node works (invert, flip,
+// repeat edges) is a check box. Studio.SettingRows.isSwitch draws the line.
+SettingRow {
+    id: root
+
+    readonly property bool isSwitch: !!root.sourceItem && Studio.SettingRows.isSwitch(root.sourceItem, root.propKey)
+
+    // The document owns the state, so each click hands the binding back.
+    CheckBox {
+        id: box
+        visible: !root.isSwitch
+        Accessible.name: root.visibleName
+        readonly property int stored: root.mixed ? Qt.PartiallyChecked : Boolean(root.sourceValue) ? Qt.Checked : Qt.Unchecked
+        checkState: box.stored
+        onClicked: {
+            root.write(root.mixed || !Boolean(root.sourceValue))
+            box.checkState = Qt.binding(() => box.stored)
+        }
+    }
+
+    Switch {
+        id: toggle
+        visible: root.isSwitch
+        Accessible.name: root.visibleName
+        checked: Boolean(root.sourceValue)
+        onToggled: {
+            root.write(toggle.checked)
+            toggle.checked = Qt.binding(() => Boolean(root.sourceValue))
+        }
+    }
+
+    Item { Layout.fillWidth: true }
+}

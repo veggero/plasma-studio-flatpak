@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Stream scaling
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+
+// What the stream is scaled to on the way out: "1920×1080 → 1280×720", the
+// common heights at the picture's own aspect.
+OutputSetting {
+    id: root
+
+    readonly property int sourceWidth: Math.round(root.node?.target?.width ?? 0)
+    readonly property int sourceHeight: Math.round(root.node?.target?.height ?? 0)
+    // Even sizes at the source's aspect: the source itself, then 1440p down to 480p.
+    readonly property var sizes: {
+        let out = [{ w: root.sourceWidth, h: root.sourceHeight, own: true }]
+        const aspect = root.sourceHeight > 0 ? root.sourceWidth / root.sourceHeight : 16 / 9
+        for (const h of [1440, 1080, 720, 480]) {
+            if (h >= root.sourceHeight) continue
+            out.push({ w: Math.round(h * aspect / 2) * 2, h: h, own: false })
+        }
+        return out
+    }
+    readonly property int current: {
+        if (!root.node || root.node.sizeLinked) return 0
+        return Math.max(0, root.sizes.findIndex(s => s.w === Math.round(root.node.outputWidth) && s.h === Math.round(root.node.outputHeight)))
+    }
+    function label(s) {
+        return s.own ? i18nc("a stream sent at the picture's own size", "%1×%2, as is", s.w, s.h)
+                     : root.sourceWidth + "×" + root.sourceHeight + " → " + s.w + "×" + s.h
+    }
+
+    Studio.OutputCombo {
+        model: root.sizes.map(s => root.label(s))
+        currentIndex: root.current
+        richText: root.sizes.length ? root.label(root.sizes[root.current]) : ""
+        onActivated: (index) => {
+            const s = root.sizes[index]
+            root.writeValues(s.own ? { sizeLinked: true } : { sizeLinked: false, outputWidth: s.w, outputHeight: s.h })
+        }
+    }
+}

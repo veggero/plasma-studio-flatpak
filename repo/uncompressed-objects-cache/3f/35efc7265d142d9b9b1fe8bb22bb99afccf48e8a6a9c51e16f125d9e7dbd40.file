@@ -1,0 +1,502 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Subtitles cues
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The cues one under another, a line each: when it starts and its words, the
+// ones on screen now lit. A click on one picks it and takes the playhead there;
+// the cue picked - here, on the timeline or in the preview - opens to its times
+// and words to type into, with what can be done to it, and to a colour, bold,
+// italic and size of its own over the track's style. A node only styling
+// another's cues lists none of its own and points to where they are. Read-only
+// while Auto Subtitles is still writing them.
+SettingRow {
+    id: root
+    showLabel: false
+
+    readonly property var node: root.sourceItem
+    readonly property var helper: Studio.SubtitleHelper
+    readonly property Studio.CueEdits edits: Studio.CueEdits { manager: root.manager; node: root.node }
+    readonly property var cues: root.edits.cues
+    readonly property bool styling: !!root.node && root.edits.owner !== root.node
+    readonly property var shown: root.node ? root.node.shownIndexes : []
+    // The cue on show that started last.
+    readonly property int current: root.node ? root.node.currentIndex : -1
+    // A cue being added: its words are typed before it is written, as there is no cue without words.
+    property bool adding: false
+    // Where the cue being added goes: the slot at the playhead when Add was pressed, wherever it is since.
+    property real addAt: -1
+    // What reading the file had to make of it, while the cues are still the file's own.
+    readonly property var fileNotes: root.edits.owner && root.edits.owner.cueText === "" && root.edits.owner.subPath && root.edits.owner.resolvedSource
+        && root.edits.owner._rewrites >= 0 ? root.helper.fileNotes(root.edits.owner.resolvedSource) : []
+    // How long the picture the cues are laid over lasts, or 0 for none: a cue starting later is never seen.
+    readonly property real pictureLength: root.node && root.node.frame && root.node.frame.duration > 0 ? root.node.frame.duration : 0
+    // Why a cue cannot be seen, or "" when it can.
+    function unseen(cue) {
+        if (!cue) return ""
+        if (cue.end - cue.start < 50) return i18n("Too short to be seen: give it an end")
+        if (root.pictureLength > 0 && cue.start >= root.pictureLength)
+            return i18n("Starts after its picture ends, at %1, so it is never seen", root.helper.clock(root.pictureLength))
+        return ""
+    }
+    // Whether words or a time are being typed here, or a new cue's words.
+    function typing() {
+        const typed = root.Window.activeFocusItem
+        return root.adding || (!!typed && typed.typedIn === root)
+    }
+    // The words or time being typed here are written, as Enter would, and let go of the keys:
+    // a row closing or the new cue's box hiding does not take them away by itself.
+    function finishTyping() {
+        const typed = root.Window.activeFocusItem
+        if (typed && typed.typedIn === root) typed.focus = false
+    }
+    // Typing finished first, which picks the cue typed into; then the one clicked, wherever it is
+    // now - the one typed into itself staying picked when its own start was what was typed.
+    function pick(index) {
+        const start = root.cues[index]?.start
+        root.finishTyping()
+        root.adding = false
+        const found = root.cues.findIndex(c => c.start === start)
+        index = found >= 0 ? found : root.edits.selected
+        root.edits.select(index)
+        root.edits.seek(index)
+    }
+
+    // A field hidden while typed into, its row closed by a pick from elsewhere: what was typed is
+    // written, which picks its cue, and then the pick made elsewhere is put back. The new cue's box
+    // only hides so by the panel going: the cue it adds is picked.
+    function finishHidden(typed) {
+        const picked = root.edits.selected, start = root.cues[picked]?.start
+        typed.focus = false
+        if (typed !== newWords) root.edits.select(picked >= 0 ? root.cues.findIndex(c => c.start === start) : -1)
+    }
+
+    // The whole width: a cue's times, its words and its buttons take more than a field's column.
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                Layout.fillWidth: true
+                text: root.styling ? i18n("These subtitles are written in “%1”", root.edits.owner?.name ?? "")
+                    : root.edits.busy ? i18n("Editable after transcribing")
+                    : i18ncp("@info how many subtitles there are", "%1 subtitle", "%1 subtitles", root.cues.length)
+                font: Kirigami.Theme.smallFont
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                elide: Text.ElideRight
+            }
+            // Wherever the cues being written are shown, the transcription can be stopped.
+            ToolButton {
+                objectName: "stopTranscribing"
+                visible: root.styling && root.edits.busy && typeof root.edits.owner.stop === "function"
+                text: i18n("Stop")
+                icon.name: "media-playback-stop"
+                onClicked: root.edits.owner.stop()
+                ToolTip.text: i18n("Stop writing subtitles, keeping those written so far")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            ToolButton {
+                objectName: "editOwner"
+                visible: root.styling
+                text: i18nc("@action:button pick the node the subtitles are written in", "Edit Subtitles")
+                icon.name: "document-edit"
+                onClicked: root.manager.selectedNode = root.edits.owner
+            }
+            ToolButton {
+                objectName: "addCue"
+                visible: !root.styling
+                text: i18nc("@action:button add a subtitle", "Add")
+                icon.name: "list-add"
+                enabled: !!root.edits.slot
+                onClicked: {
+                    root.finishTyping()
+                    if (!root.edits.slot) return
+                    root.addAt = root.edits.slot.start
+                    root.edits.select(-1)
+                    root.adding = true
+                }
+                ToolTip.text: i18n("Add a subtitle at the playhead")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+
+        Repeater {
+            model: root.styling ? [] : root.fileNotes
+            delegate: Label {
+                required property string modelData
+                objectName: "subtitleFileNote"
+                Layout.fillWidth: true
+                text: modelData
+                wrapMode: Text.WordWrap
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.neutralTextColor
+            }
+        }
+
+        // The cue being added, at the playhead: Enter writes it, Escape gives it up.
+        CueWords {
+            id: newWords
+            objectName: "newCueText"
+            visible: root.adding
+            Layout.fillWidth: true
+            placeholderText: root.addAt >= 0 ? i18n("Subtitle at %1", root.helper.clock(root.addAt)) : ""
+            onVisibleChanged: if (visible) { text = ""; forceActiveFocus() }
+            onWritten: (text) => { root.adding = false; root.edits.add(text, root.addAt) }
+            onGivenUp: root.adding = false
+            cueText: ""
+        }
+
+        // A line per cue. No list view of its own: the panel scrolls it as one with the rest.
+        ColumnLayout {
+            objectName: "cueList"
+            readonly property int count: rows.count
+            Layout.fillWidth: true
+            visible: !root.styling
+            spacing: 0
+            Repeater {
+                id: rows
+                model: root.styling ? 0 : root.cues.length
+                delegate: CueRow { }
+            }
+        }
+    }
+
+    // One cue: a line to click, and once picked, its times, buttons and words.
+    component CueRow: Item {
+        id: row
+        required property int index
+        readonly property var cue: root.cues[row.index] ?? ({ start: 0, end: 0, text: "" })
+        readonly property var style: row.cue.style ?? ({})
+        readonly property bool picked: root.edits.selected === row.index
+        // Picked anywhere - on the timeline, in the preview - it is scrolled into view in the panel;
+        // so is the cue on show as it plays or is scrubbed to, unless something here is being typed.
+        onPickedChanged: if (row.picked) Qt.callLater(row.reveal)
+        readonly property bool spoken: root.current === row.index
+        onSpokenChanged: if (row.spoken && !root.typing()) Qt.callLater(row.reveal)
+        function reveal() {
+            let view = row.parent
+            while (view && !(view instanceof Flickable)) view = view.parent
+            if (!view || !(row.picked || (row.spoken && !root.typing()))) return
+            // Where the rows are once this one has opened and the one picked before closed, not a frame ago.
+            row.parent.ensurePolished()
+            const top = row.mapToItem(view.contentItem, 0, 0).y, bottom = top + row.height
+            if (top < view.contentY) view.contentY = top
+            else if (bottom > view.contentY + view.height) view.contentY = Math.min(bottom - view.height, top)
+        }
+        Layout.fillWidth: true
+        implicitHeight: (row.picked ? openColumn.implicitHeight : line.implicitHeight) + Kirigami.Units.smallSpacing
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.bottomMargin: Kirigami.Units.smallSpacing / 2
+            radius: Studio.SettingStyle.fieldRadius
+            color: row.picked ? Qt.alpha(Kirigami.Theme.highlightColor, 0.18)
+                 : root.shown.includes(row.index) ? Studio.SettingStyle.fill(Kirigami.Theme) : "transparent"
+            border.width: row.picked ? 1 : 0
+            border.color: Kirigami.Theme.highlightColor
+        }
+        // Under the fields and buttons, so a click on one of them is that one's alone: the
+        // playhead stays where Split and the playhead buttons read it.
+        MouseArea {
+            anchors.fill: parent
+            onClicked: root.pick(row.index)
+        }
+
+        RowLayout {
+            id: line
+            visible: !row.picked
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: Kirigami.Units.smallSpacing
+            y: Kirigami.Units.smallSpacing / 2
+            spacing: Kirigami.Units.smallSpacing
+            Label {
+                objectName: "cueTime"
+                text: root.helper.clock(row.cue.start)
+                font: Kirigami.Theme.smallFont
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                Layout.alignment: Qt.AlignTop
+                Layout.topMargin: Math.max(0, (wordsLabel.font.pixelSize - font.pixelSize) / 2)
+            }
+            // A cue in a colour of its own shows it beside its words, which are bold or italic as it is.
+            Rectangle {
+                objectName: "cueSwatch"
+                visible: !!row.style.color
+                color: row.style.color ?? "transparent"
+                implicitWidth: Math.round(Kirigami.Units.gridUnit * 0.6)
+                implicitHeight: implicitWidth
+                radius: 2
+                border.width: 1
+                border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+                Layout.alignment: Qt.AlignVCenter
+            }
+            Label {
+                id: wordsLabel
+                objectName: "cueWords"
+                Layout.fillWidth: true
+                text: row.cue.text
+                font.family: Studio.SettingStyle.font.family
+                font.pointSize: Studio.SettingStyle.font.pointSize
+                font.bold: !!row.style.bold
+                font.italic: !!row.style.italic
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+            // A cue that is never seen says why.
+            Kirigami.Icon {
+                objectName: "cueUnseen"
+                readonly property string why: root.unseen(row.cue)
+                visible: why !== ""
+                source: "dialog-warning-symbolic"
+                color: Kirigami.Theme.neutralTextColor
+                implicitWidth: Kirigami.Units.iconSizes.small
+                implicitHeight: implicitWidth
+                HoverHandler { id: unseenHover }
+                ToolTip.text: why
+                ToolTip.visible: unseenHover.hovered
+                ToolTip.delay: 0
+                Accessible.name: why
+            }
+        }
+
+        ColumnLayout {
+            id: openColumn
+            visible: row.picked
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: Kirigami.Units.smallSpacing / 2
+            y: Kirigami.Units.smallSpacing / 2
+            spacing: Kirigami.Units.smallSpacing / 2
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                CueButton {
+                    objectName: "startAtPlayhead"
+                    icon.name: "align-horizontal-left-to-anchor"
+                    enabled: !root.edits.busy && root.edits.now >= 0 && root.edits.now < row.cue.end && root.edits.now !== row.cue.start
+                    onClicked: root.edits.startAtPlayhead(row.index)
+                    ToolTip.text: i18n("Start at the playhead")
+                }
+                CueTimeField {
+                    objectName: "cueStart"
+                    ms: row.cue.start
+                    onCommitted: (value) => root.edits.retime(row.index, value, Math.max(value + root.edits.shortest, row.cue.end))
+                    Accessible.name: i18n("Start of subtitle %1", row.index + 1)
+                }
+                Label { text: "→"; color: Studio.SettingStyle.muted(Kirigami.Theme) }
+                CueTimeField {
+                    objectName: "cueEnd"
+                    ms: row.cue.end
+                    onCommitted: (value) => root.edits.retime(row.index, row.cue.start, value)
+                    Accessible.name: i18n("End of subtitle %1", row.index + 1)
+                }
+                CueButton {
+                    objectName: "endAtPlayhead"
+                    icon.name: "align-horizontal-right-to-anchor"
+                    enabled: !root.edits.busy && root.edits.now > row.cue.start && root.edits.now !== row.cue.end
+                    onClicked: root.edits.endAtPlayhead(row.index)
+                    ToolTip.text: i18n("End at the playhead")
+                }
+                Item { Layout.fillWidth: true }
+                CueButton {
+                    objectName: "splitCue"
+                    icon.name: "edit-cut"
+                    enabled: root.edits.canSplit(row.index)
+                    onClicked: root.edits.split(row.index)
+                    ToolTip.text: i18n("Split at the playhead")
+                }
+                CueButton {
+                    objectName: "joinCue"
+                    icon.name: "join"
+                    enabled: root.edits.canJoin(row.index)
+                    onClicked: root.edits.join(row.index)
+                    ToolTip.text: i18n("Join with the next subtitle")
+                }
+                CueButton {
+                    objectName: "deleteCue"
+                    icon.name: "edit-delete"
+                    onClicked: root.edits.remove(row.index)
+                    ToolTip.text: i18n("Delete this subtitle")
+                }
+            }
+            CueWords {
+                objectName: "cueText"
+                Layout.fillWidth: true
+                cueText: row.cue.text
+                onWritten: (text) => root.edits.setText(row.index, text)
+            }
+            // The cue's own look over the track's: what it leaves alone shows the track's.
+            RowLayout {
+                objectName: "cueStyle"
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                CueButton {
+                    id: colorButton
+                    objectName: "cueColor"
+                    enabled: !root.edits.busy
+                    readonly property color shown: row.style.color ?? root.node.textColor
+                    onClicked: {
+                        colorPicker.initialColor = colorButton.shown
+                        colorPicker.open()
+                    }
+                    ToolTip.text: row.style.color ? i18n("Text color of this subtitle") : i18n("Text color of this subtitle (the track's now)")
+                    contentItem: Item {
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: Math.round(Kirigami.Units.gridUnit * 0.9)
+                            height: width
+                            radius: 3
+                            color: colorButton.shown
+                            border.width: 1
+                            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+                        }
+                    }
+                    ColorPickerPopup {
+                        id: colorPicker
+                        y: colorButton.height + Kirigami.Units.smallSpacing
+                        manager: root.manager
+                        showAlpha: false
+                        onPicked: (newColor) => root.edits.restyle(row.index, "color", newColor.toString())
+                    }
+                }
+                CueButton {
+                    objectName: "cueBold"
+                    icon.name: "format-text-bold"
+                    checkable: true
+                    checked: !!row.style.bold || root.node.bold
+                    // A bold track has no cue in it that is not: there is nothing to turn off.
+                    enabled: !root.edits.busy && !root.node.bold
+                    onToggled: root.edits.restyle(row.index, "bold", checked)
+                    ToolTip.text: i18n("Bold")
+                }
+                CueButton {
+                    objectName: "cueItalic"
+                    icon.name: "format-text-italic"
+                    checkable: true
+                    checked: !!row.style.italic
+                    enabled: !root.edits.busy
+                    onToggled: root.edits.restyle(row.index, "italic", checked)
+                    ToolTip.text: i18n("Italic")
+                }
+                DraggableValueBox {
+                    objectName: "cueSize"
+                    enabled: !root.edits.busy
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 4
+                    implicitHeight: Studio.SettingStyle.fieldHeight
+                    manager: root.manager
+                    from: 8
+                    format: ({ decimals: 0, integer: true, unit: "px" })
+                    value: row.style.size ?? root.node.fontSize
+                    onValueEdited: (newValue) => root.edits.restyle(row.index, "size", newValue === root.node.fontSize ? 0 : newValue)
+                    resettable: true
+                    onResetRequested: root.edits.restyle(row.index, "size", 0)
+                    Accessible.name: i18n("Size of this subtitle")
+                    ToolTip.text: i18n("Size of this subtitle")
+                    ToolTip.visible: hovered && !dragging
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+                Item { Layout.fillWidth: true }
+                ToolButton {
+                    objectName: "cueResetStyle"
+                    enabled: !root.edits.busy && !!row.cue.style
+                    icon.name: "edit-reset"
+                    text: i18nc("@action:button give the subtitle its track's style again", "Track Style")
+                    implicitHeight: Studio.SettingStyle.fieldHeight
+                    onClicked: root.edits.resetStyle(row.index)
+                    ToolTip.text: i18n("Back to the track's own style")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+        }
+    }
+
+    component CueButton: ToolButton {
+        enabled: !root.edits.busy
+        implicitHeight: Studio.SettingStyle.fieldHeight
+        implicitWidth: implicitHeight
+        Accessible.name: ToolTip.text
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    // A cue's words to type into. Enter writes them, Shift+Enter starts a new line, Escape puts back
+    // the cue's own; emptied, they come back too, as Delete is what removes a cue.
+    component CueWords: TextArea {
+        id: words
+        property string cueText
+        readonly property var typedIn: root
+        signal written(string text)
+        signal givenUp()
+        text: words.cueText
+        readOnly: root.edits.busy
+        font: Studio.SettingStyle.font
+        wrapMode: TextEdit.Wrap
+        implicitHeight: Math.max(Studio.SettingStyle.fieldHeight, contentHeight + topPadding + bottomPadding)
+        onEditingFinished: {
+            if (words.text !== words.cueText && words.text.trim() !== "") words.written(words.text)
+            words.text = Qt.binding(() => words.cueText)
+        }
+        Keys.onReturnPressed: (event) => words.finishLine(event)
+        Keys.onEnterPressed: (event) => words.finishLine(event)
+        function finishLine(event) {
+            if (event.modifiers & Qt.ShiftModifier) words.insert(words.cursorPosition, "\n")
+            else words.focus = false
+        }
+        // Escape gives up the typing alone: the window's would also let go of the node.
+        Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape
+        Keys.onEscapePressed: { words.text = Qt.binding(() => words.cueText); words.focus = false; words.givenUp() }
+        onActiveFocusChanged: if (!activeFocus && words.text === words.cueText) words.givenUp()
+        // Hidden while typed into - its cue picked elsewhere - the typing is written, the pick left as it is.
+        onVisibleChanged: if (!visible && activeFocus) root.finishHidden(words)
+        ToolTip.text: i18n("Shift+Enter for a new line")
+        ToolTip.visible: hovered && !activeFocus
+        ToolTip.delay: Kirigami.Units.toolTipDelay * 2
+    }
+
+    // A cue's time to type into: "1:02.35"; Up and Down move it a tenth of a second, a second with Shift.
+    component CueTimeField: TextField {
+        id: field
+        property real ms: 0
+        readonly property var typedIn: root
+        signal committed(real value)
+        enabled: !root.edits.busy
+        text: root.helper.clock(field.ms)
+        font: Studio.SettingStyle.font
+        implicitHeight: Studio.SettingStyle.fieldHeight
+        implicitWidth: Math.round(Kirigami.Units.gridUnit * 4.2)
+        Layout.fillWidth: true
+        Layout.maximumWidth: implicitWidth
+        Layout.minimumWidth: Math.ceil(contentWidth) + leftPadding + rightPadding
+        topPadding: 0
+        bottomPadding: 0
+        verticalAlignment: TextInput.AlignVCenter
+        horizontalAlignment: TextInput.AlignHCenter
+        // Only a time typed anew, the one shown being rounded to a hundredth; then the cue's own again.
+        onEditingFinished: {
+            const value = root.helper.clockMs(field.text)
+            if (value >= 0 && field.text !== root.helper.clock(field.ms)) field.committed(value)
+            field.text = Qt.binding(() => root.helper.clock(field.ms))
+        }
+        // Escape puts the cue's own time back, and leaves the node selected.
+        Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape
+        Keys.onEscapePressed: { field.text = Qt.binding(() => root.helper.clock(field.ms)); field.focus = false }
+        Keys.onUpPressed: (event) => field.committed(field.ms + (event.modifiers & Qt.ShiftModifier ? 1000 : 100))
+        Keys.onDownPressed: (event) => field.committed(Math.max(0, field.ms - (event.modifiers & Qt.ShiftModifier ? 1000 : 100)))
+        onVisibleChanged: if (!visible && activeFocus) root.finishHidden(field)
+    }
+}

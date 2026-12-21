@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The "=" beside a settings row's keyframe diamond: on while a formula
+// computes the row, off for a plain value. A property is a plain value, keyed
+// over time or computed, never two of these, so a keyed one shows it dimmed
+// and says why.
+AbstractButton {
+    id: root
+
+    required property RowFormulas formulas
+    // The row is keyed over time.
+    property bool animated: false
+
+    readonly property bool on: root.formulas.any
+    readonly property string blocker: root.animated ? "animated" : root.formulas.block
+
+    implicitWidth: Studio.SettingStyle.formulaColumnWidth
+    implicitHeight: Studio.SettingStyle.keyColumnWidth
+    hoverEnabled: true
+    activeFocusOnTab: true
+    objectName: "formulaToggle_" + root.formulas.keys.join("_")
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: i18n("Compute with a formula")
+    Accessible.checkable: true
+    Accessible.checked: root.on
+
+    onClicked: if (root.on) root.formulas.stop(); else if (root.blocker === "") root.formulas.start()
+
+    background: Rectangle {
+        radius: Kirigami.Units.cornerRadius
+        color: root.pressed ? Qt.alpha(Kirigami.Theme.highlightColor, 0.3)
+             : root.on ? Qt.alpha(Kirigami.Theme.highlightColor, 0.2)
+             : root.hovered || root.visualFocus ? Qt.alpha(Kirigami.Theme.highlightColor, 0.14) : "transparent"
+        border.width: root.on || root.visualFocus ? 1 : 0
+        border.color: root.visualFocus ? Kirigami.Theme.focusColor : Qt.alpha(Kirigami.Theme.highlightColor, 0.7)
+        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+    contentItem: Label {
+        text: "="
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        font.family: Studio.SettingStyle.monoFamily
+        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.95
+        font.weight: Font.DemiBold
+        color: root.on ? Kirigami.Theme.textColor : Studio.SettingStyle.faint(Kirigami.Theme)
+        opacity: root.blocker !== "" && !root.on ? 0.45 : 1
+    }
+
+    ToolTip.visible: root.hovered
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+    ToolTip.text: root.on ? i18n("Formula. Click for a plain value.")
+        : root.blocker === "animated" ? i18n("Remove the keyframes to use a formula")
+        : root.blocker === "linked" ? i18n("Break the link to use a formula")
+        : i18n("Use a formula")
+}

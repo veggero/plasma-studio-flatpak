@@ -1,0 +1,328 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The Preview view's footer: one toggle per dockable panel, each on the side
+// of the bar its panel occupies. In a narrow window the muted status goes
+// first, from its end, then the toggles keep only their icons.
+Rectangle {
+    id: footer
+
+    // Page each panel shows, -1 while collapsed: left 0 Files, 1 Project Bin,
+    // 2 Node Tree; bottom a Bottom.
+    property int leftView: -1
+    property int bottomView: -1
+    enum Bottom { Timeline, Keyframes, Scenes, Screens }
+    // Whether the bottom page up runs on the time axis.
+    readonly property bool timeShown: footer.bottomView === ViewFooter.Timeline || footer.bottomView === ViewFooter.Keyframes
+    property bool rightOpen: true
+    // Whether each page has anything to draw. An empty page still opens,
+    // saying what would fill it, and its tip says the same.
+    property bool timelineAvailable: true
+    property bool keyframesAvailable: true
+    // The Scenes page exists only for a document with a Scenes node.
+    property bool scenesAvailable: false
+    // The document's page and frame rate, drawn beside the render path.
+    property string statusText: ""
+    // A stream or a take under way: its status stands in for the document's.
+    property bool outputLive: false
+    // The document loaded in Safe Mode: said in the footer, and a click shows the scripts it holds back.
+    property bool safeMode: false
+    signal safeModeClicked()
+    // The graph's problems, beside its size; a click goes to the next one, which the tip names.
+    property int problemCount: 0
+    property string nextProblem: ""
+    signal problemsClicked()
+    // Extra status items (a render in progress, a live stream) go before the
+    // rest; wrapped in a ViewFooterStatus, one comes and goes smoothly.
+    default property alias statusItems: extraStatus.data
+
+    // The bottom page a new document asked for, held until it has something to draw.
+    property int pendingBottom: -1
+
+    function bottomAvailable(index) {
+        return index === ViewFooter.Timeline ? timelineAvailable : index === ViewFooter.Keyframes ? keyframesAvailable
+             : index === ViewFooter.Scenes ? scenesAvailable : true
+    }
+
+    function requestBottom(index) {
+        settleBottom.stop()
+        pendingBottom = -1
+        if (index < 0) bottomView = -1
+        else if (bottomAvailable(index)) bottomView = index
+        else pendingBottom = index
+    }
+
+    // Timeline and Keyframes stay open when emptied: they say what to add. Only
+    // the Scenes page goes, with the Scenes node. The collapse waits a turn,
+    // as a compound delete empties the graph one connection at a time.
+    function reconcileBottom() {
+        if (pendingBottom >= 0 && bottomAvailable(pendingBottom)) {
+            bottomView = pendingBottom
+            pendingBottom = -1
+            return
+        }
+        if (bottomView !== 2 || scenesAvailable) { settleBottom.stop(); return }
+        for (let i = 0; i < 3; ++i) if (bottomAvailable(i)) { bottomView = i; settleBottom.stop(); return }
+        settleBottom.restart()
+    }
+
+    Timer {
+        id: settleBottom
+        interval: 0
+        onTriggered: footer.bottomView = -1
+    }
+    onTimelineAvailableChanged: reconcileBottom()
+    onKeyframesAvailableChanged: reconcileBottom()
+    onScenesAvailableChanged: reconcileBottom()
+
+    function toggleLeft(index) { leftView = leftView === index ? -1 : index }
+    // The panels teach what to add when empty, so they open either way.
+    function toggleBottom(index) {
+        settleBottom.stop()
+        pendingBottom = -1
+        bottomView = bottomView === index ? -1 : index
+    }
+    function toggleRight() { rightOpen = !rightOpen }
+
+    implicitHeight: Math.max(leftGroup.implicitHeight, Math.round(Kirigami.Units.gridUnit * 1.8)) + Kirigami.Units.smallSpacing * 2
+    color: Kirigami.Theme.backgroundColor
+    Kirigami.Theme.colorSet: Kirigami.Theme.Header
+    Kirigami.Theme.inherit: false
+
+    Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: palette.mid }
+
+    // Whether the toggles show only their icons: with their labels they would not fit side by side.
+    readonly property bool compact: fit.level > 0
+    Studio.WidthFit {
+        id: fit
+        needed: leftGroup.implicitWidth + centerGroup.implicitWidth + effectsButton.implicitWidth
+                + Kirigami.Units.smallSpacing * 2 + Kirigami.Units.largeSpacing * 2
+        available: footer.width
+    }
+    // Room for the status between the middle toggles and Effects.
+    readonly property real statusRoom: effectsButton.x - Kirigami.Units.largeSpacing - (centerGroup.x + centerGroup.width + Kirigami.Units.largeSpacing * 2)
+    readonly property list<Item> statuses: [safeModeStatus, documentStatus, problemStatus, gpuStatus, precisionStatus]
+    // Whether status `index` fits beside the ones before it, the extra status (a render, a stream) first.
+    function statusFits(index) {
+        let used = extraStatus.implicitWidth
+        for (let i = 0; i <= index; ++i) {
+            let entry = statuses[i]
+            if (!entry.shown) continue
+            used += (used > 0 ? statusRow.spacing : 0) + entry.naturalWidth
+        }
+        return used <= footer.statusRoom
+    }
+
+    Row {
+        id: leftGroup
+        anchors.left: parent.left
+        anchors.leftMargin: Kirigami.Units.smallSpacing
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Kirigami.Units.smallSpacing
+
+        ViewFooterButton {
+            compact: footer.compact
+            objectName: "footerFiles"
+            text: i18n("Files")
+            description: i18n("The files on this computer: drag one onto the project, or double-click it")
+            icon.name: "folder"
+            checked: footer.leftView === 0
+            onClicked: footer.toggleLeft(0)
+        }
+        ViewFooterButton {
+            compact: footer.compact
+            objectName: "footerProjectBin"
+            text: i18n("Project Bin")
+            description: i18n("The media this project uses")
+            icon.name: "view-media-playlist"
+            checked: footer.leftView === 1
+            onClicked: footer.toggleLeft(1)
+        }
+        ViewFooterButton {
+            compact: footer.compact
+            objectName: "footerNodeTree"
+            text: i18n("Node Tree")
+            description: i18n("Every element of the project, inside the groups that hold it")
+            icon.name: "view-list-tree"
+            checked: footer.leftView === 2
+            onClicked: footer.toggleLeft(2)
+        }
+    }
+
+    // Centered, unless that would put it over the toggles at either side.
+    Row {
+        id: centerGroup
+        x: Math.round(Math.max(leftGroup.x + leftGroup.width + Kirigami.Units.largeSpacing,
+                               Math.min((footer.width - width) / 2, effectsButton.x - Kirigami.Units.largeSpacing - width)))
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Kirigami.Units.smallSpacing
+
+        ViewFooterButton {
+            compact: footer.compact
+            objectName: "footerTimeline"
+            text: i18n("Timeline")
+            description: i18n("Clips on their lanes over time")
+            icon.name: "chronometer"
+            checked: footer.bottomView === ViewFooter.Timeline
+            baseTip: footer.timelineAvailable ? "" : i18n("Nothing here has a duration yet")
+            onClicked: footer.toggleBottom(ViewFooter.Timeline)
+        }
+        ViewFooterButton {
+            compact: footer.compact
+            objectName: "footerKeyframes"
+            text: i18n("Keyframes")
+            description: i18n("The animated settings over time")
+            icon.name: "keyframe"
+            checked: footer.bottomView === ViewFooter.Keyframes
+            baseTip: footer.keyframesAvailable ? "" : i18n("Nothing is animated yet: the ◇ beside a setting in the sidebar keys it at the playhead")
+            onClicked: footer.toggleBottom(ViewFooter.Keyframes)
+        }
+        ViewFooterButton {
+            compact: footer.compact
+            objectName: "footerScreens"
+            text: i18n("Screens")
+            description: i18n("The screens of an interactive page, and how one leads to another")
+            icon.name: "view-presentation"
+            checked: footer.bottomView === ViewFooter.Screens
+            onClicked: footer.toggleBottom(ViewFooter.Screens)
+        }
+        ViewFooterButton {
+            compact: footer.compact
+            objectName: "footerScenes"
+            visible: footer.scenesAvailable
+            text: i18n("Scenes")
+            description: i18n("The scenes of a live show, to switch between")
+            icon.name: "view-presentation"
+            checked: footer.bottomView === ViewFooter.Scenes && footer.scenesAvailable
+            onClicked: footer.toggleBottom(ViewFooter.Scenes)
+        }
+    }
+
+    // What the document is and how it is drawn: muted, and out of the way.
+    // What still does not fit (a live stream's figures) is cut at the left
+    // rather than drawn over the toggles.
+    Item {
+        anchors.right: effectsButton.left
+        anchors.rightMargin: Kirigami.Units.largeSpacing
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.min(statusRow.implicitWidth, Math.max(0, footer.statusRoom))
+        height: statusRow.implicitHeight
+        clip: width < statusRow.implicitWidth
+
+        RowLayout {
+            id: statusRow
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Kirigami.Units.largeSpacing * 1.5
+
+            RowLayout { id: extraStatus; spacing: Kirigami.Units.largeSpacing }
+
+            ViewFooterStatus {
+                id: safeModeStatus
+                shown: footer.safeMode
+                fits: footer.statusFits(0)
+                Label {
+                    objectName: "footerSafeMode"
+                    text: i18n("Safe Mode")
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.neutralTextColor
+                    opacity: safeModeHover.hovered ? 0.75 : 1
+                    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                    HoverHandler { id: safeModeHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: footer.safeModeClicked() }
+                    ToolTip.text: i18n("Scripts are off. Click to review them.")
+                    ToolTip.visible: safeModeHover.hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+
+            ViewFooterStatus {
+                id: documentStatus
+                shown: footer.statusText !== "" && !footer.outputLive
+                fits: footer.statusFits(1)
+                Label {
+                    text: footer.statusText
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.disabledTextColor
+                }
+            }
+            ViewFooterStatus {
+                id: problemStatus
+                shown: footer.problemCount > 0 && !footer.outputLive
+                fits: footer.statusFits(2)
+                Label {
+                    objectName: "footerProblems"
+                    text: i18np("%1 problem", "%1 problems", footer.problemCount)
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.negativeTextColor
+                    opacity: problemsHover.hovered ? 0.75 : 1
+                    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: text
+                    Accessible.onPressAction: footer.problemsClicked()
+                    HoverHandler { id: problemsHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: footer.problemsClicked() }
+                    ToolTip.text: i18nc("footer: the problem a click goes to", "Click to go to: %1", footer.nextProblem)
+                    ToolTip.visible: problemsHover.hovered && footer.nextProblem !== ""
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+            ViewFooterStatus {
+                id: gpuStatus
+                shown: !footer.outputLive
+                fits: footer.statusFits(3)
+                RowLayout {
+                    spacing: Kirigami.Units.smallSpacing
+                    HoverHandler { id: gpuHover }
+                    ToolTip.text: GraphicsInfo.api === GraphicsInfo.Software ? i18n("The picture is drawn without the graphics card, which is slower")
+                                : i18n("The picture is drawn on the graphics card")
+                    ToolTip.visible: gpuHover.hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    Rectangle { width: 7; height: 7; radius: 3.5; color: Kirigami.Theme.positiveTextColor }
+                    Label {
+                        text: i18nc("footer: what renders the picture", "GPU · %1",
+                                    GraphicsInfo.api === GraphicsInfo.Vulkan ? "Vulkan"
+                                    : GraphicsInfo.api === GraphicsInfo.Software ? i18n("software") : "OpenGL")
+                        font: Kirigami.Theme.smallFont
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                }
+            }
+            ViewFooterStatus {
+                id: precisionStatus
+                shown: !footer.outputLive
+                fits: footer.statusFits(4)
+                Label {
+                    text: Studio.AppSettings.precision === 8 ? i18n("8-bit") : i18n("%1-bit float", Studio.AppSettings.precision)
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.disabledTextColor
+                    HoverHandler { id: precisionHover }
+                    ToolTip.text: i18n("The precision colors are worked at; a higher one avoids banding (Settings › Performance)")
+                    ToolTip.visible: precisionHover.hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+        }
+    }
+
+    ViewFooterButton {
+        id: effectsButton
+        compact: footer.compact
+        objectName: "footerEffects"
+        anchors.right: parent.right
+        anchors.rightMargin: Kirigami.Units.smallSpacing
+        anchors.verticalCenter: parent.verticalCenter
+        text: i18n("Effects")
+        description: i18n("The settings of what is selected, and its effects")
+        icon.name: "configure"
+        checked: footer.rightOpen
+        onClicked: footer.toggleRight()
+    }
+}

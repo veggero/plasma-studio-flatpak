@@ -1,0 +1,180 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The name column of one settings row: muted, right-aligned against the
+// value, as wide as the panel's shared column when a NodeSettings ancestor
+// has one. An elided name gets a tooltip. Given the row's `keys`, it reads
+// in full colour once they differ from their defaults, a double-click puts
+// them back (as a slider's name does in a photo editor), and its right-click
+// menu resets, copies and pastes them, and shows them in the Group Settings
+// of the group the node is in.
+Label {
+    id: root
+
+    objectName: "settingLabel"
+    property real columnWidth: {
+        for (let p = parent; p; p = p.parent) if (p.settingLabelColumnWidth !== undefined) return p.settingLabelColumnWidth
+        return 0
+    }
+    // The params the row edits, on `node` and its `peers`; none for a plain name.
+    property var node: null
+    property var peers: []
+    property var manager: null
+    property var keys: []
+    readonly property var nodes: [root.node, ...root.peers]
+    readonly property bool hasMenu: !!root.manager && !!root.node && root.keys.length > 0
+    readonly property bool changed: root.hasMenu && !defaults.holds
+    Studio.SettingDefaults {
+        id: defaults
+        manager: root.hasMenu ? root.manager : null
+        nodes: root.nodes
+        keys: root.keys
+    }
+
+    Layout.preferredWidth: columnWidth > 0 ? columnWidth : Studio.SettingStyle.labelWidth
+    Layout.minimumWidth: Layout.preferredWidth
+    Layout.maximumWidth: Layout.preferredWidth
+    horizontalAlignment: Text.AlignRight
+    font: Studio.SettingStyle.font
+    color: root.changed ? Kirigami.Theme.textColor : Studio.SettingStyle.muted(Kirigami.Theme)
+    elide: Text.ElideRight
+
+    HoverHandler { id: hoverHandler }
+    // A changed value a double-click puts back: not an animated one, whose keys
+    // would all go (the row menu's Reset says so), read again on each hover.
+    function animated() { return root.keys.some(k => root.nodes.some(n => root.manager.isAnimated(n, k))) }
+    readonly property bool offersReset: root.changed && hoverHandler.hovered && !root.animated()
+    // An elided name in full; a resettable one says how.
+    readonly property string resetHint: i18nc("@info:tooltip", "Double-click to reset")
+    ToolTip.text: root.truncated && root.offersReset ? root.text + "\n" + root.resetHint : root.truncated ? root.text : root.resetHint
+    ToolTip.visible: (root.truncated || root.offersReset) && hoverHandler.hovered && !(menu.item && menu.item.visible)
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+
+    TapHandler {
+        objectName: "resetTap"
+        enabled: root.hasMenu
+        onDoubleTapped: if (!root.animated() && root.manager.canReset(root.nodes, root.keys)) root.manager.resetProperties(root.nodes, root.keys)
+    }
+
+    TapHandler {
+        enabled: root.hasMenu
+        acceptedButtons: Qt.RightButton
+        // Taken on press, so a card's own menu under it does not open too.
+        gesturePolicy: TapHandler.WithinBounds
+        onTapped: {
+            menu.active = true
+            menu.item.popup()
+        }
+    }
+
+    // A name for the setting in its group's settings: Return keeps it, Escape
+    // leaves it as it was, an empty one puts back its own.
+    Loader {
+        id: rename
+        active: false
+        sourceComponent: Popup {
+            id: renamePopup
+            objectName: "renameGroupSettingPopup"
+            x: root.width - width
+            y: Math.round((root.height - height) / 2)
+            width: Kirigami.Units.gridUnit * 12
+            padding: Kirigami.Units.smallSpacing
+            focus: true
+            // The name it reads under: kept as it is, it stays its own, following the node's.
+            property string shownName: ""
+            onAboutToShow: {
+                renamePopup.shownName = root.text
+                field.text = root.text
+                field.selectAll()
+            }
+            onOpened: field.forceActiveFocus()
+            contentItem: TextField {
+                id: field
+                objectName: "renameGroupSettingField"
+                placeholderText: Studio.JSDocParser.getNodeSettingNames(root.node)[root.keys[0]] ?? ""
+                onAccepted: {
+                    if (field.text !== renamePopup.shownName) root.manager.setPublishedName(root.node, root.keys[0], field.text)
+                    renamePopup.close()
+                }
+                Keys.onEscapePressed: renamePopup.close()
+            }
+        }
+    }
+
+    // Made on the first right-click, as the keyframe diamond's is.
+    Loader {
+        id: menu
+        active: false
+        sourceComponent: Menu {
+            id: rowMenu
+            // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+            Component.onCompleted: contentItem.keyNavigationEnabled = false
+            property bool resettable: false
+            property bool pastable: false
+            // The group whose Group Settings the row can show in, and whether it does.
+            property var holder: null
+            property bool published: false
+            onAboutToShow: {
+                rowMenu.resettable = root.manager.canReset(root.nodes, root.keys)
+                rowMenu.pastable = root.manager.clipboard.canPasteValues(root.node, root.keys)
+                // A wire's row is wiring, not a setting to show.
+                const ports = root.keys.some(k => Studio.JSDocParser.propertyType(root.node, k).isPort)
+                rowMenu.holder = root.peers.length === 0 && !ports ? root.manager.settingsHolderOf(root.node) : null
+                const shown = root.manager.publishedParams(root.node)
+                rowMenu.published = root.keys.every(k => shown.includes(k))
+            }
+            MenuItem {
+                text: i18n("Reset")
+                icon.name: "edit-reset"
+                enabled: rowMenu.resettable
+                onTriggered: root.manager.resetProperties(root.nodes, root.keys)
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: i18n("Copy Value")
+                icon.name: "edit-copy"
+                onTriggered: root.manager.clipboard.copyValues(root.node, root.keys)
+            }
+            MenuItem {
+                text: i18n("Paste Value")
+                icon.name: "edit-paste"
+                enabled: rowMenu.pastable
+                onTriggered: root.manager.clipboard.pasteValues(root.nodes, root.keys)
+            }
+            MenuSeparator {
+                visible: !!rowMenu.holder
+                height: visible ? implicitHeight : 0
+            }
+            MenuItem {
+                objectName: "showInGroupSettings"
+                visible: !!rowMenu.holder
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                checkable: true
+                checked: rowMenu.published
+                text: i18nc("@action:inmenu %1 is a group's name", "Show in Settings of %1", Studio.NodeStyle.menuText(rowMenu.holder ? rowMenu.holder.name : ""))
+                onTriggered: root.manager.setParamsPublished(root.node, root.keys, !rowMenu.published)
+            }
+            // The name it goes by there and on the group's card, one setting at a time.
+            MenuItem {
+                objectName: "renameGroupSetting"
+                visible: !!rowMenu.holder && rowMenu.published && root.keys.length === 1
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18nc("@action:inmenu %1 is a group's name", "Rename in Settings of %1…", Studio.NodeStyle.menuText(rowMenu.holder ? rowMenu.holder.name : ""))
+                icon.name: "edit-rename"
+                onTriggered: {
+                    rename.active = true
+                    rename.item.open()
+                }
+            }
+        }
+    }
+}

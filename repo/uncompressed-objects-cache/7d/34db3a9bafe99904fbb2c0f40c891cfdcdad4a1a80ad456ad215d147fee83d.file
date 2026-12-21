@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The in and out marks on a ruler: the stretch between them lit, a bracket at
+// each end that drags the mark, catching where the panel's drags do. The
+// ruler's scrubber takes the presses elsewhere. Shared by the timeline and the
+// keyframes panel, as MarkerFlags is.
+Item {
+    id: marks
+
+    required property Studio.TimeAxis axis
+    required property Studio.TimelineMarkers markers
+    required property Studio.NodeManager manager
+    // What takes the keys on a press.
+    required property Item keysTo
+    // Where the out mark stands when only the in mark is set.
+    required property real totalSpan
+    required property real frameStep
+    required property real documentFps
+    // (time, modifiers) => where a drag at `time` lands, as the panel's own drags snap.
+    required property var snapTime
+    // Where a drag has caught, to draw the line; -1 when it lets go.
+    signal snapShown(real time)
+    // Where time 0 sits along the ruler.
+    property real inset: 0
+    readonly property real markIn: marks.markers.markIn
+    readonly property real markOut: marks.markers.markOut
+    // A time as the transport's clock reads it.
+    function clock(time) { return marks.documentFps > 0 ? Studio.Timecode.formatFrames(time, marks.documentFps) : Studio.Timecode.format(time) }
+    function onFrame(time) { return marks.frameStep > 0 ? Math.round(time / marks.frameStep) * marks.frameStep : time }
+
+    // The bracket being dragged, "in" or "out", and where it is; written when let go.
+    property string held: ""
+    property real heldTime: 0
+    readonly property real shownIn: held === "in" ? heldTime : markIn
+    readonly property real shownOut: held === "out" ? heldTime : markOut
+    readonly property real fromX: axis.viewXOf(shownIn >= 0 ? shownIn : 0) + inset
+    readonly property real toX: axis.viewXOf(shownOut >= 0 ? shownOut : marks.totalSpan) + inset
+
+    visible: markIn >= 0 || markOut >= 0
+
+    Rectangle {
+        x: marks.fromX
+        y: parent.height - height
+        width: Math.max(0, marks.toX - marks.fromX)
+        height: Math.round(parent.height / 2)
+        color: Qt.alpha(Kirigami.Theme.highlightColor, 0.28)
+    }
+
+    component Bracket: Item {
+        id: bracket
+        // Which mark it is; its foot points into the range.
+        property bool opening: true
+        readonly property real time: opening ? marks.shownIn : marks.shownOut
+        width: 7
+        height: marks.height
+        Rectangle { x: bracket.opening ? 0 : bracket.width - 2; width: 2; height: parent.height; color: Kirigami.Theme.highlightColor }
+        Rectangle { x: 0; width: bracket.width; height: 2; color: Kirigami.Theme.highlightColor }
+        Rectangle { x: 0; y: parent.height - 2; width: bracket.width; height: 2; color: Kirigami.Theme.highlightColor }
+
+        MouseArea {
+            anchors.fill: parent
+            anchors.leftMargin: -3
+            anchors.rightMargin: -3
+            hoverEnabled: true
+            preventStealing: true
+            cursorShape: Qt.SizeHorCursor
+            property real pressX: 0
+            property real pressTime: 0
+            ToolTip.visible: containsMouse && !pressed
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: bracket.opening ? i18nc("@info:tooltip the in mark and its time", "In at %1", marks.clock(bracket.time))
+                                          : i18nc("@info:tooltip the out mark and its time", "Out at %1", marks.clock(bracket.time))
+
+            function along(mouse) { return mapToItem(marks, mouse.x, 0).x }
+            onPressed: (mouse) => {
+                marks.keysTo.forceActiveFocus()
+                pressX = along(mouse)
+                pressTime = bracket.time
+            }
+            onPositionChanged: (mouse) => {
+                if (!pressed) return
+                if (marks.held === "" && Math.abs(along(mouse) - pressX) < Qt.styleHints.startDragDistance) return
+                let free = pressTime + (along(mouse) - pressX) / marks.axis.timeScale
+                let t = marks.snapTime(free, mouse.modifiers)
+                marks.snapShown(t !== marks.onFrame(free) ? t : -1)
+                // The in mark stays a frame before the out mark, and the out after the in.
+                let other = bracket.opening ? marks.markOut : marks.markIn
+                if (other >= 0) t = bracket.opening ? Math.min(t, other - marks.frameStep) : Math.max(t, other + marks.frameStep)
+                marks.held = bracket.opening ? "in" : "out"
+                marks.heldTime = Math.max(0, t)
+            }
+            onReleased: {
+                marks.snapShown(-1)
+                if (marks.held === "") return
+                marks.markers.writeMarks(marks.manager, marks.shownIn, marks.shownOut)
+                marks.held = ""
+            }
+            onCanceled: {
+                marks.snapShown(-1)
+                marks.held = ""
+            }
+        }
+    }
+
+    Bracket {
+        objectName: "markIn"
+        visible: marks.markIn >= 0
+        x: Math.round(marks.fromX)
+        opening: true
+    }
+    Bracket {
+        objectName: "markOut"
+        visible: marks.markOut >= 0
+        x: Math.round(marks.toX) - width
+        opening: false
+    }
+}

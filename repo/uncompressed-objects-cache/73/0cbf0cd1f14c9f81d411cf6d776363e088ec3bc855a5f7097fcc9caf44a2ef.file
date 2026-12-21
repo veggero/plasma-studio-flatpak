@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Matrix Transform
+ * @description Applies a raw 4×4 transform matrix.
+ * @keywords 4x4
+ * @typedef {InheritElement} MatrixTransform
+ * @category Position and Geometry
+ * @icon view-grid
+ * @weight 91
+ * @group Basic Transform
+ * @param {matrix4x4} matrix - Matrix
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.InheritElement {
+    id: root
+
+    property matrix4x4 matrix: Qt.matrix4x4(1, 0, 0, 0,
+                                            0, 1, 0, 0,
+                                            0, 0, 1, 0,
+                                            0, 0, 0, 1)
+
+    // The matrix drawn with: bypassed, the target stays where it is. The
+    // picture is still ours, so the geometry below follows this rather than
+    // handing consumers the target.
+    readonly property matrix4x4 applied: bypassed ? Qt.matrix4x4() : matrix
+    outputSource: renderSource
+
+    // Whether the target is drawn through `matrix`; off for a subclass drawing it its own way.
+    property bool drawsThroughMatrix: true
+
+    function tr(px, py) {
+        var v = applied.times(Qt.vector4d(px, py, 0, 1));
+        return Qt.point(v.x / v.w, v.y / v.w);
+    }
+
+    // The bounds after the transform, and the part of the target our visible
+    // window covers, mapped back through the matrix. The target guards matter:
+    // a MatrixTransform is created before it's wired to its target.
+    readonly property rect bounds: target ? Studio.Placement.transformedBounds(applied, target.width, target.height) : Qt.rect(0, 0, 0, 0)
+    readonly property rect targetRect: target ? Studio.Placement.visibleSource(applied, bounds, renderRect, target.width, target.height) : Qt.rect(0, 0, 0, 0)
+
+    property real minX: bounds.x
+    property real maxX: bounds.x + bounds.width
+    property real minY: bounds.y
+    property real maxY: bounds.y + bounds.height
+
+    x: (target?.x ?? 0) + minX
+    y: (target?.y ?? 0) + minY
+    width: bounds.width
+    height: bounds.height
+
+    // (x, y) are relative to the transformed box's corner (minX, minY).
+    function getTargetFromPoint(x, y) {
+        if (!target) return root
+        let v = applied.inverted().times(Qt.vector4d(x + minX, y + minY, 0, 1))
+        return target.getTargetFromPoint(v.x / v.w, v.y / v.w)
+    }
+
+    // Conjugated by the target's position: the matrix acts on the target's
+    // own coordinates.
+    path: (target && target.path)
+        ? Studio.SvgHelper.transformPath4x4(
+              target.path, Studio.Placement.aboutOrigin(root.applied, -target.x, -target.y))
+        : ""
+
+    Studio.TextureHelper {
+        rootItem: root
+        targetItem: root.drawsThroughMatrix ? root.target : null
+        visible: paints && root.drawsThroughMatrix
+        width: root.targetRect.width
+        height: root.targetRect.height
+        x: root.targetRect.x - root.minX
+        y: root.targetRect.y - root.minY
+
+        transform: Matrix4x4 {matrix: Studio.Placement.aboutOrigin(root.applied, root.targetRect.x, root.targetRect.y)}
+    }
+}

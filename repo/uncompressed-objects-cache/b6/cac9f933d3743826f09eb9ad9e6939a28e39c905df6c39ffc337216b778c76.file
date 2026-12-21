@@ -1,0 +1,484 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The text itself: a gutter of line numbers, the current line, the colours,
+// squiggles under what the compiler or the library objects to, what Safe
+// Mode turned off drawn faded with a shield beside it, documentation on
+// hover and completions while typing.
+Rectangle {
+    id: root
+
+    required property var model
+    // [{ start, end, line, message }] from the compiler, and from the library.
+    property var errors: []
+    property var warnings: []
+    // What Safe Mode holds back: [{ start, end, startLine, endLine }].
+    property var disabledBlocks: []
+
+    readonly property alias text: area.text
+    property alias cursorPosition: area.cursorPosition
+
+    // A keystroke changed the text; programmatic writes raise it too.
+    signal edited()
+    signal applyRequested()
+    // Undo and Redo go through the project's history, not the text's own.
+    signal historyRequested(bool redo)
+
+    readonly property int lineHeight: 20
+    readonly property int gutterWidth: 46
+    readonly property int topPadding: 6
+    readonly property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
+    readonly property int lineCount: area.lineCount
+    // From the caret's place, since every line is the same height.
+    readonly property int currentLine: Math.round(area.cursorRectangle.y / root.lineHeight) + 1
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+    clip: true
+
+    // The whole text replaced, with the caret kept on its line and column.
+    function replaceText(code) {
+        let line = root.model.lineOf(area.cursorPosition), col = root.model.columnOf(area.cursorPosition)
+        let y = flick.contentY
+        area.text = code
+        highlighter.setLineHeight(root.lineHeight)
+        let start = root.model.positionOfLine(line)
+        let lineEnd = code.indexOf("\n", start)
+        area.cursorPosition = Math.min(start + col - 1, lineEnd < 0 ? code.length : lineEnd)
+        flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
+    }
+
+    function replaceRange(start, end, text) {
+        let caret = area.cursorPosition
+        area.remove(start, end)
+        area.insert(start, text)
+        if (caret > end) caret += text.length - (end - start)
+        else if (caret > start) caret = start + text.length
+        area.cursorPosition = caret
+    }
+
+    // Scrolls the caret's line into view, into the middle when it was far off.
+    function revealCaret(animated) {
+        let r = area.cursorRectangle
+        let top = r.y + root.topPadding, bottom = top + root.lineHeight
+        let target = flick.contentY
+        if (top < flick.contentY || bottom > flick.contentY + flick.height)
+            target = top - flick.height / 3
+        target = Math.max(0, Math.min(target, flick.contentHeight - flick.height))
+        scrollAnimation.to = target
+        if (animated) scrollAnimation.restart()
+        else flick.contentY = target
+    }
+
+    // The caret at `pos`, in view, with the lines of `block` flashed.
+    function flashBlock(block, pos) {
+        area.cursorPosition = pos
+        root.revealCaret(true)
+        reviewFlash.block = block
+        reviewFlash.restart()
+        area.forceActiveFocus()
+    }
+
+    property int reviewIndex: -1
+    // Steps through what Safe Mode held back, marking each in turn.
+    function reviewNextBlock() {
+        if (root.disabledBlocks.length === 0) return
+        root.reviewIndex = (root.reviewIndex + 1) % root.disabledBlocks.length
+        root.flashBlock(root.disabledBlocks[root.reviewIndex], root.disabledBlocks[root.reviewIndex].start)
+    }
+
+    // The caret or selection touches a script Safe Mode holds back: it can be read and selected, not changed.
+    readonly property bool locked: root.disabledBlocks.some(b => b.locked && area.selectionStart <= b.end && area.selectionEnd >= b.start)
+
+    // What squiggles mark: the compiler's errors, the library's and the scripts' warnings.
+    readonly property var problems: root.errors.map(e => Object.assign({ severity: "error" }, e))
+                                     .concat(root.warnings.map(w => Object.assign({ severity: "warning" }, w)))
+    // Why the scripts Safe Mode holds back cannot be typed in, for hover.
+    readonly property var lockedHints: root.disabledBlocks.filter(b => b.locked).map(b => ({
+        start: b.start, end: b.end, severity: "warning",
+        message: i18n("Scripts are off in Safe Mode") }))
+
+    function focusText() { area.forceActiveFocus() }
+
+    function lineTop(line) { return root.topPadding + (line - 1) * root.lineHeight }
+
+    NumberAnimation {
+        id: scrollAnimation
+        target: flick
+        property: "contentY"
+        duration: Kirigami.Units.longDuration
+        easing.type: Easing.OutCubic
+    }
+
+    FontMetrics {
+        id: metrics
+        font: area.font
+    }
+
+    // The current line, across gutter and text.
+    Rectangle {
+        y: root.lineTop(root.currentLine) - flick.contentY
+        width: root.width
+        height: root.lineHeight
+        color: Qt.alpha(Kirigami.Theme.highlightColor, root.dark ? 0.18 : 0.16)
+        visible: area.selectionStart === area.selectionEnd
+    }
+
+    // A block under review, flashed.
+    Rectangle {
+        id: reviewMark
+        property var block: null
+        visible: opacity > 0
+        opacity: 0
+        x: root.gutterWidth
+        y: block ? root.lineTop(block.startLine) - flick.contentY : 0
+        width: root.width - root.gutterWidth
+        height: block ? (block.endLine - block.startLine + 1) * root.lineHeight : 0
+        color: Qt.alpha(Kirigami.Theme.neutralTextColor, 0.16)
+        border.color: Qt.alpha(Kirigami.Theme.neutralTextColor, 0.6)
+        border.width: 1
+        radius: Kirigami.Units.cornerRadius
+    }
+    SequentialAnimation {
+        id: reviewFlash
+        property var block: null
+        ScriptAction { script: reviewMark.block = reviewFlash.block }
+        NumberAnimation { target: reviewMark; property: "opacity"; to: 1; duration: Kirigami.Units.shortDuration }
+        PauseAnimation { duration: Kirigami.Units.veryLongDuration * 2 }
+        NumberAnimation { target: reviewMark; property: "opacity"; to: 0; duration: Kirigami.Units.veryLongDuration }
+    }
+
+    // Line numbers, drawn only for the lines on screen.
+    Item {
+        id: gutter
+        width: root.gutterWidth
+        height: flick.height
+        clip: true
+        readonly property int first: Math.max(1, Math.floor((flick.contentY - root.topPadding) / root.lineHeight) + 1)
+
+        Repeater {
+            model: Math.ceil(root.height / root.lineHeight) + 2
+            Label {
+                required property int index
+                readonly property int line: gutter.first + index
+                visible: line <= root.lineCount
+                x: 0
+                y: root.lineTop(line) - flick.contentY
+                width: root.gutterWidth - 14
+                height: root.lineHeight
+                horizontalAlignment: Text.AlignRight
+                verticalAlignment: Text.AlignVCenter
+                text: line
+                font: area.font
+                color: line === root.currentLine ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
+            }
+        }
+
+        // What Safe Mode held back starts here.
+        Repeater {
+            model: root.disabledBlocks
+            Kirigami.Icon {
+                required property var modelData
+                x: 3
+                y: root.lineTop(modelData.startLine) - flick.contentY + (root.lineHeight - height) / 2
+                width: 12
+                height: 12
+                source: "security-medium"
+                isMask: true
+                color: Kirigami.Theme.neutralTextColor
+            }
+        }
+    }
+
+    Flickable {
+        id: flick
+        objectName: "codeFlick"
+        x: root.gutterWidth
+        // The scroll bars stand beside the text, in the editor's own edges.
+        width: root.width - root.gutterWidth - vScroll.room
+        height: root.height - hScroll.room
+        contentWidth: Math.max(width, area.contentWidth + Kirigami.Units.gridUnit)
+        contentHeight: Math.max(height, area.height + root.topPadding + root.lineHeight * 4)
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+
+        // The wheel glides on, as it does in every list.
+        Kirigami.WheelHandler { target: flick }
+
+        ScrollBar.vertical: Studio.GutterScrollBar {
+            id: vScroll
+            parent: root
+            x: flick.x + flick.width
+            y: flick.y
+            height: flick.height
+        }
+        ScrollBar.horizontal: Studio.GutterScrollBar {
+            id: hScroll
+            parent: root
+            x: flick.x
+            y: flick.y + flick.height
+            width: flick.width
+        }
+
+        TextEdit {
+            id: area
+            objectName: "codeArea"
+            y: root.topPadding + Math.round((root.lineHeight - metrics.height) / 2)
+            width: Math.max(flick.width, contentWidth)
+            font.family: Studio.SvgHelper.drawnFamily("Noto Sans Mono")
+            font.pointSize: 9.4
+            color: Kirigami.Theme.textColor
+            selectionColor: Kirigami.Theme.highlightColor
+            selectedTextColor: Kirigami.Theme.highlightedTextColor
+            textFormat: TextEdit.PlainText
+            wrapMode: TextEdit.NoWrap
+            selectByMouse: true
+            persistentSelection: true
+            focus: true
+            cursorDelegate: Rectangle {
+                width: 1.5
+                color: Kirigami.Theme.textColor
+                visible: area.activeFocus && blink.on
+                Timer {
+                    id: blink
+                    property bool on: true
+                    interval: 530
+                    repeat: true
+                    running: area.activeFocus
+                    onRunningChanged: on = true
+                    onTriggered: on = !on
+                }
+                Connections {
+                    target: area
+                    function onCursorPositionChanged() { blink.on = true; blink.restart() }
+                }
+            }
+
+            Studio.QmlSyntaxHighlighter {
+                id: highlighter
+                textDocument: area.textDocument
+                dark: root.dark
+                faded: root.disabledBlocks
+                scripts: root.model.scripts
+            }
+            Component.onCompleted: highlighter.setLineHeight(root.lineHeight)
+
+            onTextChanged: {
+                root.edited()
+                if (completion.opened) Qt.callLater(root.updateCompletion, false)
+            }
+            onCursorRectangleChanged: if (activeFocus) root.revealCaret(false)
+            onCursorPositionChanged: if (completion.opened && (cursorPosition < completion.start)) completion.close()
+
+            Keys.onPressed: (event) => root.handleKey(event)
+
+            // An empty document says where its code comes from.
+            Label {
+                objectName: "codeEmptyHint"
+                visible: area.length === 0
+                x: 2
+                width: Math.min(flick.width - Kirigami.Units.gridUnit * 2, Kirigami.Units.gridUnit * 30)
+                text: i18n("Empty document")
+                wrapMode: Text.Wrap
+                color: Kirigami.Theme.disabledTextColor
+            }
+        }
+
+        // Where the pointer rests, for the documentation; presses go through to the text.
+        MouseArea {
+            anchors.fill: area
+            acceptedButtons: Qt.NoButton
+            hoverEnabled: true
+            cursorShape: Qt.IBeamCursor
+            property point last
+            onPositionChanged: (mouse) => {
+                if (Qt.point(mouse.x, mouse.y) === last) return
+                last = Qt.point(mouse.x, mouse.y)
+                let pos = area.positionAt(mouse.x, mouse.y)
+                if (pos === hoverDoc.pending && hoverDoc.shown) return
+                hoverDoc.pending = pos
+                hoverTimer.restart()
+            }
+            onExited: { hoverTimer.stop(); hoverDoc.hideSoon() }
+        }
+
+        // Middle-click pastes where the pointer is: not into a held-back script.
+        MouseArea {
+            anchors.fill: area
+            enabled: root.disabledBlocks.some(b => b.locked)
+            acceptedButtons: Qt.MiddleButton
+        }
+
+        // Squiggles under problems: red for the compiler and for scripts, orange for the library.
+        Repeater {
+            model: root.problems
+            Squiggle {
+                required property var modelData
+                readonly property rect from: area.text.length >= 0 ? area.positionToRectangle(modelData.start) : Qt.rect(0, 0, 0, 0)
+                readonly property rect to: area.text.length >= 0 ? area.positionToRectangle(Math.max(modelData.start + 1, modelData.end)) : Qt.rect(0, 0, 0, 0)
+                x: from.x
+                y: root.lineTop(modelData.line) + root.lineHeight - 5
+                width: Math.max(6, to.x - from.x)
+                color: modelData.severity === "error" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
+            }
+        }
+    }
+
+    // A zigzag under a stretch of text.
+    component Squiggle: Canvas {
+        id: squiggle
+        property color color
+        height: 4
+        onColorChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onPaint: {
+            let ctx = getContext("2d")
+            ctx.reset()
+            ctx.strokeStyle = squiggle.color
+            ctx.lineWidth = 1
+            ctx.beginPath()
+            ctx.moveTo(0, 3)
+            for (let x = 0; x <= width; x += 2) ctx.lineTo(x, (x / 2) % 2 === 0 ? 3 : 1)
+            ctx.stroke()
+        }
+    }
+
+    // ---- hover documentation
+
+    Timer {
+        id: hoverTimer
+        interval: 450
+        onTriggered: hoverDoc.showAt(hoverDoc.pending)
+    }
+
+    CodeHoverDoc {
+        id: hoverDoc
+        property int pending: -1
+        editor: root
+        textArea: area
+        flickable: flick
+        problems: root.problems.concat(root.lockedHints)
+        docsAt: (pos) => root.model.hoverAt(pos)
+    }
+
+    // ---- completion
+
+    CodeCompletion {
+        id: completion
+        editor: root
+        textArea: area
+        flickable: flick
+        onAccepted: (item) => root.acceptCompletion(item)
+    }
+
+    function updateCompletion(explicit) {
+        let c = root.model.completionAt(area.cursorPosition)
+        if (!c.items || c.items.length === 0 || (!explicit && c.prefix.length === 0)) { completion.close(); return }
+        completion.show(c.start, c.items)
+    }
+
+    function acceptCompletion(item) {
+        let start = completion.start
+        area.remove(start, area.cursorPosition)
+        area.insert(start, item.insert)
+        area.cursorPosition = start + item.cursor
+        completion.close()
+    }
+
+    // ---- keys
+
+    // Whether the key would change the text or open completion: moving, selecting, copying and applying are not that.
+    function refuses(event) {
+        let k = event.key
+        let harmless = k === Qt.Key_Escape || (k >= Qt.Key_Home && k <= Qt.Key_PageDown) || (k >= Qt.Key_Shift && k <= Qt.Key_Alt)
+        return !(harmless || event.matches(StandardKey.Copy) || event.matches(StandardKey.SelectAll)
+                 || Studio.Keymap.matches(event, "code.apply") || Studio.Keymap.matches(event, "code.leave"))
+    }
+
+    function handleKey(event) {
+        hoverDoc.hideNow()
+        // The text field's own Ctrl+Z would type the old text back in as a new edit.
+        let redo = Studio.Keymap.matches(event, "edit.redo")
+        if (redo || Studio.Keymap.matches(event, "edit.undo")) {
+            completion.close()
+            root.historyRequested(redo)
+            event.accepted = true
+            return
+        }
+        if (event.matches(StandardKey.Undo) || event.matches(StandardKey.Redo)) { event.accepted = true; return }
+        // A held-back script says why it does not take the key.
+        if (root.locked && root.refuses(event)) {
+            if (event.text.length > 0 || event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete) hoverDoc.showAt(area.cursorPosition)
+            event.accepted = true
+            return
+        }
+        if (completion.opened && completion.handleKey(event)) { event.accepted = true; return }
+        if (Studio.Keymap.matches(event, "code.complete")) {
+            root.updateCompletion(true)
+            event.accepted = true
+            return
+        }
+        if (Studio.Keymap.matches(event, "code.apply")) { root.applyRequested(); event.accepted = true; return }
+        // Tab indents, so the focus leaves the editor on Ctrl+Tab.
+        if (Studio.Keymap.matches(event, "code.leave")) {
+            let forward = event.key === Qt.Key_Tab
+            let next = area.nextItemInFocusChain(forward)
+            if (next) next.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+            event.accepted = true
+            return
+        }
+        // Enter: carry the current line's indent, and add a level after a line that opened a block.
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            // Inside a script the first line has no indent of its own to carry.
+            let ins = Studio.CodeEditing.newlineText(area.text, area.selectionStart, root.model.scriptAt(area.selectionStart).start || 0)
+            area.remove(area.selectionStart, area.selectionEnd)
+            area.insert(area.cursorPosition, ins)
+            event.accepted = true
+            return
+        }
+        if (event.key === Qt.Key_Tab) {
+            root.applyEdit(Studio.CodeEditing.indent(area.text, area.selectionStart, area.selectionEnd))
+            event.accepted = true
+            return
+        }
+        if (event.key === Qt.Key_Backtab) {
+            root.applyEdit(Studio.CodeEditing.unindent(area.text, area.selectionStart, area.selectionEnd))
+            event.accepted = true
+            return
+        }
+        // A `}` typed on an otherwise blank line closes level with the line that opened the block.
+        if (event.text === "}" && area.selectionStart === area.selectionEnd) {
+            let r = Studio.CodeEditing.closingBrace(area.text, area.cursorPosition)
+            if (r) {
+                root.applyEdit({ text: r.text, start: r.cursor, end: r.cursor })
+                event.accepted = true
+                return
+            }
+        }
+        // A backtick, or the `{` of a `${`, typed in a script is escaped so it does not end or open the string.
+        let escaped = root.model.escapedKey(area.selectionStart, event.text)
+        if (escaped !== "") {
+            area.remove(area.selectionStart, area.selectionEnd)
+            area.insert(area.cursorPosition, escaped)
+            event.accepted = true
+            return
+        }
+        if (/^[A-Za-z_$]$/.test(event.text) && !(event.modifiers & Qt.ControlModifier))
+            Qt.callLater(root.updateCompletion, false)
+        else if (event.text === "." && root.model.scriptAt(area.cursorPosition).start !== undefined)
+            Qt.callLater(root.updateCompletion, true)
+    }
+
+    // Writes one CodeEditing result back as an edit, so undo keeps working, with its selection.
+    function applyEdit(r) {
+        Studio.CodeEditing.apply(area.textDocument, r.text)
+        area.select(r.start, r.end)
+    }
+}

@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// Where the lights are, with a line for where each is aimed: a light puts
+// nothing in the picture itself, so this is what there is to click.
+Item {
+    id: marks
+
+    required property var tool
+
+    anchors.fill: parent
+    z: 10
+
+    // [{ x, y, kind, tint, owner, aim }] for every light in front of the lens.
+    readonly property var spots: {
+        let cam = tool.cameraNode
+        if (tool.framingNow.length < 0 || !cam) return []
+        let out = []
+        for (let l of cam.lights) {
+            let at = tool.scenePointOnScreen(l.pos)
+            if (!at.front) continue
+            let aim = tool.segmentOnScreen(l.pos, l.pos.plus(Studio.Placement3D.turnedVector(cam.turnOf(l), Qt.vector3d(0, 0, -1)).times(tool.gridStep * 2)))
+            out.push({ x: at.screen.x, y: at.screen.y, kind: l.kind, tint: l.color, owner: tool.ownerOf(l.originId),
+                       aim: l.kind === "Point" || !aim ? "" : "M " + aim[0].x + " " + aim[0].y + " L " + aim[1].x + " " + aim[1].y })
+        }
+        return out
+    }
+    readonly property string aimPath: marks.spots.reduce((all, s) => all + s.aim, "")
+
+    // Clipped to the camera's picture, as the grid is: a light off to the side
+    // must not mark the chips around the page.
+    Item {
+        id: framed
+        clip: true
+        x: marks.tool.pictureRect.x
+        y: marks.tool.pictureRect.y
+        width: marks.tool.pictureRect.width
+        height: marks.tool.pictureRect.height
+
+        Item {
+            x: -framed.x
+            y: -framed.y
+            width: marks.width
+            height: marks.height
+
+            Studio.OverlayShape {
+                opacity: 0.55
+                ShapePath { strokeColor: palette.text; strokeWidth: 1.5; fillColor: "transparent"; PathSvg { path: marks.aimPath } }
+            }
+
+            Repeater {
+                model: marks.spots
+                delegate: Item {
+                    id: mark
+                    required property var modelData
+                    readonly property bool chosen: modelData.owner && modelData.owner === marks.tool.picked
+                    width: 26
+                    height: 26
+                    x: Math.round(modelData.x - width / 2)
+                    y: Math.round(modelData.y - height / 2)
+
+                    // A ring of rays.
+                    Repeater {
+                        model: 8
+                        delegate: Rectangle {
+                            required property int index
+                            width: 2
+                            height: mark.chosen ? 7 : 5
+                            radius: 1
+                            color: mark.modelData.tint
+                            x: mark.width / 2 - width / 2
+                            y: 0
+                            transformOrigin: Item.Bottom
+                            transform: Rotation { origin.x: 1; origin.y: mark.height / 2; angle: index * 45 }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 11
+                        height: 11
+                        radius: width / 2
+                        color: mark.modelData.tint
+                        border.color: mark.chosen ? palette.highlight : palette.base
+                        border.width: mark.chosen ? 2.5 : 1.5
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: mark.modelData.owner !== null
+                        onClicked: marks.tool.manager.selectedNode = mark.modelData.owner
+                    }
+
+                    Studio.OverlayHint {
+                        label: mark.modelData.kind === "Directional" ? i18n("Sun light") : mark.modelData.kind === "Spot" ? i18n("Spot light") : i18n("Point light")
+                    }
+                }
+            }
+        }
+    }
+}

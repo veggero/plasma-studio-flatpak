@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Plasma Studio
+GenericName=Video Editor
+Comment=Edit and composite video nodes
+Exec=plasmastudio %f
+Icon=love.nicco.plasmastudio
+Type=Application
+Categories=AudioVideo;Video;
+MimeType=application/x-plasmastudio-project;
+Terminal=false

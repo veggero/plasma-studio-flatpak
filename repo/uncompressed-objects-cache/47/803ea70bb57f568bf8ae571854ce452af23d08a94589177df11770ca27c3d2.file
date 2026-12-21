@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// A wrapper that hands its target's picture upward untouched: it registers
+// as the target's parent and draws nothing of its own.
+InheritElement {
+    id: root
+
+    renderSource: target?.outputSource ?? null
+
+    TextureHelper {
+        rootItem: root
+        targetItem: root.target
+    }
+}

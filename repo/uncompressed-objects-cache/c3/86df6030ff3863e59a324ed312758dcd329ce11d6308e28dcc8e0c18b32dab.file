@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The lanes top to bottom as drawn, and their vertical scroll, which the
+// headers and the track share: where each lane is while a header is dragged
+// to another place or a move opens a lane on top.
+QtObject {
+    id: lanes
+
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineGesture gesture
+    // The height the lanes are seen in, above the time scroll bar.
+    property real height: 0
+
+    property real contentY: 0
+    readonly property real contentHeight: lanes.tracks.contentHeight + Kirigami.Units.gridUnit
+    onContentHeightChanged: lanes.clamp()
+    onHeightChanged: lanes.clamp()
+    function clamp() { lanes.contentY = Math.max(0, Math.min(lanes.contentHeight - lanes.height, lanes.contentY)) }
+
+    // A lane dragged by its header: the order it would land in, top first.
+    property int dragFrom: -1
+    property int dragTo: -1
+    readonly property var order: {
+        let order = lanes.tracks.lanes.map(l => l.index)
+        if (lanes.dragFrom < 0 || lanes.dragTo < 0) return order
+        let from = order.indexOf(lanes.dragFrom)
+        order.splice(from, 1)
+        order.splice(order.length - lanes.dragTo, 0, lanes.dragFrom)
+        return order
+    }
+    // A move carrying clips over the top lane opens a new one there.
+    readonly property bool newLaneOnTop: lanes.gesture.moveRefs.length > 0 && lanes.gesture.moveLaneShift > 0
+        && lanes.gesture.moveRefs.some(r => { let c = lanes.tracks.clipFor(r); return c.lane + lanes.gesture.moveLaneShift >= lanes.tracks.laneCount })
+    // Where lane `index` is drawn, allowing for a header being dragged or a lane about to open.
+    function laneY(index) {
+        if (index >= lanes.tracks.laneCount) return 0
+        let y = lanes.newLaneOnTop ? lanes.tracks.laneHeights.empty : 0
+        for (let i of lanes.order) {
+            if (i === index) return y
+            y += lanes.laneHeight(i)
+        }
+        return y
+    }
+    function laneHeight(index) {
+        let lane = lanes.tracks.lanes.find(l => l.index === index)
+        return lane ? lane.height : lanes.tracks.laneHeights.empty
+    }
+    function laneInfo(index) { return lanes.tracks.lanes.find(l => l.index === index) || null }
+}

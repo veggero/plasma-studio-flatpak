@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtQuick
+
+// File dialog filters that match an extension in either case: cameras write
+// DSCF1836.RAF and P1752039.JPG, and the platform dialog matches patterns as
+// they are spelled.
+QtObject {
+    // `filters` ("Label (*.ext *.ext)" strings) with each "*.ext" also as "*.EXT".
+    function anyCase(filters) {
+        return filters.map(f => f.replace(/\*\.([a-z0-9]+)/g, (pattern, ext) =>
+            ext === ext.toUpperCase() ? pattern : pattern + " *." + ext.toUpperCase()))
+    }
+}

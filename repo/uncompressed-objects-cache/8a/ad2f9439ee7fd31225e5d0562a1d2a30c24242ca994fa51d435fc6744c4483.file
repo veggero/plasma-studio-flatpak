@@ -1,0 +1,159 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a press on empty canvas does: drag a band to select (Shift adds),
+// Ctrl-drag across wires to cut them, middle-drag or Space-drag to pan, a
+// click to clear the selection, a right-click for the canvas menu. On a
+// wire, a click selects it, a right-click opens its menu and a double-click
+// asks for a node to go into it. The wheel scrolls, Ctrl-wheel and pinch
+// zoom about the pointer.
+Item {
+    id: input
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphCamera camera
+    required property Studio.GraphSelection selection
+    required property Studio.NodeGraphLinks links
+    required property Studio.GraphWireEdits edits
+    required property Studio.WireDrag wireDrag
+    // What takes the keys once the canvas is pressed.
+    required property Item keysTo
+    // Space held: a left drag pans.
+    property bool spaceHeld: false
+    // A right-click on a wire, at a canvas point, and on empty canvas.
+    signal wireMenuRequested(var wire, point at)
+    signal canvasMenuRequested(point at)
+
+    property bool banding: false
+    property point bandFrom: Qt.point(0, 0)
+    property point bandTo: Qt.point(0, 0)
+    property var bandBase: []
+    // The wire under the press, which a click selects.
+    property var pressedWire: null
+    property bool panning: false
+    property point panFrom: Qt.point(0, 0)
+    property point panView: Qt.point(0, 0)
+
+    function selectInBand() {
+        let a = input.camera.worldFromView(Math.min(input.bandFrom.x, input.bandTo.x), Math.min(input.bandFrom.y, input.bandTo.y))
+        let b = input.camera.worldFromView(Math.max(input.bandFrom.x, input.bandTo.x), Math.max(input.bandFrom.y, input.bandTo.y))
+        let picked = input.bandBase.slice()
+        for (const s of input.cards.cardsIn(Qt.rect(a.x, a.y, b.x - a.x, b.y - a.y)))
+            if (!picked.includes(s.sourceItem)) picked.push(s.sourceItem)
+        input.manager.selectNodes(picked, false)
+    }
+
+    // The wheel and the pinch, with the glide a touchpad scroll carries on with.
+    Studio.GraphRail {
+        anchors.fill: parent
+        camera: input.camera
+    }
+
+    HoverHandler {
+        id: hover
+        onPointChanged: {
+            const wire = hover.hovered && !area.pressed && !input.wireDrag.active ? input.edits.wireAtView(hover.point.position) : null
+            if (wire !== input.links.hovered) input.links.hovered = wire
+        }
+        onHoveredChanged: if (!hover.hovered) input.links.hovered = null
+    }
+
+    MouseArea {
+        id: area
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+        hoverEnabled: false
+        preventStealing: true
+        cursorShape: input.panning ? Qt.ClosedHandCursor : spaceHeld ? Qt.OpenHandCursor : Qt.ArrowCursor
+        readonly property bool spaceHeld: input.spaceHeld
+
+        onPressed: (mouse) => {
+            input.keysTo.forceActiveFocus()
+            if (mouse.button === Qt.MiddleButton || (mouse.button === Qt.LeftButton && area.spaceHeld)) {
+                input.panning = true
+                input.panFrom = Qt.point(mouse.x, mouse.y)
+                input.panView = Qt.point(input.camera.viewX, input.camera.viewY)
+            } else if (mouse.button === Qt.LeftButton && (mouse.modifiers & Qt.ControlModifier)) {
+                let p = input.camera.worldFromView(mouse.x, mouse.y)
+                input.links.cutFrom = p
+                input.links.cutTo = p
+                input.links.cutting = true
+            } else if (mouse.button === Qt.LeftButton) {
+                input.pressedWire = input.edits.wireAtView(Qt.point(mouse.x, mouse.y))
+                input.bandFrom = Qt.point(mouse.x, mouse.y)
+                input.bandTo = input.bandFrom
+                input.bandBase = (mouse.modifiers & Qt.ShiftModifier) ? input.manager.selectedNodes.slice() : []
+            }
+        }
+        onPositionChanged: (mouse) => {
+            if (input.panning) {
+                input.camera.viewX = input.panView.x - (mouse.x - input.panFrom.x) / input.camera.zoom
+                input.camera.viewY = input.panView.y - (mouse.y - input.panFrom.y) / input.camera.zoom
+            } else if (input.links.cutting) {
+                input.links.cutTo = input.camera.worldFromView(mouse.x, mouse.y)
+            } else if (area.pressedButtons & Qt.LeftButton) {
+                input.bandTo = Qt.point(mouse.x, mouse.y)
+                if (!input.banding && Math.hypot(input.bandTo.x - input.bandFrom.x, input.bandTo.y - input.bandFrom.y) > 4) input.banding = true
+                if (input.banding) input.selectInBand()
+            }
+        }
+        onReleased: (mouse) => {
+            if (input.panning) {
+                input.panning = false
+            } else if (input.links.cutting) {
+                let hit = input.links.cutSpecs()
+                input.links.cutting = false
+                if (hit.length) {
+                    input.manager.journal.beginGesture(i18np("Cut Wire", "Cut %1 Wires", hit.length))
+                    for (const spec of hit) input.edits.cutWire(spec)
+                    input.manager.journal.endGesture()
+                }
+                input.links.requestPaint()
+            } else if (mouse.button === Qt.LeftButton && !input.banding && input.pressedWire) {
+                input.selection.selectWire(input.pressedWire)
+            } else if (mouse.button === Qt.LeftButton && !input.banding && !(mouse.modifiers & Qt.ShiftModifier)) {
+                input.selection.clear()
+            }
+            input.banding = false
+            input.pressedWire = null
+        }
+        // A gesture taken away mid-way ends drawn state and all, changing nothing more.
+        onCanceled: {
+            input.panning = false
+            input.banding = false
+            input.links.cutting = false
+            input.links.requestPaint()
+        }
+        onClicked: (mouse) => {
+            if (mouse.button !== Qt.RightButton) return
+            let wire = input.edits.wireAtView(Qt.point(mouse.x, mouse.y))
+            if (wire) input.wireMenuRequested(wire, input.camera.worldFromView(mouse.x, mouse.y))
+            else input.canvasMenuRequested(input.camera.worldFromView(mouse.x, mouse.y))
+        }
+        onDoubleClicked: (mouse) => {
+            if (mouse.button !== Qt.LeftButton) return
+            let p = input.camera.worldFromView(mouse.x, mouse.y)
+            let wire = input.edits.wireAtView(Qt.point(mouse.x, mouse.y))
+            if (wire && !wire.link) input.edits.insertNodeOnWire(wire, p)
+            else input.edits.requestNodeFor({ node: null, key: "", index: 0, flow: "", reverse: false, x: p.x, y: p.y })
+        }
+    }
+
+    // A touchscreen pans with a finger; a mouse never gets here.
+    DragHandler {
+        target: null
+        acceptedDevices: PointerDevice.TouchScreen
+        property point startView: Qt.point(0, 0)
+        onActiveChanged: if (active) startView = Qt.point(input.camera.viewX, input.camera.viewY)
+        onTranslationChanged: {
+            if (!active) return
+            input.camera.viewX = startView.x - translation.x / input.camera.zoom
+            input.camera.viewY = startView.y - translation.y / input.camera.zoom
+        }
+    }
+}

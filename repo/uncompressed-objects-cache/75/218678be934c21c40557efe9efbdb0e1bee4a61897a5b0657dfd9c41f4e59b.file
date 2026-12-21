@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Record status
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What the Record node is writing, and its one action: start a take, or stop it.
+OutputSetting {
+    id: root
+    showLabel: false
+
+    readonly property bool recording: !!root.node && root.node.running
+    readonly property var helper: root.node ? root.node.helper : null
+
+    // A take is what the monitor plays as it runs, its picture and its sound,
+    // so starting one plays the monitor, showing what the take hears: the
+    // target, or this node when a sound linked here takes the target's place
+    // (an output draws no picture of its own, so the monitor shows none then).
+    // Stopping the take pauses what starting played and shows again what was shown.
+    readonly property var monitor: Studio.Shuttle.monitor
+    function startTake() {
+        root.node.running = true
+        if (!root.node.running || !root.monitor || !root.manager) return
+        const heard = root.node.soundSource === root.node.target ? root.node.target : root.node
+        const shown = root.manager.activeNode
+        if (heard && shown !== heard) {
+            root.node.shownBeforeTake = shown
+            root.manager.activeNode = heard
+        }
+        if (root.monitor.playing) return
+        root.monitor.togglePlay()
+        root.node.playedForTake = true
+    }
+    function stopTake() { root.node.running = false }
+    Connections {
+        target: root.node
+        function onRunningChanged() {
+            if (root.node.running) return
+            if (root.node.playedForTake && root.monitor && root.monitor.playing) root.monitor.togglePlay()
+            root.node.playedForTake = false
+            const showing = root.manager ? root.manager.activeNode : null
+            if (root.node.shownBeforeTake && showing && (showing === root.node || showing === root.node.target)) root.manager.activeNode = root.node.shownBeforeTake
+            root.node.shownBeforeTake = null
+        }
+    }
+
+    // What fits beside the button; the take's number is in the tooltip.
+    Label {
+        id: status
+        Layout.fillWidth: true
+        elide: Text.ElideRight
+        font: Kirigami.Theme.smallFont
+        color: Kirigami.Theme.disabledTextColor
+        text: {
+            if (!root.node) return ""
+            if (!root.recording) return i18n("Takes go to %1", Studio.ExportFormats.displayPath(root.node.folder || root.node.exportPath))
+            return [i18np("Recording to %1 track", "Recording to %1 tracks", root.node.trackCount),
+                    Studio.ExportFormats.formatBytes(root.helper.bytesWritten), root.helper.encoder].filter(part => part !== "").join(" · ")
+        }
+        HoverHandler { id: statusHover }
+        ToolTip.visible: statusHover.hovered && !!root.node
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        ToolTip.text: root.recording ? i18nc("the take being recorded, then what it writes", "Take %1: %2", root.node.currentTakeNumber, status.text)
+                                     : status.text
+    }
+
+    Button {
+        objectName: "recordToggle"
+        icon.name: root.recording ? "media-playback-stop" : "media-record"
+        icon.color: root.recording ? Kirigami.Theme.textColor : Kirigami.Theme.negativeTextColor
+        text: root.recording ? i18n("Stop recording") : i18n("Start recording")
+        onClicked: if (root.node) root.recording ? root.stopTake() : root.startTake()
+    }
+}

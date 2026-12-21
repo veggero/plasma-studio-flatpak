@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Along Path
+ * @description Moves an element along a path, or bends it onto the path.
+ * @keywords motion follow animate text on path curved circle arc bend warp
+ * @typedef {MatrixTransform} AlongPath
+ * @category Position and Geometry
+ * @icon draw-path
+ * @weight 89
+ * @param {Path} guide - Path
+ * @param {slider<0,1>} progress - Progress
+ * @param {bool} orient - Orient to path
+ * @param {bool} reverse - Reverse direction
+ * @param {bool} bend - Bend onto path
+ * @param {combobox<Start,Center,End>} align - Alignment
+ * @param {combobox<Above,Centered,Below>} side - Side
+ * @param {number} offset - Offset
+ * @hide matrix
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.MatrixTransform {
+    id: root
+
+    // The path travelled, read from a shape node and never rendered.
+    property Item guide
+
+    // How far along the path, 0..1, by distance travelled.
+    property real progress: 0
+
+    // Turn the element so its x axis follows the path's direction there.
+    property bool orient: false
+
+    // Travel the path from its end, which also turns which side is its left.
+    property bool reverse: false
+
+    // Lay the element's picture along the path instead of moving it whole: its width runs along the path.
+    property bool bend: false
+    // Which part of the bent picture sits at `progress`.
+    property string align: "Start"
+    // Which side of the path the bent picture lies on.
+    property string side: "Above"
+    // How far the bent picture is lifted off the path, toward its top; negative lowers it.
+    property real offset: 0
+
+    readonly property bool bending: bend && !bypassed && !!target && warp.length > 0
+    readonly property var unusedSettings: bend ? ["orient"] : ["align", "side", "offset"]
+
+    // { x, y, angle } at `progress`, in the guide path's coordinates; empty for no path.
+    readonly property var at: Studio.PathMotion.sampleAt(guide?.path ?? "", progress, reverse)
+
+    // The point of the element that lands on the path: its middle, or bent, the part `align` and `side` pick.
+    readonly property real anchorX: target ? target.width * (bending ? warp.anchor : 0.5) : 0
+    readonly property real anchorY: target ? (bending ? warp.line : target.height / 2) : 0
+
+    // Bent, the turn at the anchor stands in for the bend wherever a single matrix is read.
+    matrix: (target && at.x !== undefined)
+        ? Qt.matrix4x4(1, 0, 0, at.x - target.x - anchorX,
+                       0, 1, 0, at.y - target.y - anchorY,
+                       0, 0, 1, 0,
+                       0, 0, 0, 1)
+              .times(Studio.Placement.rotation(orient || bending ? at.angle : 0, anchorX, anchorY))
+        : Qt.matrix4x4(1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1)
+
+    drawsThroughMatrix: !bending
+    x: bending ? warp.bounds.x : (target?.x ?? 0) + minX
+    y: bending ? warp.bounds.y : (target?.y ?? 0) + minY
+    width: bending ? warp.bounds.width : bounds.width
+    height: bending ? warp.bounds.height : bounds.height
+    path: !target || !target.path ? ""
+        : bending ? warp.bentPath
+        : Studio.SvgHelper.transformPath4x4(target.path, Studio.Placement.aboutOrigin(root.applied, -target.x, -target.y))
+
+    function getTargetFromPoint(x, y) {
+        if (!target) return root
+        if (bending) {
+            let p = warp.unbend(x + root.x, y + root.y)
+            return p.x !== undefined ? target.getTargetFromPoint(p.x, p.y) : null
+        }
+        let v = applied.inverted().times(Qt.vector4d(x + minX, y + minY, 0, 1))
+        return target.getTargetFromPoint(v.x / v.w, v.y / v.w)
+    }
+
+    Studio.PathWarp {
+        id: warp
+        path: root.guide?.path ?? ""
+        reversed: root.reverse
+        progress: root.progress
+        anchor: root.align === "Center" ? 0.5 : root.align === "End" ? 1 : 0
+        line: (root.target?.height ?? 0) * (root.side === "Above" ? 1 : root.side === "Centered" ? 0.5 : 0) + root.offset
+        pictureSize: Qt.size(root.target?.width ?? 0, root.target?.height ?? 0)
+        picturePath: root.bending ? root.target.path ?? "" : ""
+        pictureOrigin: Qt.point(root.target?.x ?? 0, root.target?.y ?? 0)
+        padding: 2
+    }
+
+    // The bent picture: a strip of mesh laid along the path, reading the whole target.
+    ShaderEffect {
+        width: root.width
+        height: root.height
+        visible: root.bending
+        mesh: GridMesh { resolution: warp.mesh }
+
+        property var table: warp
+        property var source: Studio.TextureHelper {
+            id: bendLayer
+            rootItem: root
+            targetItem: root.bending ? root.target : null
+            x: (root.target?.x ?? 0) - root.x - warp.padding
+            y: (root.target?.y ?? 0) - root.y - warp.padding
+            width: warp.pictureSize.width + 2 * warp.padding
+            height: warp.pictureSize.height + 2 * warp.padding
+            // Drawn as much finer as the bend magnifies it, so the outside of a curve stays sharp.
+            transformOrigin: Item.TopLeft
+            scale: warp.stretch
+        }
+        readonly property real start: warp.start
+        readonly property real pathLength: warp.length
+        readonly property real closed: warp.closed ? 1 : 0
+        readonly property real texels: warp.texels
+        readonly property real line: warp.line
+        readonly property real pad: warp.padding
+        readonly property vector2d inputSize: Qt.vector2d(warp.pictureSize.width, warp.pictureSize.height)
+        readonly property vector2d drawn: Qt.vector2d(warp.drawn.x, warp.drawn.y)
+        readonly property vector2d corner: Qt.vector2d(root.x, root.y)
+        readonly property vector2d sourceTexels: Qt.vector2d(bendLayer.textureSize.width, bendLayer.textureSize.height)
+
+        vertexShader: "qrc:/shaders/pathwarp.vert.qsb"
+        fragmentShader: "qrc:/shaders/pathwarp.frag.qsb"
+    }
+
+    // Nothing renders the guide, so nothing else drives its clock.
+    onTimestampChanged: if (guide) updateTimestampOf(guide)
+}

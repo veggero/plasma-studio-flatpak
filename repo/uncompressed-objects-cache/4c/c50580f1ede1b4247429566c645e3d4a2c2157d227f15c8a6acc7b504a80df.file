@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Shows one of its children at a time, filling it, like a StackLayout, and
+// keeps the others alive; the child coming up fades in over the one going,
+// shifted `slide` pixels towards where it comes from (a later child from the
+// right). The one going counts as shown until the fade is over.
+Item {
+    id: stack
+
+    property int currentIndex: 0
+    property real slide: 0
+    readonly property Item currentItem: stack.page(stack.shownIndex)
+
+    property int shownIndex: -1
+    property Item arriving: null
+    property Item leaving: null
+    readonly property int leavingIndex: stack.leaving ? stack.indexOf(stack.leaving) : -1
+
+    function indexOf(item) {
+        for (let i = 0; i < stack.children.length; ++i) if (stack.children[i] === item) return i
+        return -1
+    }
+    // Whether child `index` is on screen: the current one, or the one fading out under it.
+    function showing(index) { return index === stack.shownIndex || index === stack.leavingIndex }
+
+    clip: stack.arriving !== null && stack.slide !== 0
+
+    function page(index) { return index >= 0 && index < stack.children.length ? stack.children[index] : null }
+
+    function show(index) {
+        if (stack.shownIndex < 0 || index === stack.shownIndex) return
+        if (fade.running) fade.complete()
+        let later = index > stack.shownIndex
+        let from = stack.page(stack.shownIndex), to = stack.page(index)
+        // Nothing to see a fade on while the stack itself is out of sight.
+        let fades = !!from && !!to && stack.visible && !Studio.Motion.reduced
+        // Leaving before the new one is shown, so the old one never counts as hidden mid-switch.
+        if (fades) stack.leaving = from
+        stack.shownIndex = index
+        if (!to) return
+        if (!fades) {
+            if (from) from.visible = false
+            to.visible = true
+            return
+        }
+        stack.arriving = to
+        from.z = 0
+        to.z = 1
+        to.opacity = 0
+        to.x = later ? stack.slide : -stack.slide
+        to.visible = true
+        fade.start()
+    }
+
+    function settle() {
+        if (stack.leaving) stack.leaving.visible = false
+        if (stack.arriving) {
+            stack.arriving.x = 0
+            stack.arriving.opacity = 1
+        }
+        stack.leaving = null
+        stack.arriving = null
+    }
+
+    onCurrentIndexChanged: stack.show(stack.currentIndex)
+
+    Component.onCompleted: {
+        for (let i = 0; i < stack.children.length; ++i) {
+            let child = stack.children[i]
+            child.width = Qt.binding(() => stack.width)
+            child.height = Qt.binding(() => stack.height)
+            child.visible = i === stack.currentIndex
+        }
+        stack.shownIndex = stack.currentIndex
+    }
+
+    ParallelAnimation {
+        id: fade
+        NumberAnimation {
+            target: stack.arriving; property: "opacity"; to: 1
+            duration: Kirigami.Units.longDuration; easing.type: Studio.Motion.enter
+        }
+        NumberAnimation {
+            target: stack.arriving; property: "x"; to: 0
+            duration: Kirigami.Units.longDuration; easing.type: Studio.Motion.enter
+        }
+        onFinished: stack.settle()
+        onStopped: stack.settle()
+    }
+}

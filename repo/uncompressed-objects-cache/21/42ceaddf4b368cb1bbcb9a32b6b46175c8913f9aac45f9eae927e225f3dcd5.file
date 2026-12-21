@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// The preview's reference lines, as data: on the page's `guides` property
+// when there is a page, in memory for the session otherwise.
+QtObject {
+    property var page: null
+    property var manager: null
+    property var sessionGuides: []
+    readonly property bool persistent: !!page && page.guides !== undefined
+    // [{ orientation: "vertical" | "horizontal", pos }], where a vertical guide is a vertical line.
+    readonly property var guides: persistent ? parse(page.guides) : sessionGuides
+    readonly property var snapLines: guides
+
+    // "V100, H200.5"
+    function parse(text) {
+        let out = []
+        for (let token of String(text || "").split(",")) {
+            let t = token.trim()
+            let axis = t.charAt(0).toUpperCase()
+            let v = parseFloat(t.substring(1))
+            if (t.length >= 2 && (axis === "V" || axis === "H") && isFinite(v)) out.push({ orientation: axis === "V" ? "vertical" : "horizontal", pos: v })
+        }
+        return out
+    }
+
+    // Rounded to a thousandth, so a drag does not save "V959.9999999998".
+    function format(list) {
+        return (list || []).filter(g => g).map(g => (g.orientation === "horizontal" ? "H" : "V") + String(Math.round(g.pos * 1000) / 1000)).join(", ")
+    }
+
+    function write(list) {
+        let text = format(list)
+        if (!persistent) sessionGuides = parse(text)
+        else if (manager) manager.setNodeProperty(page, "guides", text)
+        else page.guides = text
+    }
+
+    // Answers the new guide's index.
+    function add(orientation, pos) {
+        let list = guides.slice()
+        list.push({ orientation: orientation, pos: pos })
+        write(list)
+        return list.length - 1
+    }
+
+    function move(index, pos) {
+        let list = guides.slice()
+        if (index < 0 || index >= list.length) return
+        list[index] = { orientation: list[index].orientation, pos: pos }
+        write(list)
+    }
+
+    function remove(index) {
+        let list = guides.slice()
+        if (index < 0 || index >= list.length) return
+        list.splice(index, 1)
+        write(list)
+    }
+
+    function clear() { write([]) }
+
+    function beginEdit(text) { if (manager) manager.journal.beginGesture(text) }
+    function endEdit() { if (manager) manager.journal.endGesture() }
+}

@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The time ruler over the lanes, the timeline's: pressing or dragging on it
+// moves the playhead, catching where the timeline's does; the markers and
+// the in and out marks sit on it, dragged and right-clicked as there.
+Studio.TimeRuler {
+    id: ruler
+
+    required property Studio.TimeAxis axis
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineClock clock
+    // What takes the keys on a press.
+    required property Item keysTo
+    // Off frames, as the audio editor's cuts are.
+    readonly property real frameStep: ruler.clock.onFrames ? ruler.clock.frameStep : 0
+
+    timeScale: ruler.axis.timeScale
+    scrollX: ruler.axis.scrollX
+
+    Studio.RulerScrub {
+        anchors.fill: parent
+        axis: ruler.axis
+        tracks: ruler.tracks
+        clock: ruler.clock
+        keysTo: ruler.keysTo
+    }
+
+    Studio.MarkerFlags {
+        anchors.fill: parent
+        axis: ruler.axis
+        markers: ruler.clock.markers
+        manager: ruler.clock.manager
+        keysTo: ruler.keysTo
+        frameStep: ruler.frameStep
+        playheadTime: ruler.clock.playheadTime
+        snapTime: ruler.clock.snapTime
+        onSeekRequested: (time) => ruler.clock.requestSeek(time)
+    }
+
+    // Over the flags: a bracket is the narrower grip.
+    Studio.RangeMarks {
+        anchors.fill: parent
+        axis: ruler.axis
+        markers: ruler.clock.markers
+        manager: ruler.clock.manager
+        keysTo: ruler.keysTo
+        totalSpan: ruler.clock.totalSpan
+        frameStep: ruler.frameStep
+        documentFps: ruler.clock.documentFps
+        snapTime: ruler.clock.snapTime
+    }
+}

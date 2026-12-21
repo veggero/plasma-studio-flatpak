@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The settings panel for one node: its @params as rows of a grid - a muted
+// name column, the controls, and a keyframe diamond for whatever can be
+// animated. Studio.SettingRows decides which params share a row; each
+// control is the *Setting.qml whose `@setting` matches the param's
+// PropertyType kind, or for a `widget` row its node type and name, loaded
+// with sourceItem, propKey, propertyType, and visibleName / manager when it
+// declares them.
+Column {
+    id: root
+    property var sourceItem
+    property var manager
+    spacing: Studio.SettingStyle.rowGap
+    // What the host inset this panel by.
+    property real hostPadding: 0
+    // Port rows only make sense where there is somewhere to drag to; a
+    // local-graph card is wiring only and takes the ports without the values.
+    property bool showPorts: true
+    property bool showValues: true
+    // The sidebar's ports: what else feeds the node, as a chip naming it.
+    // The chain's own `target` is the sidebar's order, not a setting.
+    property bool linkPorts: false
+    // The node's own `target` as a link too: the first of a chain that
+    // starts on something drawn elsewhere, like an extrusion of a shape.
+    property bool linkTarget: false
+    // The keyframe diamond column.
+    property bool showKeys: true
+    // Other nodes of the same type edited together with this one.
+    property var peers: []
+    // Only these params, as a group's Group Settings shows them; null for all.
+    property var onlyKeys: null
+    // Names given to params there, as { key: name }, read in place of their own.
+    property var names: ({})
+
+    // What the node calls its settings in a project that plays, where its @param names are a still's.
+    readonly property var timedNames: root.sourceItem && root.manager && root.manager.documentFps > 0 ? root.sourceItem.timedNames ?? ({}) : ({})
+    property var uiNodeNames: sourceItem ? Object.assign(Studio.JSDocParser.getNodeSettingNames(sourceItem), sourceItem.settingNames ?? {}, root.timedNames, root.names) : {}
+    property var uiDefinitions: Object.keys(uiNodeNames)
+        .map(k => ({ key: k, type: Studio.JSDocParser.propertyType(root.sourceItem, k), visibleName: uiNodeNames[k] || k }))
+        .filter(d => root.shows(d))
+    readonly property int settingCount: uiDefinitions.length
+    readonly property var rows: root.sourceItem
+        ? Studio.SettingRows.rows(root.sourceItem, root.uiDefinitions.map(d => d.key), root.timedNames)
+              .map(r => r.keys.length === 1 && root.names[r.keys[0]] ? Object.assign({}, r, { label: root.names[r.keys[0]] }) : r)
+        : []
+
+    function shows(d) {
+        // What the node says does nothing as things stand.
+        if ((root.sourceItem.unusedSettings ?? []).includes(d.key)) return false
+        // What only a still uses, in a project that plays.
+        if (root.manager && root.manager.documentFps > 0 && (root.sourceItem.stillSettings ?? []).includes(d.key)) return false
+        if (root.onlyKeys && !root.onlyKeys.includes(d.key)) return false
+        if (!d.type.isPort) return root.showValues
+        if (root.showPorts) return true
+        return root.linkPorts && !d.type.isList && (d.key !== "target" || root.linkTarget)
+    }
+
+    // The name column every row shares.
+    readonly property real settingLabelColumnWidth: Math.min(Studio.SettingStyle.labelWidth, Math.round(root.width * 0.4))
+    readonly property bool keysShown: root.showKeys && !!root.manager && !!root.sourceItem && root.sourceItem.animations !== undefined
+    // The "=" toggle beside the diamond: a node that holds logic can compute its properties.
+    readonly property bool formulasShown: root.keysShown && root.sourceItem.logic !== undefined
+    Repeater {
+        model: Studio.SettingRowsModel { node: root.sourceItem; rows: root.rows }
+        delegate: SettingLine {
+            required property var rowData
+            width: root.width
+            row: rowData
+            panel: root
+        }
+    }
+
+    // The picked point, while the preview edits this path's points.
+    Loader {
+        width: root.width
+        active: root.showValues && !!Studio.PathEditFocus.editor && Studio.PathEditFocus.editor.pathNode === root.sourceItem
+        visible: active
+        sourceComponent: PathPointRows {
+            node: root.sourceItem
+            manager: root.manager
+        }
+    }
+}

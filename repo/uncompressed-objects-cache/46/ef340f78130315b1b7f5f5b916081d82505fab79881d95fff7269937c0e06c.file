@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name BaseGroup
+ * @description Base for the nodes that hold several targets at once, giving them one shared frame and one shared time base.
+ * @typedef {Element2D} BaseGroup
+ * @param {list<Element2D>} targets - Targets
+ */
+import QtQuick
+import Studio
+Element2D {
+    id: root
+
+    property list<Item> targets
+    // While it holds a timeline lane and has no name of its own, the lane's
+    // name ("Main", "Music"), which the views show it by; set by the timeline.
+    property string _laneName: ""
+    // The targets in the order they are drawn, when that is not their list's; null when it is.
+    // A pass-through target comes once for each of its parts, the part drawn at each in `paintParts`.
+    property var paintOrder: null
+    property var paintParts: null
+    timeRole: TimedElement.Group
+
+    audioPart: MiniAudioNode {
+        effectName: "audiomixer"
+        targets: Array.from(root.targets).map(t => t && root.shows(t) && root.hears(t) ? t.audioPart : null).filter(t => t !== null)
+    }
+
+    // The bounding box of the children in x/y/t space (childLeft and the rest).
+    x: childLeft
+    y: childTop
+    width: childRight - x
+    height: childBottom - y
+    // A group starts at zero however late its first child does: the lead-in
+    // is an empty picture of its own, and what the exporter writes out.
+    t: 0
+    contentDuration: childEnd
+    // Only stills and shapes in it, keyed or not: it lasts as they do.
+    lasting: childrenLasting
+    bitDepth: childBitDepth
+    // The most pictures a second any target hands up, 0 for none it knows.
+    readonly property real frameRate: childFrameRate
+    // The file of the one still photo a single target hands up; "" with several.
+    readonly property string photoFile: targets.length === 1 ? targets[0]?.photoFile ?? "" : ""
+
+    // How far ahead of a cut the clip after it is made ready: opened, seeked
+    // to its first frame and drawn (not shown), so crossing the cut shows it
+    // at once; played faster, as far ahead on the wall clock. Paused, the
+    // clips either side of the playhead's cuts are kept ready the same way,
+    // for scrubbing and stepping over them, but only within
+    // `pausedPrerollMs`: a decoder of 6K footage holds half a gigabyte, and a
+    // paused playhead a second from a cut is not crossing it.
+    property real prerollMs: 1500
+    property real pausedPrerollMs: Math.min(prerollMs, 500)
+
+    // Every child on show has its picture.
+    pictureReady: {
+        const list = targets
+        for (let i = 0; i < list.length; ++i) {
+            const el = list[i]
+            if (el && !el.pictureReady && elementIsPlaying(el) && shows(el)) return false
+        }
+        return true
+    }
+
+    // Which targets show, so one shown again is brought to the playhead.
+    readonly property var _shown: Array.from(root.targets).map(t => t ? root.shows(t) : false)
+    on_ShownChanged: Qt.callLater(root.pushTargetState)
+    // callLater folds a document being built child by child into one walk.
+    onTargetsChanged: Qt.callLater(root.pushTargetState)
+    Component.onCompleted: pushTargetState()
+
+    // A child the playhead is outside is not painted, so it cannot be hit.
+    function getTargetFromPoint(x, y) {
+        const list = paintOrder ?? targets
+        for (let i = list.length - 1; i >= 0; --i) {
+            let t = list[i]
+            if (!t || !elementIsPlaying(t) || !shows(t)) continue
+            const part = paintParts ? paintParts[i] : t
+            const host = part === t ? root : t.outputSource
+            if (!part || !host.elementIsPlaying(part) || !host.shows(part)) continue
+            let lx = x - (part.x - root.x)
+            let ly = y - (part.y - root.y)
+            if (lx < 0 || ly < 0 || lx >= part.width || ly >= part.height) continue
+            if (part.getTargetFromPoint(lx, ly)) return t
+        }
+        return null
+    }
+}

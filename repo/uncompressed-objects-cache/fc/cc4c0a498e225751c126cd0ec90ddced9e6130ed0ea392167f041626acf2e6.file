@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Effect
+ * @description Base for the single-pass shader effects: renders one target into a float texture and lets a subclass's fragment shader rewrite its pixels.
+ * @typedef {InheritElement} Effect
+ * @param {Element2D} target - Target
+ */
+import QtQuick
+import Studio
+
+InheritElement {
+    id: root
+
+    // A colour change made to each pixel on its own, whatever is around it or wherever it is,
+    // which a LUT can hold.
+    property bool perPixel: false
+
+    // Drawn in place of its target while an export reads its grade back as a LUT; never saved.
+    property Item lutProbe: null
+    readonly property Item drawnTarget: lutProbe ?? target
+
+    // At least the working precision, deeper where its target is.
+    bitDepth: Math.max(drawnTarget ? drawnTarget.bitDepth : 8, RenderPrecision.effectDepth)
+
+    // What part of the element `source` holds, in its 0..1 space.
+    property vector4d srcRect: helper.uvRect
+
+    // One logical element pixel in the source texture's UV space.
+    readonly property vector2d texelSize: Qt.vector2d(1.0 / Math.max(1.0, width * srcRect.z),
+                                                      1.0 / Math.max(1.0, height * srcRect.w))
+
+    property alias sourcePadding: helper.padding
+    // Whether that room stops at the target's own edges, for a shader reading nothing past them.
+    property alias sourcePadsWithin: helper.padsWithin
+
+    // Whether its picture shows anything of its target: one that shows
+    // nothing at this time draws none of it, though it asks of it what it would.
+    property bool drawsTarget: true
+    pictureReady: !drawsTarget || !drawnTarget || drawnTarget.pictureReady
+
+    property var source: TextureHelper {
+        id: helper
+        rootItem: root
+        targetItem: root.drawnTarget
+        wanted: root.drawsTarget
+    }
+}

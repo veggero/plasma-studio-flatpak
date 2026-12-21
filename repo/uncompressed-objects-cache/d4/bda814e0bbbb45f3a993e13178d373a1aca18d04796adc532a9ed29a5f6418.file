@@ -1,0 +1,406 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The files a FilesView lists, one at a time and as large as the window
+// allows, to be culled from the keys: the arrows step through them as the
+// list is filtered and sorted, digits rate them, 6 to 9 label them, P picks,
+// X rejects, Space plays and I and O mark a stretch. A file that a mark
+// takes out of the list gives its place to the next one; with Auto Advance
+// on, so does every file a key marks. Z, or a click, shows a photo at 100 %.
+Popup {
+    id: root
+    objectName: "reviewView"
+
+    required property var panel
+    required property var manager
+
+    parent: Overlay.overlay
+    x: 0
+    y: 0
+    width: parent ? parent.width : 0
+    height: parent ? parent.height : 0
+    modal: true
+    dim: false
+    padding: 0
+    focus: true
+    closePolicy: Popup.CloseOnEscape
+
+    readonly property int index: root.panel.currentIndex
+    readonly property bool shows: root.index >= 0 && root.index < root.panel.fileCount
+    readonly property var entries: root.panel.entries
+    // Bumped when a mark is made, as the model answers get() rather than binding.
+    property int marked: 0
+    // Where the file shown was, for the next one to take its place when it leaves the list.
+    property int lastIndex: -1
+
+    // The next file it shows that way, past subtitles and LUTs; it stays at either end.
+    function step(delta) {
+        const next = root.panel.reviewableFrom(root.index + delta, delta > 0 ? 1 : -1)
+        if (next >= 0) root.panel.select(next)
+    }
+    function mark(action) { action(); root.marked++ }
+    // A mark from the keys, then the file that was next when Auto Advance is
+    // on: found by its address, as a mark can move the file marked in a list
+    // sorted by rating. One the mark took out of the list already gave its place.
+    function markFromKey(action) {
+        const url = root.shows ? String(root.entries.get(root.index, "url")) : ""
+        const after = root.panel.reviewableFrom(root.index + 1, 1)
+        const next = after >= 0 ? String(root.entries.get(after, "url")) : ""
+        root.mark(action)
+        if (!Studio.AppSettings.reviewAdvances || next === "" || !root.shows || String(root.entries.get(root.index, "url")) !== url) return
+        const at = root.entries.indexOfUrl(next)
+        if (at >= 0) root.panel.select(at)
+    }
+
+    // A photo shown at 100 %: a pixel of its file for one of the screen.
+    readonly property string kind: root.shows ? root.entries.get(root.index, "kind") ?? "" : ""
+    // A raw by its camera's own preview, which some raws do not hold.
+    readonly property bool zoomable: root.kind === "image" || (root.kind === "raw" && pane.largeStill !== "")
+    property bool zoomed: false
+    // The point of the picture kept still across a zoom and from file to file,
+    // as fractions of it, and where in the view it sits (the middle, at -1).
+    property point zoomFocus: Qt.point(0.5, 0.5)
+    property point zoomAnchor: Qt.point(-1, -1)
+    // A click that zooms, in the stage area, read once the picture's size is known.
+    property point zoomClick: Qt.point(-1, -1)
+    function toggleZoom(x, y) {
+        if (!root.zoomable) return
+        if (root.zoomed) { root.zoomed = false; return }
+        root.zoomClick = x === undefined ? Qt.point(-1, -1) : Qt.point(x, y)
+        if (x === undefined) { root.zoomFocus = Qt.point(0.5, 0.5); root.zoomAnchor = Qt.point(-1, -1) }
+        root.zoomed = true
+        zoomView.place()
+    }
+    // Where the click fell on the picture as the stage fits it, by the file's own proportions.
+    function takeClick() {
+        if (root.zoomClick.x < 0) return
+        const stage = pane.stageItem
+        const at = stage.mapToItem(stageArea, 0, 0)
+        const aspect = zoomPicture.width / Math.max(1, zoomPicture.height)
+        const w = Math.min(stage.width, stage.height * aspect), h = w / aspect
+        root.zoomFocus = Qt.point(Math.max(0, Math.min(1, (root.zoomClick.x - at.x - (stage.width - w) / 2) / w)),
+                                  Math.max(0, Math.min(1, (root.zoomClick.y - at.y - (stage.height - h) / 2) / h)))
+        root.zoomAnchor = root.zoomClick
+        root.zoomClick = Qt.point(-1, -1)
+    }
+
+    onIndexChanged: {
+        if (root.index >= 0) root.lastIndex = root.index
+        else if (root.opened) Qt.callLater(root.refill)
+    }
+    function refill() {
+        if (!root.opened || root.index >= 0) return
+        const at = Math.min(root.lastIndex, root.panel.fileCount - 1)
+        const next = root.panel.reviewableFrom(at, 1) >= 0 ? root.panel.reviewableFrom(at, 1) : root.panel.reviewableFrom(at, -1)
+        if (next < 0) { root.close(); return }
+        root.panel.select(next)
+    }
+    // Marks on the file shown only, not on the others picked with it in the list.
+    onAboutToShow: { if (root.index >= 0) root.panel.select(root.index); root.lastIndex = root.index }
+    onOpened: keys.forceActiveFocus()
+    onClosed: { pane.playing = false; root.zoomed = false; root.panel.focusList() }
+
+    // The stage's own grey, so the picture is all that stands out.
+    background: Rectangle { color: "#1b1e20" }
+
+    contentItem: FocusScope {
+        id: keys
+        focus: true
+        Kirigami.Theme.colorSet: Kirigami.Theme.Complementary
+        Kirigami.Theme.inherit: false
+
+        // The marks read get(): read again when the list or a mark changes.
+        readonly property var current: root.marked >= 0 && root.entries.count >= 0 && root.shows
+            ? { rating: root.entries.get(root.index, "rating"), label: root.entries.get(root.index, "label"), flagged: root.entries.get(root.index, "flagged") }
+            : { rating: 0, label: "", flagged: false }
+
+        function action(event) {
+            const is = (id) => Studio.Keymap.matches(event, id)
+            const plain = (event.modifiers & ~(Qt.ShiftModifier | Qt.KeypadModifier)) === 0
+            if (is("edit.undo") && root.panel.fileEditToStep(root.panel.fileEditsDone)) return () => root.mark(root.panel.undoFileEdit)
+            if (is("edit.redo") && root.panel.fileEditToStep(root.panel.fileEditsUndone)) return () => root.mark(root.panel.redoFileEdit)
+            // A photo shot sideways is put right as it shows.
+            if (root.shows && root.panel.turnableAt(root.index).length > 0) {
+                if (is("list.turnLeft")) return () => root.panel.turnAt(root.index, -90)
+                if (is("list.turnRight")) return () => root.panel.turnAt(root.index, 90)
+                if (is("list.flip")) return () => root.panel.turnAt(root.index, 0)
+            }
+            if (!plain) return null
+            switch (event.key) {
+            case Qt.Key_Left: case Qt.Key_Up: return () => root.step(-1)
+            case Qt.Key_Right: case Qt.Key_Down: return () => root.step(1)
+            case Qt.Key_Home: return () => root.panel.select(root.panel.reviewableFrom(0, 1))
+            case Qt.Key_End: return () => root.panel.select(root.panel.reviewableFrom(root.panel.fileCount - 1, -1))
+            }
+            if (is("list.review")) return () => root.close()
+            if (is("list.zoom") && root.zoomable) return () => root.toggleZoom()
+            if (is("list.play")) return () => pane.togglePlay()
+            if (is("list.in")) return () => pane.setIn()
+            if (is("list.out")) return () => pane.setOut()
+            if (is("list.activate")) return () => root.panel.addFile(root.index)
+            if (!root.shows) return null
+            const marking = root.panel.markingAction(event, root.index)
+            return marking ? () => root.markFromKey(marking) : null
+        }
+        Keys.onShortcutOverride: (event) => event.accepted = keys.action(event) !== null
+        Keys.onPressed: (event) => {
+            const run = keys.action(event)
+            if (!run) return
+            run()
+            event.accepted = true
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+
+            // The file, where it is in the list, and its marks, each a click away.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.largeSpacing
+
+                Label {
+                    objectName: "reviewName"
+                    text: root.shows ? root.entries.get(root.index, "name") ?? "" : ""
+                    font.weight: Font.Bold
+                    elide: Text.ElideMiddle
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 20
+                }
+                Label {
+                    objectName: "reviewCount"
+                    text: root.shows ? i18nc("a file's place in the list", "%1 of %2", root.index + 1, root.panel.fileCount) : ""
+                    color: Kirigami.Theme.disabledTextColor
+                }
+                Item { Layout.fillWidth: true }
+
+                Studio.RatingStars {
+                    objectName: "reviewStars"
+                    rating: keys.current.rating
+                    editable: true
+                    size: 18
+                    filledColor: Kirigami.Theme.neutralTextColor
+                    emptyColor: Qt.rgba(1, 1, 1, 0.35)
+                    onRated: (rating) => root.mark(() => root.panel.rateAt(root.index, rating))
+                }
+                ToolButton {
+                    objectName: "reviewPick"
+                    icon.name: "flag"
+                    text: i18n("Pick")
+                    checkable: true
+                    checked: keys.current.flagged
+                    onClicked: root.mark(() => root.panel.flagAt(root.index))
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    ToolTip.text: Studio.Keymap.tip(i18n("Flag as a pick"), "list.flag")
+                }
+                ToolButton {
+                    objectName: "reviewReject"
+                    icon.name: "dialog-cancel"
+                    text: i18n("Reject")
+                    checkable: true
+                    checked: keys.current.rating < 0
+                    onClicked: root.mark(() => root.panel.rejectAt(root.index))
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    ToolTip.text: Studio.Keymap.tip(i18n("Reject"), "list.reject")
+                }
+                Row {
+                    spacing: Kirigami.Units.smallSpacing
+                    Repeater {
+                        model: Studio.MarkLabels.all
+                        delegate: AbstractButton {
+                            id: swatch
+                            required property var modelData
+                            required property int index
+                            objectName: "reviewLabel_" + modelData.key
+                            width: Kirigami.Units.gridUnit * 1.1
+                            height: width
+                            checkable: true
+                            checked: keys.current.label === modelData.key
+                            onClicked: root.mark(() => root.panel.labelAt(root.index, swatch.modelData.key))
+                            contentItem: Item {}
+                            background: Rectangle {
+                                radius: width / 2
+                                color: swatch.modelData.color
+                                opacity: swatch.checked || swatch.hovered ? 1 : 0.45
+                                border.width: swatch.checked ? 2 : 0
+                                border.color: "white"
+                            }
+                            Accessible.name: modelData.text
+                            ToolTip.visible: hovered
+                            ToolTip.delay: Kirigami.Units.toolTipDelay
+                            ToolTip.text: swatch.index < 4 ? i18nc("%1 a colour, %2 a key", "%1 label (%2)", modelData.text, String(swatch.index + 6))
+                                                           : i18nc("%1 a colour", "%1 label", modelData.text)
+                        }
+                    }
+                }
+                ToolButton {
+                    objectName: "reviewZoom"
+                    icon.name: "zoom-original"
+                    text: i18n("100 %")
+                    visible: root.zoomable
+                    checkable: true
+                    checked: root.zoomed
+                    onClicked: root.toggleZoom()
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    ToolTip.text: Studio.Keymap.hint("list.zoom") !== "" ? i18nc("%1 a key", "Show the photo at its own size, or whole (%1, or click it)", Studio.Keymap.hint("list.zoom")) : i18n("Show the photo at its own size, or whole (click it)")
+                }
+                ToolButton {
+                    objectName: "reviewAdvance"
+                    icon.name: "go-next-skip"
+                    text: i18n("Auto Advance")
+                    checkable: true
+                    checked: Studio.AppSettings.reviewAdvances
+                    onToggled: Studio.AppSettings.reviewAdvances = checked
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    ToolTip.text: i18n("After a key rates, labels, picks or rejects a file, show the next one")
+                }
+                ToolButton {
+                    objectName: "reviewAdd"
+                    icon.name: "list-add"
+                    text: i18n("Add to Project")
+                    onClicked: root.panel.addFile(root.index)
+                }
+                ToolButton {
+                    objectName: "reviewClose"
+                    icon.name: "window-close"
+                    display: AbstractButton.IconOnly
+                    text: i18n("Close")
+                    onClicked: root.close()
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    ToolTip.text: i18nc("%1 a key", "Close (%1)", "Esc")
+                }
+            }
+
+            Item {
+                id: stageArea
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                Studio.MediaPreviewPane {
+                    id: pane
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Kirigami.Units.gridUnit * 2.5
+                    anchors.rightMargin: Kirigami.Units.gridUnit * 2.5
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: implicitHeight
+                    manager: root.manager
+                    active: root.opened
+                    fitted: true
+                    // The stage takes what the pane's controls leave; measured, not
+                    // assumed, and a frame late so the two do not chase each other.
+                    Binding on fixedStageHeight { value: Math.max(Kirigami.Units.gridUnit * 4, stageArea.height - pane.chromeHeight); delayed: true }
+                    source: root.shows ? String(root.entries.get(root.index, "url")) : ""
+                    kind: root.kind
+                    onStillClicked: (x, y) => { const p = pane.stageItem.mapToItem(stageArea, x, y); root.toggleZoom(p.x, p.y) }
+                }
+
+                // The photo at 100 %, dragged about; a click shows it whole again.
+                Flickable {
+                    id: zoomView
+                    objectName: "reviewZoomView"
+                    anchors.fill: parent
+                    // Over the fitted photo once the photo at 100 % is read, not as an empty grey meanwhile.
+                    visible: root.zoomed && root.zoomable && zoomImage.status === Image.Ready
+                    clip: true
+                    contentWidth: Math.max(width, zoomPicture.width)
+                    contentHeight: Math.max(height, zoomPicture.height)
+                    boundsBehavior: Flickable.StopAtBounds
+                    // Keeps the point at the focus where it is, once the picture's size is known.
+                    function place() {
+                        if (!zoomView.visible || zoomImage.status !== Image.Ready) return
+                        root.takeClick()
+                        const ax = root.zoomAnchor.x >= 0 ? root.zoomAnchor.x : width / 2
+                        const ay = root.zoomAnchor.y >= 0 ? root.zoomAnchor.y : height / 2
+                        contentX = Math.max(0, Math.min(contentWidth - width, zoomPicture.x + root.zoomFocus.x * zoomPicture.width - ax))
+                        contentY = Math.max(0, Math.min(contentHeight - height, zoomPicture.y + root.zoomFocus.y * zoomPicture.height - ay))
+                    }
+                    // The next file opens on the same part of its picture, from the middle of the view.
+                    onMovementEnded: {
+                        root.zoomFocus = Qt.point((contentX + width / 2 - zoomPicture.x) / Math.max(1, zoomPicture.width),
+                                                  (contentY + height / 2 - zoomPicture.y) / Math.max(1, zoomPicture.height))
+                        root.zoomAnchor = Qt.point(-1, -1)
+                    }
+                    onVisibleChanged: place()
+
+                    Rectangle {
+                        width: zoomView.contentWidth
+                        height: zoomView.contentHeight
+                        color: "#1b1e20"
+                    }
+                    // The photo as the project turns it (Rotate Left/Right), as the fitted one is.
+                    Item {
+                        id: zoomPicture
+                        readonly property bool across: pane.fileTurn.turn % 180 !== 0
+                        width: (across ? zoomImage.implicitHeight : zoomImage.implicitWidth) / Screen.devicePixelRatio
+                        height: (across ? zoomImage.implicitWidth : zoomImage.implicitHeight) / Screen.devicePixelRatio
+                        x: Math.max(0, (zoomView.width - width) / 2)
+                        y: Math.max(0, (zoomView.height - height) / 2)
+                        Image {
+                            id: zoomImage
+                            objectName: "reviewZoomImage"
+                            anchors.centerIn: parent
+                            width: implicitWidth / Screen.devicePixelRatio
+                            height: implicitHeight / Screen.devicePixelRatio
+                            rotation: pane.fileTurn.mirror ? -pane.fileTurn.turn : pane.fileTurn.turn
+                            transform: Scale { origin.x: zoomImage.width / 2; xScale: pane.fileTurn.mirror ? -1 : 1 }
+                            // Read whole only while zoomed; a raw by its camera's own preview, as when fitted.
+                            source: !root.zoomed || !root.zoomable ? "" : root.kind === "raw" ? pane.largeStill : pane.source
+                            autoTransform: true
+                            asynchronous: true
+                            cache: false
+                            onStatusChanged: if (status === Image.Ready) zoomView.place()
+                        }
+                    }
+                    TapHandler { onTapped: root.zoomed = false }
+                    HoverHandler { cursorShape: zoomView.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor }
+                }
+
+                ToolButton {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon.name: "go-previous"
+                    display: AbstractButton.IconOnly
+                    text: i18n("Previous")
+                    enabled: root.panel.reviewableFrom(root.index - 1, -1) >= 0
+                    z: 1
+                    onClicked: root.step(-1)
+                }
+                ToolButton {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon.name: "go-next"
+                    display: AbstractButton.IconOnly
+                    text: i18n("Next")
+                    enabled: root.panel.reviewableFrom(root.index + 1, 1) >= 0
+                    z: 1
+                    onClicked: root.step(1)
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.smallSpacing * 2
+                horizontalAlignment: Text.AlignHCenter
+                color: Qt.rgba(1, 1, 1, 0.5)
+                font: Kirigami.Theme.smallFont
+                elide: Text.ElideRight
+                text: i18n("← → next file · 1–5 stars · 6–9 label · P pick · X reject · U neither · Z 100 % · Space play · I O stretch · Return add · Esc close")
+            }
+        }
+    }
+}

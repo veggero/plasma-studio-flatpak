@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// The strip under a media preview: a thin track for the whole file, the
+// picked stretch as a thicker bar on it, and the playhead across both.
+// Pressing the track seeks; the ends of the stretch drag.
+Item {
+    id: bar
+
+    property real mediaDuration: 0
+    property real position: 0
+    // -1 on an end the user has not moved.
+    property real inPoint: -1
+    property real outPoint: -1
+    readonly property bool trimmed: bar.inPoint >= 0 || bar.outPoint >= 0
+    readonly property real inTime: bar.inPoint >= 0 ? bar.inPoint : 0
+    readonly property real outTime: bar.outPoint >= 0 ? bar.outPoint : bar.mediaDuration
+    // An end being dragged, so the bar follows the pointer without easing.
+    readonly property bool dragging: inGrab.pressed || outGrab.pressed
+
+    signal seekRequested(real time)
+    signal inRequested(real time)
+    signal outRequested(real time)
+
+    implicitHeight: 18
+
+    function xOf(t) { return bar.mediaDuration > 0 ? t / bar.mediaDuration * bar.width : 0 }
+
+    function timeAt(px) {
+        if (bar.mediaDuration <= 0 || bar.width <= 0) return 0
+        return Math.max(0, Math.min(bar.mediaDuration, px / bar.width * bar.mediaDuration))
+    }
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        y: 8
+        height: 3
+        radius: 2
+        color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.16)
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        onPressed: (m) => bar.seekRequested(bar.timeAt(m.x))
+        onPositionChanged: (m) => { if (pressed) bar.seekRequested(bar.timeAt(m.x)) }
+    }
+
+    // The picked stretch, drawn only once there is one.
+    Rectangle {
+        objectName: "trimSelection"
+        x: bar.xOf(bar.inTime)
+        y: 6
+        width: Math.max(2, bar.xOf(bar.outTime) - x)
+        height: 7
+        radius: 2
+        color: Kirigami.Theme.highlightColor
+        opacity: bar.trimmed ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        Behavior on x { enabled: !bar.dragging; NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+        Behavior on width { enabled: !bar.dragging; NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+    }
+
+    Rectangle {
+        objectName: "trimPlayhead"
+        x: Math.round(bar.xOf(bar.position)) - 1
+        y: 1
+        width: 2
+        height: 16
+        color: Kirigami.Theme.negativeTextColor
+        visible: bar.mediaDuration > 0
+    }
+
+    // A grab area centred on each end of the stretch, wider than it looks.
+    component Grip: MouseArea {
+        id: grip
+        required property bool isIn
+        readonly property real at: bar.xOf(grip.isIn ? bar.inTime : bar.outTime)
+        x: grip.at - width / 2
+        width: Kirigami.Units.smallSpacing * 3
+        height: bar.height
+        enabled: bar.mediaDuration > 0
+        hoverEnabled: true
+        cursorShape: Qt.SizeHorCursor
+        preventStealing: true
+        onPositionChanged: (m) => {
+            if (!pressed) return
+            let t = bar.timeAt(bar.mapFromItem(grip, m.x, 0).x)
+            if (grip.isIn) bar.inRequested(Math.max(0, Math.min(t, bar.outTime)))
+            else bar.outRequested(Math.min(bar.mediaDuration, Math.max(t, bar.inTime)))
+        }
+
+        // A tick on the end under the pointer says it can be dragged.
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 4
+            width: 3
+            height: 11
+            radius: 1.5
+            color: Kirigami.Theme.highlightColor
+            opacity: grip.containsMouse || grip.pressed ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+    }
+
+    Grip { id: inGrab; objectName: "trimInHandle"; isIn: true }
+    Grip { id: outGrab; objectName: "trimOutHandle"; isIn: false }
+}

@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Layout Copy
+ * @description One painted copy of a layout's target, drawn wherever the layout puts it rather than over the target itself.
+ * @typedef {TextureHelper} LayoutCopy
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.TextureHelper {
+    id: copy
+
+    // Applied about the middle of the copy's own box.
+    property real angle: 0
+    property real scale: 1
+
+    // Plain values, not TextureHelper's render-rect bindings, so a positioner
+    // is free to move the copy.
+    x: 0
+    y: 0
+    width: targetItem ? targetItem.width : 0
+    height: targetItem ? targetItem.height : 0
+
+    windowOnTarget: true
+
+    opacity: (targetItem && targetItem.blendOpacity !== undefined) ? targetItem.blendOpacity : 1
+
+    // A clip the playhead isn't inside is not rendered at all.
+    live: (rootItem && targetItem) ? rootItem.elementIsPlaying(targetItem) : false
+    onLiveChanged: if (live) scheduleUpdate()
+
+    transform: [
+        Scale {
+            origin.x: copy.width / 2; origin.y: copy.height / 2
+            xScale: copy.scale; yScale: copy.scale
+        },
+        Rotation {
+            origin.x: copy.width / 2; origin.y: copy.height / 2
+            angle: copy.angle
+        }
+    ]
+}

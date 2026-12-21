@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// An arrow from a screen to the next one: straight across the gap between
+// them, with what sets it off sitting on it.
+Item {
+    id: run
+
+    required property var arrow
+    required property bool lit
+    signal picked()
+
+    readonly property color tone: run.lit ? Kirigami.Theme.highlightColor : Studio.SettingStyle.muted(Kirigami.Theme)
+
+    implicitWidth: chip.implicitWidth + Kirigami.Units.gridUnit * 2
+    implicitHeight: chip.implicitHeight + Kirigami.Units.smallSpacing * 2
+
+    Rectangle {
+        anchors.verticalCenter: parent.verticalCenter
+        x: 0
+        width: run.width - 7
+        height: run.lit ? 2 : 1.5
+        color: run.tone
+        opacity: run.arrow.enabled ? 1 : 0.5
+    }
+    Shape {
+        x: run.width
+        y: run.height / 2
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            fillColor: run.tone
+            strokeColor: "transparent"
+            startX: -9
+            startY: -5
+            PathLine { x: 0; y: 0 }
+            PathLine { x: -9; y: 5 }
+        }
+    }
+    ArrowChip {
+        id: chip
+        anchors.centerIn: parent
+        text: run.arrow.label
+        element: run.arrow.element
+        icon.name: run.arrow.icon
+        lit: run.lit
+        off: !run.arrow.enabled
+        onClicked: run.picked()
+    }
+}

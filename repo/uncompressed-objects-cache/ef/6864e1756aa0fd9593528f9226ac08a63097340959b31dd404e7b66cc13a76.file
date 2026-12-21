@@ -1,0 +1,841 @@
+/**
+ * @edit Element
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.components
+import Studio as Studio
+import StudioEditor as Studio
+
+// The default editor: outline, drag body and rotate/scale/shear handles for
+// the selected element, or for the common box over a multi-selection.
+Studio.EditorTool {
+    id: editor
+
+    // `target` is the clicked direct child of `node`, `transformNode` the
+    // placement a drag writes to, and `targetNode` its target, which supplies the origins.
+    readonly property var selectedChild: childHolding(selection)
+    // Sound alone has no picture to outline, move or turn.
+    readonly property bool selectionShown: !!selectedChild && elementShows(selectedChild) && !Studio.SceneSources.soundOnly(selectedChild)
+    property var target: selectionShown ? selectedChild : null
+    readonly property SelectionBox multi: SelectionBox { tool: editor }
+    readonly property bool hasBox: multi.active || target !== null
+    // "rotate", "scale" or "shear".
+    property alias handleMode: toolbar.mode
+    onNodeChanged: if (toolbar) toolbar.mode = "scale"
+
+    // Whether the box and its handles are drawn: an open edit session draws its own.
+    readonly property bool boxShown: hasBox && !sessionOpen
+    // Brought in from nothing each time the selection changes, so a new box reads as new.
+    // A placement spliced in or taken out (a first drag, its undo) moves the
+    // selection between an element and its placement: the same element, the
+    // same box, not faded in again.
+    property var fadedFor: null
+    onTargetChanged: {
+        const before = fadedFor
+        fadedFor = target
+        if (target && boxShown && !(before && (Studio.SourceChain.contains(target, before) || Studio.SourceChain.contains(before, target))))
+            boxFade.restart()
+    }
+    // Ctrl locks a turn to whole steps of this.
+    readonly property real rotationStep: 15
+    // A corner scaling what is drawn (text, footage, a group, several elements, a turned
+    // shape) keeps its proportions, since stretching it bends the glyphs or faces in it, and
+    // Ctrl stretches it; an upright shape's or control's own box resizes freely, and Ctrl
+    // keeps its proportions.
+    function scaleKeepsProportions() { return !Studio.DragConstraints.hasCtrl(mods) }
+    // The handle being dragged, for the hint saying what the keys do to it.
+    property var heldHandle: null
+    readonly property string dragHint: {
+        if (!heldHandle || toolbar.mode !== "scale") return ""
+        const corner = heldHandle.freeX && heldHandle.freeY
+        // A box with no placement to slide resizes from its top-left whatever Shift says.
+        const shift = !sizeDrag ? i18n("Shift scales from the center") : sizeDrag.matrixNode ? i18n("Shift resizes from the center") : ""
+        if (!corner) return shift
+        const ctrl = sizeDrag ? i18n("Ctrl keeps proportions") : i18n("Ctrl stretches freely")
+        return shift ? i18nc("@info what keys do while a handle is held", "%1, %2", ctrl, shift) : ctrl
+    }
+    // Kept through the hint's fade out, so its chip does not shrink to nothing as it goes.
+    property string lastDragHint
+    onDragHintChanged: if (dragHint) lastDragHint = dragHint
+
+    property var transformNode: null
+    property var targetNode: null
+    // The placement at drag start, and where the press was.
+    property var startMatrix
+    property var pressPos
+    property real startShearY: 0
+    // Set while resizing a Placeable or an interface control through its size properties instead of a scaling matrix.
+    property var sizeDrag: null
+    // The target's bounds at drag start, so the raw delta applies to frozen geometry.
+    property rect dragRect
+    // The drag in flight, as a closure re-run when a modifier changes with the pointer still.
+    property int mods: Studio.ModifierWatcher.modifiers
+    property var bodyDrag: null
+    property var handleDrag: null
+    onModsChanged: {
+        if (bodyDrag) scheduleDrag(bodyDrag)
+        if (handleDrag) scheduleDrag(handleDrag)
+    }
+
+    function rotationFor(newX, newY, oldX, oldY) {
+        let deg = (Math.atan2(newY, newX) - Math.atan2(oldY, oldX)) * 180 / Math.PI
+        return Studio.DragConstraints.hasCtrl(mods) ? Math.round(deg / rotationStep) * rotationStep : deg
+    }
+
+    SnapOverlay {
+        id: snap
+        space: editor.space
+        group: editor.node
+        xform: editor.scopeXform
+        snapping: editor.snapEnabled
+        guideLines: editor.snapGuides
+        targets: editor.snapTargets
+        thresholdPx: editor.snapDistance
+    }
+
+    function boundsOf(el) { return el ? Qt.rect(el.x, el.y, el.width, el.height) : Qt.rect(0, 0, 0, 0) }
+    readonly property rect targetBounds: multi.active ? multi.box : target ? boundsOf(target) : Qt.rect(0, 0, 0, 0)
+
+    // The picked element's placement when it turns or slants it: the box is
+    // then the element's own, its sides turned with it, not the upright box
+    // around it, and a scale or a slant runs along those sides.
+    readonly property var turnedPlace: {
+        if (multi.active || !target || !isMatrixTransform(target) || !target.target) return null
+        let m = target.matrix
+        return Math.abs(m.m12) > 1e-6 || Math.abs(m.m21) > 1e-6 ? target : null
+    }
+    // Where a turn goes about, on screen: a common box's middle, else the
+    // element's centre (its centerFraction) through its placement, as a
+    // rotate handle's drag finds it when pressed.
+    readonly property point pivotPos: {
+        if (multi.active) return multi.cornerPos(0.5, 0.5)
+        if (!target) return Qt.point(0, 0)
+        const place = isMatrixTransform(target) && target.target ? target : null
+        const inner = place ? place.target : target
+        const lb = localLogicalBox(inner)
+        const cf = inner.centerFraction ?? Qt.point(0.5, 0.5)
+        const lx = lb.x + lb.width * cf.x, ly = lb.y + lb.height * cf.y
+        const p = place ? turnedToScoped(place, place.matrix, lx, ly) : Qt.point(inner.x + lx, inner.y + ly)
+        return scopedToScreen(p.x, p.y)
+    }
+    // A point of the turned element's own box, (lx, ly) from its corner, in the scope's coordinates.
+    function turnedToScoped(place, m, lx, ly) {
+        let inner = place.target
+        let v = m.times(Qt.vector4d(lx, ly, 0, 1))
+        return Qt.point(v.x / v.w + inner.x, v.y / v.w + inner.y)
+    }
+    // ...and back: a scope point in the element's own box, through placement matrix `m`.
+    function scopedToTurned(place, m, px, py) {
+        let inner = place.target
+        let v = m.inverted().times(Qt.vector4d(px - inner.x, py - inner.y, 0, 1))
+        return Qt.point(v.x / v.w, v.y / v.w)
+    }
+
+    // The screen position of the point at fraction (ax, ay) of the edited box.
+    function cornerPos(ax, ay) {
+        if (multi.active) return multi.cornerPos(ax, ay)
+        if (!target) return Qt.point(0, 0)
+        if (turnedPlace) {
+            let lb = localLogicalBox(turnedPlace.target)
+            let p = turnedToScoped(turnedPlace, turnedPlace.matrix, lb.x + lb.width * ax, lb.y + lb.height * ay)
+            return scopedToScreen(p.x, p.y)
+        }
+        let b = targetBounds
+        return scopedToScreen(b.x + b.width * ax, b.y + b.height * ay)
+    }
+    // How long the box's sides are on screen, across and down.
+    readonly property real screenWidth: { let a = cornerPos(0, 0), b = cornerPos(1, 0); return Math.hypot(b.x - a.x, b.y - a.y) }
+    readonly property real screenHeight: { let a = cornerPos(0, 0), b = cornerPos(0, 1); return Math.hypot(b.x - a.x, b.y - a.y) }
+
+    // The box's own axes on screen as unit vectors, so a turned box's handles turn with it.
+    function boxAxis(ax, ay) {
+        let a = cornerPos(0.5 - ax / 2, 0.5 - ay / 2), b = cornerPos(0.5 + ax / 2, 0.5 + ay / 2)
+        let n = Math.hypot(b.x - a.x, b.y - a.y)
+        return n > 1e-6 ? Qt.point((b.x - a.x) / n, (b.y - a.y) / n) : Qt.point(ax, ay)
+    }
+
+    function isMatrixTransform(n) { return Studio.JSDocParser.typeDerivesFrom(Studio.JSDocParser.getComponentName(n), "MatrixTransform") }
+
+    // The sized node (a Placeable, a control) down the chain a resize edits directly,
+    // or null when a real (non-translation) transform comes first and the matrix path scales.
+    function findSizeNode() {
+        let n = Studio.SourceChain.from(target).find(n => sizeSpec(n) || (isMatrixTransform(n) && !Studio.Placement.isTranslateOnly(n.matrix)))
+        return n && sizeSpec(n) ? n : null
+    }
+
+    // The element's own moved centre as a drag reference, or null at the default centre.
+    function ownSnapPoint() {
+        if (multi.active || !target) return null
+        let n = findSizeNode()
+        if (!n) return null
+        let f = n.centerFraction
+        return !f || (f.x === 0.5 && f.y === 0.5) ? null : Qt.point(dragRect.x + dragRect.width * f.x, dragRect.y + dragRect.height * f.y)
+    }
+
+    // The target's placement, made now when it had none. A new one takes the
+    // target's place in the page, so the selection moves onto it: the box the
+    // handles are drawn on has to stay selected through the drag. A lane
+    // picked in the timeline stays picked, the new placement one of its effects.
+    function adoptPlacement() {
+        transformNode = manager.ensurePlacement(target, node)
+        if (transformNode && selection === manager.selectedNode && !Studio.SourceChain.contains(target, transformNode))
+            manager.selectedNode = directChildFor(transformNode)
+        return transformNode
+    }
+
+    // The Transform between `target` and `sizeNode` a resize slides, made over the target when there is none.
+    function findSizeMatrix(sizeNode) {
+        let n = Studio.SourceChain.from(target).find(n => Studio.JSDocParser.isPlacementType(Studio.JSDocParser.getComponentName(n)) || n === sizeNode)
+        return n && n !== sizeNode ? n : manager ? adoptPlacement() : null
+    }
+
+    function beginSizeResize(sizeNode, handle) {
+        let matrixNode = findSizeMatrix(sizeNode)
+        let m = matrixNode ? matrixNode.matrix : null
+        let b = targetBounds
+        let c = sizeNode.centerFraction ?? Qt.point(0.5, 0.5)
+        let spec = sizeSpec(sizeNode)
+        sizeDrag = {
+            node: sizeNode, spec: spec, startW: sizeNode[spec.width], startH: sizeNode[spec.height],
+            startTargetW: b.width, startTargetH: b.height, startTargetX: b.x, startTargetY: b.y,
+            matrixNode: matrixNode, startTx: m ? m.m14 : 0, startTy: m ? m.m24 : 0,
+            unturn: matrixNode ? matrixAbove(matrixNode).inverted() : null,
+            freeX: handle.anchorX !== 0.5, freeY: handle.anchorY !== 0.5,
+            // The drawn box's offset inside the place box, which grows with the size written.
+            startOx: sizeNode.x, startOy: sizeNode.y,
+            // The corner opposite the handle stays fixed; with no translate to adjust, the top-left does.
+            fixedX: matrixNode ? b.x + b.width * (1 - handle.anchorX) : b.x,
+            fixedY: matrixNode ? b.y + b.height * (1 - handle.anchorY) : b.y,
+            cx: c.x, cy: c.y
+        }
+    }
+
+    function localLogicalBox(node) {
+        let b = boundsOf(node)
+        return Qt.rect(b.x - (node ? node.x : 0), b.y - (node ? node.y : 0), b.width, b.height)
+    }
+
+    // That box's corners through `m`, as min/max extents.
+    function transformedLogicalExtents(node, m) {
+        let b = localLogicalBox(node)
+        let xs = [], ys = []
+        for (let c of [[b.x, b.y], [b.x + b.width, b.y], [b.x, b.y + b.height], [b.x + b.width, b.y + b.height]]) {
+            let v = m.times(Qt.vector4d(c[0], c[1], 0, 1))
+            xs.push(v.x / v.w); ys.push(v.y / v.w)
+        }
+        return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) }
+    }
+
+    // Snap first, constrain second, so Ctrl always wins outright.
+    function updateSizeResize(scenePoint) {
+        let d = sizeDrag
+        let p = scopedToElement(scenePoint.x, scenePoint.y)
+        p = snap.snapPoint(p.x, p.y, d.freeX, d.freeY)
+        let m = d.matrixNode ? mods : mods & ~Qt.ShiftModifier
+        let r = Studio.DragConstraints.resizeRect(Qt.rect(d.startTargetX, d.startTargetY, d.startTargetW, d.startTargetH), d.fixedX, d.fixedY, p.x, p.y, m, Qt.point(d.cx, d.cy))
+        // Under the minimum, the box stops on the pointer's side of the corner or centre held still.
+        let least = Qt.size(d.freeX ? d.spec.minimum.width : 0, d.freeY ? d.spec.minimum.height : 0)
+        r = grownFrom(r, m & Qt.ShiftModifier ? Qt.point(d.startTargetX + d.startTargetW * d.cx, d.startTargetY + d.startTargetH * d.cy) : Qt.point(d.fixedX, d.fixedY), least)
+        let newX = d.freeX ? r.x : d.startTargetX, newY = d.freeY ? r.y : d.startTargetY
+        let newW = d.freeX ? r.width : d.startTargetW, newH = d.freeY ? r.height : d.startTargetH
+        let kx = d.startTargetW > 0 ? newW / d.startTargetW : 1, ky = d.startTargetH > 0 ? newH / d.startTargetH : 1
+        if (d.startTargetW > 0) setProp(d.node, d.spec.width, Math.max(d.spec.minimum.width, d.startW * kx))
+        if (d.startTargetH > 0) setProp(d.node, d.spec.height, Math.max(d.spec.minimum.height, d.startH * ky))
+        if (!d.matrixNode) return
+        let slide = d.unturn.times(Qt.vector4d(newX - d.startTargetX, newY - d.startTargetY, 0, 0))
+        setPlacementTranslation(d.matrixNode, d.startTx + slide.x - d.startOx * (kx - 1), d.startTy + slide.y - d.startOy * (ky - 1))
+    }
+
+    // An element not picked yet, pressed and dragged, is picked and moved in
+    // one go, as in any drawing program; pressed and let go, it is the click
+    // the canvas under this would have had. Under the selection's own body,
+    // which moves what is picked already; empty canvas, a Shift or Ctrl
+    // click and the other buttons go on to the canvas.
+    MouseArea {
+        id: pickDrag
+        objectName: "pickDrag"
+        anchors.fill: parent
+        enabled: !editor.sessionOpen && !!editor.node
+        acceptedButtons: Qt.LeftButton
+        property var picked: null
+        property point from: Qt.point(0, 0)
+        property bool moving: false
+
+        onPressed: (mouse) => {
+            picked = null
+            moving = false
+            let p = editor.scopedToElement(mouse.x, mouse.y)
+            let hit = mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier) ? null
+                : editor.hitTest.childAt(p.x - editor.node.x, p.y - editor.node.y)
+            if (!hit) { mouse.accepted = false; return }
+            picked = hit
+            from = Qt.point(mouse.x, mouse.y)
+            editor.manager.selectedNode = hit
+        }
+        onPositionChanged: (mouse) => {
+            if (!picked) return
+            if (!moving) {
+                if (Math.hypot(mouse.x - from.x, mouse.y - from.y) < Qt.styleHints.startDragDistance || editor.target !== picked) return
+                moving = true
+                editor.beginMove()
+            }
+            editor.moveBy(mouse.x - from.x, mouse.y - from.y)
+        }
+        onReleased: {
+            if (moving) editor.endMove()
+            else if (picked) editor.viewTapped(picked)
+            picked = null
+            moving = false
+        }
+        onCanceled: {
+            if (moving) editor.endMove()
+            picked = null
+            moving = false
+        }
+    }
+
+    // Covers the selection's box, so its DragHandler moves it and its tap re-resolves the selection.
+    // The upright box around it: a turned element's corners are not this item's.
+    Item {
+        id: dragBody
+        visible: editor.hasBox && editor.node
+        readonly property point origin: !visible ? Qt.point(0, 0)
+            : editor.turnedPlace ? editor.scopedToScreen(editor.targetBounds.x, editor.targetBounds.y) : editor.cornerPos(0, 0)
+        x: origin.x
+        y: origin.y
+        width: visible ? editor.targetBounds.width * editor.space.scaleX : 0
+        height: visible ? editor.targetBounds.height * editor.space.scaleY : 0
+
+        TapHandler {
+            id: bodyTap
+            acceptedButtons: Qt.LeftButton
+            onTapped: (eventPoint) => {
+                let p = editor.scopedToElement(dragBody.x + eventPoint.position.x, dragBody.y + eventPoint.position.y)
+                let result = editor.hitTest.childAt(p.x - editor.node.x, p.y - editor.node.y)
+                // The modifiers live on the handler's point, not on the event point.
+                if (bodyTap.point.modifiers & Qt.ControlModifier) {
+                    if (result) editor.manager.toggleSelectedNode(result)
+                    return
+                }
+                // Clicking what is already selected swaps the handles, resize <-> rotate.
+                if (result && !editor.multi.active && editor.manager.selectedNode === result)
+                    toolbar.mode = toolbar.mode === "scale" ? "rotate" : "scale"
+                editor.manager.selectedNode = result
+                editor.viewTapped(result)
+            }
+        }
+
+        DragHandler {
+            target: null
+
+            onActiveChanged: active ? editor.beginMove() : editor.endMove()
+            onTranslationChanged: if (active) editor.moveBy(translation.x, translation.y)
+        }
+    }
+
+    // The undo step of a `mode` drag of `count` elements: in a project that
+    // plays they are clips, named as the timeline names its own edits of them.
+    function stepName(mode, count) {
+        const clips = !!editor.manager && editor.manager.documentFps > 0
+        switch (mode) {
+        case "rotate": return clips ? i18ncp("@action:undo", "Rotate Clip", "Rotate %1 Clips", count) : i18nc("@action:undo", "Rotate")
+        case "scale": return clips ? i18ncp("@action:undo", "Scale Clip", "Scale %1 Clips", count) : i18nc("@action:undo", "Scale")
+        case "shear": return clips ? i18ncp("@action:undo", "Shear Clip", "Shear %1 Clips", count) : i18nc("@action:undo", "Shear")
+        default: return clips ? i18ncp("@action:undo", "Move Clip", "Move %1 Clips", count) : i18nc("@action:undo", "Move")
+        }
+    }
+
+    // A move of the selection, from its box or from an element pressed as it
+    // is picked: begun, followed by the pointer's travel in screen pixels, ended.
+    function beginMove() {
+        editor.setInteracting(true)
+        if (editor.multi.active) {
+            editor.dragRect = editor.multi.box
+            if (editor.multi.begin(editor.stepName("move", editor.multi.members.length))) snap.begin(editor.multi.members)
+            return
+        }
+        // Opened before ensurePlacement, so a spliced Transform is undone with the move.
+        editor.beginEdit(editor.stepName("move", 1))
+        editor.pickedAtStart = editor.manager.selectedNode
+        if (!editor.adoptPlacement()) { editor.cancelEdit(); return }
+        editor.targetNode = editor.transformNode.target
+        editor.startMatrix = editor.transformNode.matrix
+        editor.startParts = editor.partsOf(editor.transformNode)
+        editor.dragRect = editor.targetBounds
+        snap.begin(editor.target)
+    }
+    function moveBy(screenX, screenY) {
+        let rawX = screenX / editor.space.scaleX, rawY = screenY / editor.space.scaleY
+        editor.bodyDrag = () => editor.applyMove(rawX, rawY)
+        editor.scheduleDrag(editor.bodyDrag)
+    }
+    function endMove() {
+        editor.setInteracting(false)
+        editor.bodyDrag = null
+        snap.end()
+        if (editor.multi.dragging) { editor.multi.end(); return }
+        editor.endPlacementEdit()
+    }
+    // What was picked as a placement drag began, picked again when the drag is taken back.
+    property var pickedAtStart: null
+    // A placement's own values as a drag began: a Transform's parts, as a
+    // full turn changes its rotation and not its matrix; else its matrix.
+    property var startParts: null
+    readonly property var placementKeys: ["translationX", "translationY", "rotation", "scaleX", "scaleY", "shearX", "shearY"]
+    function partsOf(place) {
+        if (!editor.isParametricPlacement(place)) return { matrix: place.matrix }
+        const parts = {}
+        for (const key of editor.placementKeys) parts[key] = place[key]
+        return parts
+    }
+    function sameParts(a, b) {
+        if (!a || !b) return false
+        if (a.matrix !== undefined) return b.matrix !== undefined && a.matrix.fuzzyEquals(b.matrix)
+        return editor.placementKeys.every(key => editor.unchanged(a[key], b[key], 1e-6))
+    }
+    // Ends a drag of the placement, or takes it back when the element was
+    // left where it was (a press, a drag snapped back): no undo step, and no
+    // Transform spliced in for nothing.
+    function endPlacementEdit() {
+        editor.flushDrag()
+        const place = editor.transformNode
+        const still = !!place && editor.sameParts(editor.partsOf(place), editor.startParts)
+        editor.transformNode = null
+        if (!still) { editor.endEdit(); return }
+        const picked = editor.pickedAtStart
+        editor.cancelEdit()
+        if (picked && editor.manager.selectedNode !== picked) editor.manager.selectedNode = picked
+    }
+    // Constrain, snap along the constraint, constrain again.
+    function applyMove(rawX, rawY) {
+        if (!editor.transformNode && !editor.multi.dragging) return
+        let c = Studio.DragConstraints.constrainMove(rawX, rawY, editor.mods)
+        let d = snap.snapMove(editor.dragRect, c.x, c.y, editor.ownSnapPoint())
+        let f = Studio.DragConstraints.constrainMove(d.x, d.y, editor.mods)
+        if (editor.multi.dragging) { editor.multi.move(f.x, f.y); return }
+        let delta = Qt.matrix4x4()
+        delta.translate(Qt.vector3d(f.x, f.y, 0))
+        editor.setPlacementMatrix(editor.transformNode, delta.times(editor.startMatrix))
+    }
+
+    // The outline and the handles, faded as one. The handles take a press as
+    // soon as the box is there, while it is still fading in: a corner grabbed
+    // right after a pick or an undo was let through to the canvas.
+    Item {
+        id: boxLayer
+        objectName: "boxLayer"
+        anchors.fill: parent
+        opacity: editor.boxShown ? 1 : 0
+        visible: editor.boxShown || opacity > 0
+        enabled: editor.boxShown
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+        NumberAnimation { id: boxFade; target: boxLayer; property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+
+        // The outline as the quad the box has become.
+        Studio.OverlayShape {
+            id: outline
+            readonly property string boxPath: {
+                let p = [editor.cornerPos(0, 0), editor.cornerPos(1, 0), editor.cornerPos(1, 1), editor.cornerPos(0, 1)]
+                return "M " + p.map(q => q.x + " " + q.y).join(" L ") + " Z"
+            }
+            ShapePath {
+                strokeColor: Kirigami.Theme.highlightColor
+                strokeWidth: 1.5
+                joinStyle: ShapePath.MiterJoin
+                fillColor: "transparent"
+                PathSvg { path: outline.boxPath }
+            }
+        }
+
+        // A faint outline on each member of the common box.
+        Repeater {
+            model: editor.multi.members.length
+            delegate: Rectangle {
+                required property int index
+                readonly property var selNode: editor.multi.members[index] || null
+                readonly property rect bounds: selNode ? editor.boundsOf(selNode) : Qt.rect(0, 0, 0, 0)
+                visible: !!selNode
+                color: "transparent"
+                border.color: Kirigami.Theme.highlightColor
+                border.width: 1
+                opacity: 0.55
+                x: editor.node && selNode ? editor.scopedToScreen(bounds.x, bounds.y).x : 0
+                y: editor.node && selNode ? editor.scopedToScreen(bounds.x, bounds.y).y : 0
+                width: editor.node && selNode ? bounds.width * editor.space.scaleX : 0
+                height: editor.node && selNode ? bounds.height * editor.space.scaleY : 0
+            }
+        }
+
+        // Turning: the point it turns about, held where the drag took it while one is under way.
+        // Left still in the other modes: moved along with every resize, it unsettled multi-selection drags.
+        Item {
+            objectName: "rotatePivot"
+            readonly property bool shown: toolbar.mode === "rotate"
+            readonly property point at: !shown ? Qt.point(0, 0)
+                : editor.heldHandle && editor.heldHandle.cachedOriginPoint ? editor.heldHandle.cachedOriginPoint : editor.pivotPos
+            visible: shown
+            x: Math.round(at.x)
+            y: Math.round(at.y)
+            // A cross on a light halo, and a ring filled as the handles are, so it reads on any picture.
+            Rectangle { anchors.centerIn: parent; width: 17; height: 3; color: "white"; opacity: 0.85 }
+            Rectangle { anchors.centerIn: parent; width: 3; height: 17; color: "white"; opacity: 0.85 }
+            Rectangle { anchors.centerIn: parent; width: 15; height: 1; color: Kirigami.Theme.highlightColor }
+            Rectangle { anchors.centerIn: parent; width: 1; height: 15; color: Kirigami.Theme.highlightColor }
+            Rectangle { anchors.centerIn: parent; width: 9; height: 9; radius: width / 2; antialiasing: true; color: "white"; border.color: Kirigami.Theme.highlightColor; border.width: 1.5 }
+        }
+
+        // Corners first, so anything looking for "a handle" finds one that owns both axes.
+        Repeater {
+            model: [Qt.point(0, 0), Qt.point(1, 0), Qt.point(0, 1), Qt.point(1, 1), Qt.point(0.5, 0), Qt.point(0, 0.5), Qt.point(1, 0.5), Qt.point(0.5, 1)]
+            delegate: Handle {
+                required property var modelData
+                anchorX: modelData.x
+                anchorY: modelData.y
+            }
+        }
+    }
+
+    component Handle: Item {
+        id: handleRef
+
+        // Fraction of the box this handle sits at; a mid-edge handle has 0.5 on the axis it spans.
+        required property real anchorX
+        required property real anchorY
+        readonly property bool freeX: anchorX !== 0.5
+        readonly property bool freeY: anchorY !== 0.5
+        // The pivot, in the target's local space and on screen, and the box corner as it was at press.
+        property var cachedOriginVector: null
+        property var cachedOriginPoint: null
+        property var cachedCornerPoint: null
+        // For a turned element: the pivot in its own box, and the placement it is measured through.
+        property var cachedTurned: null
+
+        readonly property point outVec: {
+            let ax = editor.boxAxis(1, 0), ay = editor.boxAxis(0, 1)
+            let sx = anchorX - 0.5, sy = anchorY - 0.5
+            let x = ax.x * sx + ay.x * sy, y = ax.y * sx + ay.y * sy
+            let n = Math.hypot(x, y)
+            return n > 1e-6 ? Qt.point(x / n, y / n) : Qt.point(0, 0)
+        }
+
+        // A mid-edge handle needs its edge longer than three handles, or the corners cannot be clicked.
+        readonly property bool roomy: (freeX || editor.screenWidth > 3 * width)
+                                   && (freeY || editor.screenHeight > 3 * height)
+
+        visible: editor.boxShown && roomy
+        width: 20
+        height: 20
+        z: 10
+        x: Math.round(editor.cornerPos(anchorX, anchorY).x - width / 2)
+        y: Math.round(editor.cornerPos(anchorX, anchorY).y - height / 2)
+
+        // The resize cursor nearest the handle's own direction on screen.
+        readonly property int resizeCursor: {
+            let a = ((Math.atan2(outVec.y, outVec.x) * 180 / Math.PI) % 180 + 180) % 180
+            return a < 22.5 || a >= 157.5 ? Qt.SizeHorCursor : a < 67.5 ? Qt.SizeFDiagCursor : a < 112.5 ? Qt.SizeVerCursor : Qt.SizeBDiagCursor
+        }
+        HoverHandler {
+            id: handleHover
+            cursorShape: toolbar.mode === "scale" ? handleRef.resizeCursor : toolbar.mode === "rotate" ? Qt.CrossCursor : Qt.SizeAllCursor
+        }
+
+        // A square to resize, a disc to turn, a diamond to slant.
+        Rectangle {
+            anchors.centerIn: parent
+            readonly property bool lit: handleHover.hovered || handleDrag.active
+            width: 8
+            height: 8
+            radius: toolbar.mode === "rotate" ? width / 2 : 2
+            rotation: toolbar.mode === "shear" ? 45 : Math.atan2(editor.boxAxis(1, 0).y, editor.boxAxis(1, 0).x) * 180 / Math.PI
+            antialiasing: true
+            color: lit ? Kirigami.ColorUtils.tintWithAlpha("white", Kirigami.Theme.highlightColor, 0.35) : "white"
+            border.color: Kirigami.Theme.highlightColor
+            border.width: 1.5
+            scale: lit ? 1.25 : 1
+            Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+            Behavior on radius { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+
+        // Everything but a resize turns about the centre; a resize does under Shift.
+        readonly property bool centred: toolbar.mode !== "scale" || Studio.DragConstraints.hasShift(editor.mods)
+        onCentredChanged: if (cachedOriginVector) cacheOrigins()
+
+        function cacheOrigins() {
+            cachedCornerPoint = editor.cornerPos(anchorX, anchorY)
+            if (editor.multi.dragging) {
+                let b = editor.multi.box
+                cachedOriginVector = centred ? Qt.vector4d(b.x + b.width / 2, b.y + b.height / 2, 0, 1)
+                                             : Qt.vector4d(b.x + b.width * (1 - anchorX), b.y + b.height * (1 - anchorY), 0, 1)
+                cachedOriginPoint = editor.scopedToScreen(cachedOriginVector.x, cachedOriginVector.y)
+                return
+            }
+            cachedTurned = null
+            if (editor.turnedPlace === editor.transformNode && editor.transformNode && toolbar.mode !== "rotate") {
+                // Its own box: the corner across from the handle, or the middle.
+                let lb = editor.localLogicalBox(editor.targetNode)
+                let o = centred ? Qt.point(lb.x + lb.width / 2, lb.y + lb.height / 2)
+                                : Qt.point(anchorX === 0 ? lb.x + lb.width : lb.x, anchorY === 0 ? lb.y + lb.height : lb.y)
+                cachedTurned = { place: editor.transformNode, matrix: editor.startMatrix, origin: o,
+                                 corner: Qt.point(lb.x + lb.width * anchorX, lb.y + lb.height * anchorY),
+                                 sx: editor.transformNode.scaleX || 1, sy: editor.transformNode.scaleY || 1 }
+                let at = editor.turnedToScoped(editor.transformNode, editor.startMatrix, o.x, o.y)
+                cachedOriginVector = Qt.vector4d(at.x - editor.targetNode.x, at.y - editor.targetNode.y, 0, 1)
+            } else if (toolbar.mode === "scale") {
+                // The logical box's extents, not MatrixTransform's padded paint box.
+                let ext = editor.transformedLogicalExtents(editor.targetNode, editor.startMatrix)
+                cachedOriginVector = centred ? Qt.vector4d((ext.minX + ext.maxX) / 2, (ext.minY + ext.maxY) / 2, 0, 1)
+                                             : Qt.vector4d(anchorX === 0 ? ext.maxX : ext.minX, anchorY === 0 ? ext.maxY : ext.minY, 0, 1)
+            } else {
+                let lb = editor.localLogicalBox(editor.targetNode)
+                let cf = editor.targetNode.centerFraction ?? { x: 0.5, y: 0.5 }
+                cachedOriginVector = editor.startMatrix.times(Qt.vector4d(lb.x + lb.width * cf.x, lb.y + lb.height * cf.y, 0, 1))
+            }
+            cachedOriginPoint = editor.scopedToScreen(cachedOriginVector.x + editor.targetNode.x, cachedOriginVector.y + editor.targetNode.y)
+        }
+
+        function applyRotation(delta, newX, newY, oldX, oldY) {
+            delta.rotate(editor.rotationFor(newX, newY, oldX, oldY), Qt.vector3d(0, 0, 1))
+        }
+
+        // How far along the corner's diagonal from the pivot (`old`) the pointer (`new`) is:
+        // the corner follows it in, past the pivot into a mirror, and out alike.
+        function diagonalFactor(newX, newY, oldX, oldY) {
+            let d = oldX * oldX + oldY * oldY
+            return d > 0 ? (newX * oldX + newY * oldY) / d : 1
+        }
+
+        // `uniform`: the same factor on both axes.
+        function applyScale(delta, newX, newY, oldX, oldY, uniform) {
+            let okX = freeX && Math.abs(oldX) > 1, okY = freeY && Math.abs(oldY) > 1
+            let sX = okX ? newX / oldX : 1, sY = okY ? newY / oldY : 1
+            if (uniform && okX && okY) {
+                sX = sY = diagonalFactor(newX, newY, oldX, oldY)
+            } else if (uniform) {
+                let m = okX && okY ? Math.max(Math.abs(sX), Math.abs(sY)) : okX ? Math.abs(sX) : okY ? Math.abs(sY) : 1
+                if (freeX) sX = sX < 0 ? -m : m
+                if (freeY) sY = sY < 0 ? -m : m
+            }
+            delta.scale(sX, sY, 1)
+        }
+
+        // The shear and the delta with it applied.
+        function shearedDelta(delta, newX, newY, oldX, oldY) {
+            let sh = { x: Math.abs(oldY) > 1 ? (newX - oldX) / oldY : 0, y: Math.abs(oldX) > 1 ? (newY - oldY) / oldX : 0 }
+            return { sh: sh, matrix: delta.times(Qt.matrix4x4(1, sh.x, 0, 0, sh.y, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)) }
+        }
+
+        DragHandler {
+            id: handleDrag
+            target: null
+            // A corner overlaps the element and sits above it, so it may take the drag from the body.
+            grabPermissions: PointerHandler.CanTakeOverFromHandlersOfSameType | PointerHandler.CanTakeOverFromItems
+
+            onActiveChanged: {
+                editor.setInteracting(active)
+                editor.heldHandle = active ? handleRef : null
+                if (active) {
+                    let text = editor.stepName(toolbar.mode, editor.multi.active ? editor.multi.members.length : 1)
+                    if (editor.multi.active) {
+                        if (!editor.multi.begin(text)) { editor.heldHandle = null; return }
+                        snap.begin(editor.multi.members)
+                        editor.pressPos = handleRef.mapToItem(editor, centroid.pressPosition.x, centroid.pressPosition.y)
+                        handleRef.cacheOrigins()
+                        return
+                    }
+                    editor.beginEdit(text)
+                    snap.begin(editor.target)
+                    let sizeNode = toolbar.mode === "scale" ? editor.findSizeNode() : null
+                    if (sizeNode) { editor.beginSizeResize(sizeNode, handleRef); return }
+                    editor.pickedAtStart = editor.manager.selectedNode
+                    if (!editor.adoptPlacement()) { editor.heldHandle = null; editor.cancelEdit(); return }
+                    editor.targetNode = editor.transformNode.target
+                    editor.startMatrix = editor.transformNode.matrix
+                    editor.startParts = editor.partsOf(editor.transformNode)
+                    editor.startShearY = editor.transformNode.shearY ?? 0
+                    editor.pressPos = handleRef.mapToItem(editor, centroid.pressPosition.x, centroid.pressPosition.y)
+                    handleRef.cacheOrigins()
+                } else {
+                    snap.end()
+                    editor.handleDrag = null
+                    handleRef.cachedTurned = null
+                    handleRef.cachedOriginVector = null
+                    handleRef.cachedOriginPoint = null
+                    handleRef.cachedCornerPoint = null
+                    if (editor.multi.dragging) { editor.multi.end(); return }
+                    if (!editor.sizeDrag) { editor.endPlacementEdit(); return }
+                    editor.transformNode = null
+                    editor.sizeDrag = null
+                    editor.endEdit()
+                }
+            }
+
+            onTranslationChanged: {
+                if (!active) return
+                let pos = handleRef.mapToItem(editor, centroid.position.x, centroid.position.y)
+                let tr = Qt.point(translation.x, translation.y)
+                editor.handleDrag = () => applyHandle(pos, tr)
+                editor.scheduleDrag(editor.handleDrag)
+            }
+
+            // One frame of a handle drag. A scale is measured from the box corner, not from the press point in the glyph.
+            function applyHandle(pointerPos, translation) {
+                if (editor.sizeDrag) { editor.updateSizeResize(pointerPos); return }
+                if (!handleRef.cachedOriginVector) return
+                if (handleRef.cachedTurned) { applyTurned(pointerPos); return }
+                let originVec = handleRef.cachedOriginVector, originPt = handleRef.cachedOriginPoint
+                let from = toolbar.mode === "scale" && handleRef.cachedCornerPoint ? handleRef.cachedCornerPoint : editor.pressPos
+                let currentPos = toolbar.mode === "scale" ? scalePoint(pointerPos, originPt, from) : pointerPos
+                let oldDistX = from.x - originPt.x, oldDistY = from.y - originPt.y
+                let newDistX = currentPos.x - originPt.x, newDistY = currentPos.y - originPt.y
+
+                let delta = Qt.matrix4x4()
+                delta.translate(Qt.vector3d(originVec.x, originVec.y, originVec.z))
+                let hints, shearDy
+                switch (toolbar.mode) {
+                    case "translate":
+                        delta.translate(Qt.vector3d(translation.x / editor.space.scaleX, translation.y / editor.space.scaleY, 0))
+                        break
+                    case "rotate":
+                        handleRef.applyRotation(delta, newDistX, newDistY, oldDistX, oldDistY)
+                        break
+                    case "scale":
+                        handleRef.applyScale(delta, newDistX, newDistY, oldDistX, oldDistY, editor.scaleKeepsProportions())
+                        break
+                    case "shear": {
+                        let s = handleRef.shearedDelta(delta, newDistX, newDistY, oldDistX, oldDistY)
+                        delta = s.matrix
+                        // A downward slant should read as shearY, not resurface as a rotation.
+                        hints = { shearY: editor.startShearY + s.sh.y }
+                        shearDy = s.sh.y
+                        break
+                    }
+                }
+                delta.translate(Qt.vector3d(-originVec.x, -originVec.y, -originVec.z))
+                if (editor.multi.dragging) { editor.multi.apply(delta, shearDy); return }
+                editor.setPlacementMatrix(editor.transformNode, delta.times(editor.startMatrix), hints)
+            }
+
+            // Where a scaled corner goes: the pointer snapped, or, keeping proportions, the
+            // pointer put on the corner's diagonal and then snapped by the one side that sets
+            // the factor, so a guide drawn is one the box's edge is on.
+            function scalePoint(pointerPos, originPt, from) {
+                if (!(handleRef.freeX && handleRef.freeY) || !editor.scaleKeepsProportions())
+                    return snap.snapScreenPoint(pointerPos, handleRef.freeX, handleRef.freeY)
+                const ox = from.x - originPt.x, oy = from.y - originPt.y
+                const along = k => Qt.point(originPt.x + ox * k, originPt.y + oy * k)
+                let k = handleRef.diagonalFactor(pointerPos.x - originPt.x, pointerPos.y - originPt.y, ox, oy)
+                const c = along(k)
+                const s = snap.snapScreenPoint(c, Math.abs(ox) > 1, Math.abs(oy) > 1)
+                const kx = Math.abs(ox) > 1 && Math.abs(s.x - c.x) > 1e-6 ? (s.x - originPt.x) / ox : NaN
+                const ky = Math.abs(oy) > 1 && Math.abs(s.y - c.y) > 1e-6 ? (s.y - originPt.y) / oy : NaN
+                if (isNaN(kx) && isNaN(ky)) return c
+                // The side that snaps with the smaller change; asked again alone, so only its guide shows.
+                const byX = !isNaN(kx) && (isNaN(ky) || Math.abs(kx - k) <= Math.abs(ky - k))
+                k = byX ? kx : ky
+                snap.snapScreenPoint(along(k), byX, !byX)
+                return along(k)
+            }
+
+            // A scale or a slant of a turned element, worked in its own box:
+            // the pointer and the corner it was pressed on, measured from the
+            // pivot along the element's sides, so its turn stays as it was.
+            function applyTurned(pointerPos) {
+                let t = handleRef.cachedTurned
+                let local = p => { let e = editor.scopedToElement(p.x, p.y); return editor.scopedToTurned(t.place, t.matrix, e.x, e.y) }
+                let now = local(pointerPos), was = t.corner
+                let o = t.origin
+                let delta = Qt.matrix4x4()
+                delta.translate(Qt.vector3d(o.x, o.y, 0))
+                let hints
+                if (toolbar.mode === "scale") {
+                    handleRef.applyScale(delta, now.x - o.x, now.y - o.y, was.x - o.x, was.y - o.y, editor.scaleKeepsProportions())
+                } else {
+                    let s = handleRef.shearedDelta(delta, now.x - o.x, now.y - o.y, was.x - o.x, was.y - o.y)
+                    delta = s.matrix
+                    // Slanting the element's upright sides reads as its Shear Y, in its scaled units.
+                    hints = { shearY: editor.startShearY + s.sh.y * t.sy / t.sx }
+                }
+                delta.translate(Qt.vector3d(-o.x, -o.y, 0))
+                editor.setPlacementMatrix(t.place, t.matrix.times(delta), hints)
+            }
+        }
+    }
+
+    // What the handles do, at the top of the canvas while there is a box to drag:
+    // centered, clear of the view's chips on the left; short of room, without its caption.
+    Studio.CanvasChip {
+        id: toolbar
+        objectName: "handleModeChip"
+        shown: editor.boxShown
+        readonly property real start: editor.leftInset > 0 ? editor.leftInset + Kirigami.Units.largeSpacing : 0
+        x: Math.round(Math.max((editor.width - width) / 2, toolbar.start))
+        y: editor.topInset + Kirigami.Units.largeSpacing
+        property string mode: "scale"
+
+        contentItem: RowLayout {
+            spacing: 0
+
+            Studio.WidthFit {
+                id: captionFit
+                needed: toolbar.implicitWidth + Math.max(toolbar.start, Kirigami.Units.largeSpacing) + Kirigami.Units.largeSpacing
+                available: editor.width
+            }
+            Label {
+                visible: captionFit.level === 0
+                leftPadding: Kirigami.Units.smallSpacing * 1.5
+                rightPadding: Kirigami.Units.smallSpacing
+                text: i18n("Handles:")
+                color: Kirigami.Theme.disabledTextColor
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.92
+            }
+
+            // Plain buttons: an ActionToolBar folds its actions into an overflow as soon as it shares a row.
+            Repeater {
+                model: [{ mode: "rotate", label: i18n("Rotate"), icon: "transform-rotate",
+                          hint: i18n("Ctrl turns in %1° steps", String(editor.rotationStep)) },
+                        { mode: "scale", label: i18n("Scale"), icon: "transform-scale",
+                          hint: i18n("Corners keep proportions (Ctrl stretches freely), but resize an upright shape's box freely (Ctrl keeps proportions); Shift scales from the center") },
+                        { mode: "shear", label: i18n("Shear"), icon: "transform-shear-left",
+                          hint: i18n("Drag a side to slant") }]
+
+                delegate: ToolButton {
+                    required property var modelData
+                    text: modelData.label
+                    icon.name: modelData.icon
+                    display: AbstractButton.TextBesideIcon
+                    checkable: true
+                    autoExclusive: true
+                    // A Binding survives the click that writes `checked`.
+                    Binding on checked { value: toolbar.mode === modelData.mode }
+                    onClicked: toolbar.mode = modelData.mode
+                    ToolTip.visible: modelData.hint !== "" && hovered
+                    ToolTip.text: modelData.hint
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+        }
+    }
+
+    // While a handle is dragged, what Ctrl and Shift do to it, under the handle modes.
+    Studio.CanvasChip {
+        objectName: "dragHintChip"
+        shown: editor.dragHint !== ""
+        x: Math.round(Math.max((editor.width - width) / 2, toolbar.start))
+        y: toolbar.y + toolbar.height + Kirigami.Units.smallSpacing
+        contentItem: Label {
+            leftPadding: Kirigami.Units.smallSpacing * 1.5
+            rightPadding: Kirigami.Units.smallSpacing * 1.5
+            text: editor.lastDragHint
+            color: Kirigami.Theme.disabledTextColor
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.92
+        }
+    }
+}

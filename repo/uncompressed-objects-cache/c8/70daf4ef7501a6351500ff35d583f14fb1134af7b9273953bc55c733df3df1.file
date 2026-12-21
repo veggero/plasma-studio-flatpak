@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Audio
+ * @description Loads a sound file to edit.
+ * @keywords sound music wav mp3 import
+ * @typedef {Element2D} Audio
+ * @category Multimedia
+ * @icon audio-x-generic
+ * @weight 90
+ * @param {path} source - File
+ * @param {bool} muted - Muted
+ */
+import QtQuick
+import Studio
+
+Element2D {
+    id: root
+
+    property string source
+    // Out of the mix, every clip of it, the export included: a lane's M.
+    property bool muted: false
+    readonly property real volume: root.muted ? 0 : 1
+
+    readonly property string resolvedSource: MediaResolver.generation >= 0 ? MediaResolver.resolve(root.source, root) : ""
+    readonly property bool sourceMissing: root.source !== "" && root.resolvedSource === ""
+    // Why its file, which is there, gives no sound: empty, damaged, none in it; empty while it plays.
+    readonly property string loadError: root.sourceMissing || !root.audioPart ? "" : root.audioPart.readError
+
+    // One that cannot be read stands in for a second, as a video does, not
+    // ten: it would stretch the project, or time a photo's. One read before,
+    // gone since (a drive unplugged, its folder renamed), keeps its length.
+    duration: audioPart && audioPart.duration > 0 ? audioPart.duration
+            : root._knownDuration > 0 ? root._knownDuration : root.loadError !== "" ? 1000 : 10000
+    property int _knownDuration: 0
+    readonly property int _readDuration: !root.sourceMissing && root.loadError === "" && audioPart ? audioPart.duration : 0
+    on_ReadDurationChanged: if (root._readDuration > 0) root._knownDuration = root._readDuration
+    onSourceChanged: root._knownDuration = 0
+    // A recording ends where it does.
+    lasting: false
+
+    audioPart: MiniAudioNode {
+        effectName: "source"
+        reportsUnreadable: true
+        uri: MediaResolver.generation >= 0 ? MediaResolver.uriFor(root.source, root) : ""
+    }
+}

@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Video turnControl
+ * @setting Image turnControl
+ * @setting RawImage turnControl
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A photo or clip shot sideways or upside down, put right: its picture
+// turned a quarter left or right, or mirrored, after what its file says.
+// The picture's size turns with it, so a portrait clip is portrait on the
+// page. Every selected file at once, as one step.
+SettingRow {
+    id: root
+
+    readonly property var node: root.sourceItem
+    readonly property int turn: root.node ? (root.node.turn ?? 0) : 0
+    readonly property bool mirror: root.node ? !!root.node.mirror : false
+
+    function picked() { return root.nodes.filter(n => !!n) }
+    readonly property bool differs: root.picked().some(n => (n.turn ?? 0) !== root.turn || !!n.mirror !== root.mirror)
+
+    // How far it is turned; the Flip button, held down, says whether it is mirrored too, so the
+    // words fit beside the buttons. The whole of it under the pointer.
+    Label {
+        objectName: "turnFacts"
+        Layout.fillWidth: true
+        font: Studio.SettingStyle.font
+        color: root.turn === 0 && !root.mirror ? Studio.SettingStyle.muted(Kirigami.Theme) : Kirigami.Theme.textColor
+        elide: Text.ElideRight
+        readonly property string turned: root.turn === 90 ? i18nc("@info a picture turned a quarter clockwise", "90° right")
+                                       : root.turn === 180 ? i18nc("@info a picture turned upside down", "180°")
+                                       : root.turn === 270 ? i18nc("@info a picture turned a quarter counterclockwise", "90° left") : ""
+        text: root.differs ? i18nc("@info turns that differ among the selected files", "Mixed")
+            : root.turn !== 0 ? turned
+            : root.mirror ? i18nc("@info a picture mirrored left to right", "Flipped")
+            : i18nc("@info a picture shown as its file says, not turned", "None")
+        readonly property string whole: root.differs || !root.mirror || root.turn === 0 ? text
+            : i18nc("@info a picture mirrored then turned, %1 how far", "Flipped, then turned %1", turned)
+        HoverHandler { id: factsHover }
+        ToolTip.visible: factsHover.hovered && (truncated || whole !== text)
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        ToolTip.text: whole
+    }
+    RowLayout {
+        spacing: 0
+        Repeater {
+            model: [
+                { name: "turnLeft", icon: "object-rotate-left", text: i18nc("@action:button", "Rotate Left"), degrees: -90, key: "edit.turnLeft" },
+                { name: "turnRight", icon: "object-rotate-right", text: i18nc("@action:button", "Rotate Right"), degrees: 90, key: "edit.turnRight" },
+                { name: "turnFlip", icon: "object-flip-horizontal", text: i18nc("@action:button mirror the picture left to right", "Flip"), degrees: 0, key: "edit.flip" }
+            ]
+            ToolButton {
+                required property var modelData
+                objectName: modelData.name
+                icon.name: modelData.icon
+                display: AbstractButton.IconOnly
+                text: modelData.text
+                // Flip stays down while the picture is mirrored, whatever a click did to it.
+                checkable: !modelData.degrees
+                checked: checkable && root.mirror && !root.differs
+                enabled: !!root.manager && root.picked().length > 0
+                onClicked: {
+                    if (modelData.degrees) root.manager.turnNodes(root.picked(), modelData.degrees)
+                    else root.manager.flipNodes(root.picked())
+                    if (checkable) checked = Qt.binding(() => root.mirror && !root.differs)
+                }
+                ToolTip.text: Studio.Keymap.tip(text, modelData.key)
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+    }
+}

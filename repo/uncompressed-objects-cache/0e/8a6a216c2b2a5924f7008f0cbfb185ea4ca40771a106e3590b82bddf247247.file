@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Reverse
+ * @description Plays its target backwards.
+ * @keywords backwards rewind
+ * @typedef {InheritElement} Reverse
+ * @category Video Elements
+ * @icon object-inverse
+ * @weight 37
+ * @group Time
+ */
+import QtQuick
+import Studio
+
+PassThrough {
+    id: root
+
+    t: target?.t ?? 0
+    contentDuration: target?.duration ?? 0
+
+    // A frame shows from its start up to the next one's. Reflected exactly, the
+    // window's start would land on the instant its end begins, a frame past the
+    // last; short of it, each frame lands on the one it mirrors. Short by more
+    // than a decoder rounds a time up to the frame starting there: half a tick
+    // of the file's clock, and a file counting in milliseconds starts its frames
+    // up to half a millisecond off. A microsecond was not: a reversed Clip
+    // opened on the frame after its cut.
+    readonly property real shortBy: 2
+
+    // Reflected inside the element's own window; the reflection is its own inverse.
+    function mapTimeToElement(t, el) {
+        return 2 * root.t + root.duration - root.shortBy - t
+    }
+
+    function mapTimeFromElement(t, el) {
+        return 2 * root.t + root.duration - root.shortBy - t
+    }
+}

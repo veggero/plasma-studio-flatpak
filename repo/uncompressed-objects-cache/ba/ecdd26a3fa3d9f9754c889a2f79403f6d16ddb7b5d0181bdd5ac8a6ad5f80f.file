@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The short list a chip opens: entries with an icon, their name, and a hint
+// at the right, in groups under small headings, one highlighted for the
+// keyboard (arrows move it, Return picks it, Escape closes).
+Popup {
+    id: root
+
+    // [{ name, hint, icon, group, stay }]; entries of one group sit together under its heading, and
+    // one with `stay` leaves the list open for the owner to give another.
+    property var entries: []
+    // A heading over the whole list.
+    property string title
+    // Said when there is nothing to pick.
+    property string emptyText
+    // The name drawn as the current one.
+    property string current
+    property real listWidth: Kirigami.Units.gridUnit * 13
+    signal chosen(var entry)
+
+    padding: Kirigami.Units.smallSpacing
+    modal: false
+    focus: true
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    onAboutToShow: {
+        list.currentIndex = Math.max(0, root.entries.findIndex(e => e.name === root.current))
+        list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+    }
+    onOpened: list.forceActiveFocus()
+
+    contentItem: ColumnLayout {
+        spacing: 0
+        Label {
+            visible: root.title !== ""
+            text: root.title.toUpperCase()
+            Layout.leftMargin: Kirigami.Units.smallSpacing * 2
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.5
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+        }
+        Label {
+            visible: root.entries.length === 0
+            text: root.emptyText
+            wrapMode: Text.WordWrap
+            Layout.preferredWidth: root.listWidth
+            Layout.margins: Kirigami.Units.smallSpacing * 2
+            font: Studio.SettingStyle.smallFont
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+        }
+        ListView {
+            id: list
+            visible: root.entries.length > 0
+            Layout.preferredWidth: root.listWidth
+            Layout.preferredHeight: Math.min(contentHeight, Kirigami.Units.gridUnit * 16)
+            clip: true
+            // Emptied first: handed a new list in place of the old, the
+            // ListView kept the old one's section headings by index.
+            Connections {
+                target: root
+                function onEntriesChanged() {
+                    list.model = []
+                    list.model = root.entries
+                }
+            }
+            Component.onCompleted: list.model = root.entries
+            keyNavigationEnabled: true
+            highlightMoveDuration: 0
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { id: bar }
+            section.property: "group"
+            section.delegate: Label {
+                required property string section
+                visible: section !== ""
+                height: section === "" ? 0 : implicitHeight + Kirigami.Units.smallSpacing * 2
+                text: section.toUpperCase()
+                leftPadding: Kirigami.Units.smallSpacing * 2
+                verticalAlignment: Text.AlignBottom
+                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.5
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+            }
+            Keys.onReturnPressed: if (currentItem) currentItem.pick()
+            Keys.onEnterPressed: if (currentItem) currentItem.pick()
+            Keys.onSpacePressed: if (currentItem) currentItem.pick()
+            delegate: ItemDelegate {
+                id: item
+                required property int index
+                required property var modelData
+                width: ListView.view.width
+                height: Math.round(Kirigami.Units.gridUnit * 1.6)
+                topPadding: 0
+                bottomPadding: 0
+                // Clear of the scroll bar, when there is one.
+                rightPadding: leftPadding + (bar.size < 1 ? bar.width : 0)
+                highlighted: ListView.isCurrentItem
+                hoverEnabled: true
+                onHoveredChanged: if (hovered) ListView.view.currentIndex = index
+                function pick() { const entry = item.modelData; if (!entry.stay) root.close(); root.chosen(entry) }
+                onClicked: item.pick()
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.smallSpacing * 1.5
+                    Kirigami.Icon {
+                        visible: !!item.modelData.icon
+                        source: item.modelData.icon || ""
+                        isMask: true
+                        color: item.highlighted ? Kirigami.Theme.highlightedTextColor : Studio.SettingStyle.muted(Kirigami.Theme)
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                    }
+                    Label {
+                        text: item.modelData.name
+                        font.weight: item.modelData.name === root.current ? Font.DemiBold : Font.Normal
+                        color: item.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    Label {
+                        visible: !!item.modelData.hint
+                        text: item.modelData.hint || ""
+                        font: Studio.SettingStyle.smallFont
+                        color: item.highlighted ? Qt.alpha(Kirigami.Theme.highlightedTextColor, 0.85) : Studio.SettingStyle.muted(Kirigami.Theme)
+                    }
+                }
+            }
+        }
+    }
+}

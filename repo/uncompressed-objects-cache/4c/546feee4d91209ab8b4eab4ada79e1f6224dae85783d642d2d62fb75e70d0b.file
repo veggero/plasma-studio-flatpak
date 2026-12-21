@@ -1,0 +1,145 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The lane headers down the left of the timeline, under a cell that adds a
+// lane - or, inside a group, leads back out of it.
+Item {
+    id: column
+
+    required property Studio.NodeManager manager
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineEdits edits
+    required property Studio.TimelineClock clock
+    required property Studio.TimelineSelection selection
+    required property Studio.TimelineGesture gesture
+    required property Studio.LaneStack stack
+    required property Studio.TimelineCommands commands
+    required property Studio.TimelineLook look
+
+    Rectangle {
+        id: top
+        width: parent.width
+        height: column.look.rulerHeight
+        color: Kirigami.Theme.backgroundColor
+        z: 2
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: column.commands.trail.length ? 2 : 10
+            anchors.rightMargin: 4
+            spacing: 2
+
+            ToolButton {
+                visible: column.commands.trail.length > 0
+                Layout.preferredWidth: 22
+                Layout.preferredHeight: 22
+                icon.name: "go-previous"
+                icon.width: Kirigami.Units.iconSizes.small
+                icon.height: Kirigami.Units.iconSizes.small
+                padding: 3
+                display: AbstractButton.IconOnly
+                text: i18n("Back to %1", Studio.NodeStyle.buttonText(Studio.NodeStyle.nameOf(column.commands.trail[column.commands.trail.length - 1])))
+                onClicked: column.commands.leaveGroup()
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: text.replace(/&&/g, "&")
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: column.commands.trail.length ? column.commands.openedName : i18nc("@title:column the timeline's lanes", "Lanes")
+                elide: Text.ElideRight
+                font.pixelSize: 12
+                color: column.commands.trail.length ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
+            }
+
+            ToolButton {
+                objectName: "addLaneButton"
+                Layout.preferredWidth: 22
+                Layout.preferredHeight: 22
+                icon.name: "list-add"
+                icon.width: Kirigami.Units.iconSizes.small
+                icon.height: Kirigami.Units.iconSizes.small
+                padding: 3
+                display: AbstractButton.IconOnly
+                text: i18n("Add a lane")
+                enabled: !!column.clock.groupItem && column.clock.groupItem.targets !== undefined
+                onClicked: column.edits.addLane(column.tracks.laneCount)
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18n("Add a lane")
+            }
+        }
+
+        Kirigami.Separator {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+        }
+    }
+
+    Item {
+        id: lanes
+        y: top.height
+        width: parent.width
+        height: column.stack.height
+        clip: true
+
+        // Over the headers: the wheel and the touchpad over them scroll the lanes, as over the clips,
+        // and never move a lane's volume slider the scroll brings under the pointer. Not interactive,
+        // it lets presses and hovering through to the headers.
+        Flickable {
+            id: wheelRail
+            anchors.fill: parent
+            z: 1
+            interactive: false
+            contentHeight: height + Math.max(0, column.stack.contentHeight - column.stack.height)
+            onContentYChanged: column.stack.contentY = contentY
+            Connections {
+                target: column.stack
+                function onContentYChanged() { wheelRail.contentY = column.stack.contentY }
+            }
+            Studio.ScrollGestures { flickable: wheelRail }
+        }
+
+        // The lane a move carrying clips over the top would open.
+        Rectangle {
+            y: -column.stack.contentY
+            width: lanes.width
+            height: column.tracks.laneHeights.empty
+            color: Qt.alpha(Kirigami.Theme.highlightColor, 0.1)
+            opacity: column.stack.newLaneOnTop ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                x: 11
+                text: i18nc("@label a timeline lane about to be made", "New lane")
+                color: Kirigami.Theme.disabledTextColor
+                font.italic: true
+            }
+        }
+
+        Repeater {
+            model: column.tracks.laneCount
+            LaneHeader {
+                width: lanes.width
+                manager: column.manager
+                tracks: column.tracks
+                edits: column.edits
+                selection: column.selection
+                gesture: column.gesture
+                stack: column.stack
+                look: column.look
+                scrollY: column.stack.contentY
+            }
+        }
+    }
+}

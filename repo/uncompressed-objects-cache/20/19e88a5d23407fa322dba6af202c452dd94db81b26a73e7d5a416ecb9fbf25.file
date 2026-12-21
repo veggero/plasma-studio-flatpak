@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// Every recent project, searchable, as cards or as a list.
+WelcomePageFrame {
+    id: root
+
+    required property var projects
+    property string recentMode: "grid"
+
+    signal openRequested(url file)
+    signal openDialogRequested()
+    signal forgetRequested(url file)
+    signal versionsRequested(url file)
+    signal modeChosen(string mode)
+
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.bottomMargin: 22
+        spacing: 12
+        Label {
+            Layout.fillWidth: true
+            text: i18n("Recent")
+            font.pixelSize: 24
+            font.weight: Font.DemiBold
+        }
+        Button {
+            Layout.alignment: Qt.AlignBottom
+            text: i18n("Open…")
+            icon.name: "document-open"
+            onClicked: root.openDialogRequested()
+        }
+    }
+
+    RecentProjects {
+        Layout.fillWidth: true
+        title: ""
+        projects: root.projects
+        mode: root.recentMode
+        onOpenRequested: (file) => root.openRequested(file)
+        onForgetRequested: (file) => root.forgetRequested(file)
+        onVersionsRequested: (file) => root.versionsRequested(file)
+        onModeChosen: (mode) => root.modeChosen(mode)
+    }
+}

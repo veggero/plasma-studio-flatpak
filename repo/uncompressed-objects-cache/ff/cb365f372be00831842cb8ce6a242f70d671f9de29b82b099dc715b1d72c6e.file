@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// A run of grading wheels side by side - lift, gamma, gain - three to a row, or four two by two.
+GridLayout {
+    id: root
+
+    required property var node
+    required property var manager
+    required property var keys
+    property var peers: []
+
+    readonly property var names: root.node ? Studio.JSDocParser.getNodeSettingNames(root.node) : ({})
+
+    columns: root.keys.length === 4 ? 2 : Math.min(3, root.keys.length)
+    columnSpacing: Kirigami.Units.smallSpacing
+    rowSpacing: Kirigami.Units.largeSpacing
+
+    Repeater {
+        model: root.keys
+        delegate: ColorWheelSetting {
+            required property string modelData
+            Layout.fillWidth: true
+            sourceItem: root.node
+            propKey: modelData
+            visibleName: root.names[modelData] || modelData
+            propertyType: Studio.JSDocParser.propertyType(root.node, modelData)
+            manager: root.manager
+            peers: root.peers
+        }
+    }
+}

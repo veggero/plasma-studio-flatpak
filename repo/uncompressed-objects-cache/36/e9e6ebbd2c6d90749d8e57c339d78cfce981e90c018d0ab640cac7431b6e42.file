@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// How a stretch between two keyframes moves: every easing the animation
+// offers as a tile with its curve drawn, the current one highlighted.
+Popup {
+    id: root
+
+    // The Easing.Type in use.
+    property int current: Easing.Linear
+    // "0.9 s → 2.4 s", the stretch being eased.
+    property string span: ""
+    // Whether the jumps - Hold and Steps - are offered, which only a stretch between two keys can take.
+    property bool jumps: true
+    signal picked(int easing)
+
+    // An easing as the tiles and the navigator's pill say it: the Keyframes
+    // panel's names, so a curve is called one thing wherever it shows.
+    function nameOf(e) {
+        switch (e) {
+        case Easing.Linear: return i18nc("@item easing", "Linear")
+        case Studio.Interpolate.Hold: return i18nc("@item easing: jump at the next key", "Hold")
+        case Easing.InCubic: return i18nc("@item easing curve", "Ease in")
+        case Easing.OutCubic: return i18nc("@item easing curve", "Ease out")
+        case Easing.InOutCubic: return i18nc("@item easing curve", "In-out")
+        case Easing.InQuad: return i18nc("@item easing, softer", "Soft in")
+        case Easing.OutQuad: return i18nc("@item easing, softer", "Soft out")
+        case Easing.InOutQuad: return i18nc("@item easing, softer", "Soft in-out")
+        case Easing.InSine: return i18nc("@item easing, gentler", "Gentle in")
+        case Easing.OutSine: return i18nc("@item easing, gentler", "Gentle out")
+        case Easing.InOutSine: return i18nc("@item easing, gentler", "Gentle in-out")
+        case Easing.InOutBack: return i18nc("@item easing curve: overshoots and comes back", "Back")
+        case Easing.OutElastic: return i18nc("@item easing curve: springs past and settles", "Elastic")
+        case Easing.OutBounce: return i18nc("@item easing curve", "Bounce")
+        case Studio.Interpolate.Steps: return i18nc("@item easing: in steps", "Steps")
+        case Studio.Interpolate.Bezier: return i18nc("@item easing: a curve of one's own", "Custom")
+        default: return Studio.Interpolate.name(e)
+        }
+    }
+    // The easings offered: the Keyframes panel's eight first, in its order; the softer and gentler ones after.
+    readonly property var order: [Easing.Linear, Easing.InCubic, Easing.OutCubic, Easing.InOutCubic,
+        Easing.InOutBack, Easing.OutElastic, Easing.OutBounce, Studio.Interpolate.Steps,
+        Studio.Interpolate.Hold, Easing.InQuad, Easing.OutQuad, Easing.InOutQuad,
+        Easing.InSine, Easing.OutSine, Easing.InOutSine].filter(e => root.jumps || (e !== Studio.Interpolate.Steps && e !== Studio.Interpolate.Hold))
+
+    padding: Kirigami.Units.largeSpacing
+    modal: false
+    focus: true
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+    contentItem: ColumnLayout {
+        spacing: Kirigami.Units.smallSpacing * 2
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                text: i18nc("@title how a value moves between keyframes", "Easing")
+                font.weight: Font.DemiBold
+            }
+            Item { Layout.fillWidth: true }
+            Label {
+                text: root.span
+                font: Studio.SettingStyle.smallFont
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+            }
+        }
+
+        GridLayout {
+            columns: 4
+            rowSpacing: Kirigami.Units.smallSpacing * 1.5
+            columnSpacing: Kirigami.Units.smallSpacing * 1.5
+
+            Repeater {
+                model: root.order
+                delegate: AbstractButton {
+                    id: tile
+                    required property int modelData
+                    readonly property bool current: modelData === root.current
+                    hoverEnabled: true
+                    activeFocusOnTab: true
+                    implicitWidth: Math.round(Kirigami.Units.gridUnit * 4.4)
+                    implicitHeight: Math.round(Kirigami.Units.gridUnit * 3.5)
+                    onClicked: { root.picked(modelData); root.close() }
+
+                    background: Rectangle {
+                        radius: Kirigami.Units.cornerRadius
+                        color: tile.current ? Qt.alpha(Kirigami.Theme.highlightColor, 0.16)
+                             : tile.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : Kirigami.Theme.alternateBackgroundColor
+                        border.width: tile.current || tile.visualFocus ? 1 : 0
+                        border.color: Kirigami.Theme.highlightColor
+                    }
+
+                    contentItem: ColumnLayout {
+                        spacing: 2
+                        EasingCurve {
+                            Layout.alignment: Qt.AlignHCenter
+                            easing: tile.modelData
+                            lineColor: tile.current ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                            Layout.preferredWidth: Math.round(Kirigami.Units.gridUnit * 2.2)
+                            Layout.preferredHeight: Math.round(Kirigami.Units.gridUnit * 1.8)
+                        }
+                        Label {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: root.nameOf(tile.modelData)
+                            font: Studio.SettingStyle.smallFont
+                            elide: Text.ElideRight
+                            Layout.maximumWidth: tile.width - 4
+                        }
+                    }
+                }
+            }
+        }
+
+    }
+}

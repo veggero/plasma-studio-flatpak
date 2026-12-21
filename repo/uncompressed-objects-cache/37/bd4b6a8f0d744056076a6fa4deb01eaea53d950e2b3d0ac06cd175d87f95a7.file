@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// Where the caret is, as the path of objects around it - the file, then each
+// object from the outermost in, the innermost in bold - each a jump to its
+// definition; and the formatter.
+Rectangle {
+    id: root
+
+    property string fileName
+    // [{ label, pos }], outermost first.
+    property var crumbs: []
+
+    signal jumpRequested(int pos)
+    signal formatRequested()
+
+    implicitHeight: 38
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+
+    readonly property color muted: Qt.alpha(Kirigami.Theme.textColor, 0.66)
+
+    component Crumb: AbstractButton {
+        id: crumb
+        property bool last: false
+        hoverEnabled: true
+        padding: 0
+        leftPadding: 2
+        rightPadding: 2
+        contentItem: Label {
+            text: crumb.text
+            font.pointSize: 9.4
+            font.weight: crumb.last ? Font.DemiBold : Font.Normal
+            color: crumb.last || crumb.hovered ? Kirigami.Theme.textColor : root.muted
+            font.underline: crumb.hovered && !crumb.last
+        }
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 12
+        anchors.rightMargin: 8
+        spacing: 3
+
+        Kirigami.Icon {
+            Layout.preferredWidth: 12
+            Layout.preferredHeight: 12
+            source: "text-x-qml"
+        }
+        Crumb {
+            text: root.fileName
+            last: root.crumbs.length === 0
+            onClicked: root.jumpRequested(0)
+        }
+
+        Repeater {
+            model: root.crumbs
+            RowLayout {
+                id: step
+                required property var modelData
+                required property int index
+                spacing: 3
+                Label {
+                    text: "›"
+                    color: root.muted
+                    font.pointSize: 9.4
+                }
+                Crumb {
+                    text: step.modelData.label
+                    last: step.index === root.crumbs.length - 1
+                    onClicked: root.jumpRequested(step.modelData.pos)
+                }
+            }
+        }
+
+        Item { Layout.fillWidth: true }
+
+        ToolButton {
+            objectName: "codeFormatButton"
+            text: i18nc("@action:button reformat the code", "Format")
+            icon.name: "format-indent-more"
+            display: AbstractButton.TextBesideIcon
+            font.pointSize: 8.6
+            implicitHeight: 24
+            onClicked: root.formatRequested()
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18n("Format as saved")
+        }
+    }
+
+    Rectangle {
+        anchors.bottom: parent.bottom
+        width: parent.width
+        height: 1
+        color: Qt.alpha(Kirigami.Theme.textColor, 0.10)
+    }
+}

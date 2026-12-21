@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Element
+ */
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+Studio.PortRow {
+    property var sourceItem
+    property string propKey
+    property var propertyType
+    property string visibleName: propKey
+
+    targetNode: sourceItem
+    portKey: propKey
+    portIndex: 0
+    label: visibleName
+}

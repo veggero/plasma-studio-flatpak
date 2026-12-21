@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls as Controls
+
+// A Label for what the canvas scales: its glyphs are distance fields, which
+// stay sharp at any zoom, where the platform's native text is a bitmap that
+// a scaled card would stretch.
+Controls.Label {
+    renderType: Text.QtRendering
+}

@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Scope
+ * @description Base for the analysis scopes: captures its target, measures it on the GPU, and draws the measurement instead of the picture.
+ * @typedef {Element2D} Scope
+ * @pinned
+ * @param {Element2D} target - Target
+ * @param {number} width - Width
+ * @param {number} height - Height
+ */
+import QtQuick
+import QtQuick as QQ
+import Studio
+
+Element2D {
+    id: root
+
+    width: 400
+    height: 256
+    // Texture pixels per unit the face is drawn at: as many as whoever draws it largest asks for, so a scope shown large stays sharp.
+    readonly property real faceScale: Math.min(4, Math.max(1, (root.textureWidth || 0) / Math.max(1, root.width),
+                                                           (root.textureHeight || 0) / Math.max(1, root.height)))
+    readonly property size faceSize: Qt.size(Math.max(1, Math.ceil(root.width * root.faceScale)), Math.max(1, Math.ceil(root.height * root.faceScale)))
+    // The quad shows the face: the plot, drawn off-screen into `source`.
+    fragmentShader: "qrc:/shaders/source.frag.qsb"
+
+    property Item target
+
+    // Made the active node, a scope plays its target: the clock and the sound
+    // run through it, so the meters have something to measure. A group holding
+    // it plays none of that sound: the target is heard where it is placed.
+    audioPart: root.target ? root.target.audioPart : null
+    silent: true
+    t: root.target ? root.target.t : 0
+    contentDuration: root.target ? root.target.duration : 0
+    // As long as what it measures, a still too. Its own guess, from that
+    // length and its own length, was read while the length was being written,
+    // a binding loop each time a clip opened under a scope.
+    lasting: root.target ? root.target.lasting : true
+    onTimestampChanged: if (root.target) updateTimestampOf(root.target)
+    onPlayingChanged: if (root.target) { root.target.playing = root.playing; root.target.speed = root.speed }
+    onSpeedChanged: if (root.target) root.target.speed = root.speed
+
+    // The element measured; a target with no outputSource is itself.
+    readonly property Item measured: root.target ? (root.target.outputSource ?? root.target) : null
+
+    // The item's own size when the target publishes no texture size, as a NaN
+    // here makes the capture unrenderable.
+    readonly property int captureWidth: Math.max(1, Math.round(root.target?.textureWidth || root.measured?.width || 0))
+    readonly property int captureHeight: Math.max(1, Math.round(root.target?.textureHeight || root.measured?.height || 0))
+
+    // Never more of the frame than one pass is going to look at.
+    readonly property int sampledWidth: Math.max(1, Math.min(root.captureWidth, binner.sampleColumns))
+    readonly property int sampledHeight: Math.max(1, Math.min(root.captureHeight, binner.sampleRows))
+
+    // How many samples of the frame one pass measures; see ScopeBinner.
+    property int sampleBudget: 65536
+
+    // Whether the ShaderEffectSource follows the picture at all.
+    property bool measuresPicture: true
+    // Whether a plot reads between the bins rather than bin by bin, so one drawn larger than its bins is smooth.
+    property bool smoothBins: true
+
+    // What a scope draws on. Everything a subclass declares lands here.
+    default property alias face: surface.data
+
+    // The ruler over the plot; a subclass sets its kind. It rules the picture's
+    // levels, so a scope that measures no picture has none.
+    ScopeGraticule {
+        id: graticule
+        anchors.fill: parent
+        z: 1
+        visible: root.measuresPicture
+        textureSize: root.faceSize
+    }
+    readonly property alias graticule: graticule
+
+    // A shader over the plot area, fed the bins. Declared in a subclass's
+    // file, so it reaches the scope through the face it is placed in.
+    component Plot: ShaderEffect {
+        readonly property Item scope: parent ? parent.parent : null
+        x: scope ? scope.graticule.plotRect.x : 0
+        y: scope ? scope.graticule.plotRect.y : 0
+        width: scope ? scope.graticule.plotRect.width : 0
+        height: scope ? scope.graticule.plotRect.height : 0
+        property var source: scope ? scope.bins : null
+        property real bins: scope ? scope.binner.binWidth : 1
+        // The plot's size in the pixels it is drawn at, which its strokes are smoothed against.
+        property real pixelWidth: width * (scope ? scope.faceScale : 1)
+        property real pixelHeight: height * (scope ? scope.faceScale : 1)
+    }
+
+    QQ.Rectangle {
+        id: surface
+        parent: root
+        width: root.width
+        height: root.height
+        color: "#08080a"
+        visible: false
+    }
+
+    // The measuring machinery, kept out of the face by the container. Rendered
+    // behind the opaque face: a ShaderEffectSource that isn't drawn never refreshes.
+    readonly property Item internals: QQ.Item {
+        parent: root
+        z: -1
+        enabled: false
+        width: root.width
+        height: root.height
+        clip: true
+
+        // The target rendered into a surface the binning shader can sample.
+        ShaderEffectSource {
+            id: capture
+            width: 1
+            height: 1
+            live: root.measuresPicture
+            smooth: false
+            hideSource: false
+            sourceItem: root.measured
+            textureSize: Qt.size(root.sampledWidth, root.sampledHeight)
+            format: !root.target || root.target.bitDepth <= 8 ? ShaderEffectSource.RGBA
+                  : root.target.bitDepth > 16 ? ShaderEffectSource.RGBA32F : ShaderEffectSource.RGBA16F
+        }
+
+        ScopeBinner {
+            id: binner
+            width: bins.width
+            height: bins.height
+            sourceItem: capture
+            sampleBudget: root.sampleBudget
+            binSource: readout
+        }
+
+        // The bin texture. RGBA32F because the bins are counted by blending,
+        // which float16 stops resolving well before a 65k-sample pass is done.
+        ShaderEffectSource {
+            id: bins
+            width: binner.binWidth
+            height: binner.binHeight
+            live: root.measuresPicture
+            smooth: root.smoothBins
+            hideSource: true
+            format: ShaderEffectSource.RGBA32F
+            textureSize: Qt.size(binner.binWidth, binner.binHeight)
+            sourceItem: binner
+        }
+
+        // What a readback is grabbed from: a plain quad sampling the bins over
+        // black, since a ShaderEffectSource cannot itself be grabbed.
+        QQ.Rectangle {
+            id: readout
+            width: binner.binWidth
+            height: binner.binHeight
+            color: "black"
+            visible: false
+
+            ShaderEffect {
+                anchors.fill: parent
+                property var source: bins
+            }
+        }
+    }
+
+    readonly property alias capture: capture
+    readonly property alias bins: bins
+    readonly property alias binner: binner
+
+    property var source: ShaderEffectSource {
+        sourceItem: surface
+        width: root.width
+        height: root.height
+        textureSize: root.faceSize
+        live: true
+    }
+}

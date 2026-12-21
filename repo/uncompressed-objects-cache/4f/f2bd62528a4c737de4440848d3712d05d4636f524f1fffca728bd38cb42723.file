@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Column
+ * @description Stacks elements top to bottom.
+ * @keywords vertical stack
+ * @typedef {LayoutGrid} LayoutColumn
+ * @category Position and Geometry
+ * @icon labplot-editvlayout
+ * @weight 25
+ * @group Layout
+ * @hide columns
+ * @hide rows
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.LayoutGrid {
+    name: "Column"
+    columns: 1
+}

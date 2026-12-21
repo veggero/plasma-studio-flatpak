@@ -1,0 +1,64 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A folder inside the one being browsed, with how much media it holds:
+// "music · 3 files". A click opens it.
+Item {
+    id: row
+
+    required property var panel
+    // Its place after the files, in the panel's selection order.
+    required property int index
+    required property var modelData
+
+    readonly property int selectionIndex: row.panel.fileCount + row.index
+    readonly property bool selected: row.panel.currentIndex === row.selectionIndex
+
+    implicitHeight: 26
+
+    Studio.ListHighlight {
+        id: plate
+        tinted: true
+        selected: row.selected
+        hovered: area.containsMouse
+        focused: row.selected && row.panel.showsFocus
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: plate.contentInset
+        anchors.rightMargin: plate.contentInset
+        spacing: Kirigami.Units.smallSpacing
+        Kirigami.Icon {
+            source: "folder"
+            Layout.preferredWidth: 14
+            Layout.preferredHeight: 14
+            color: Kirigami.Theme.disabledTextColor
+            isMask: true
+        }
+        Label {
+            text: row.modelData.fileCount > 0 ? i18ncp("a folder and how many media files it holds", "%2 · 1 file", "%2 · %1 files", row.modelData.fileCount, row.modelData.name)
+                                              : row.modelData.name
+            color: area.containsMouse || row.selected ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+            elide: Text.ElideRight
+            Layout.fillWidth: true
+            Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+    }
+
+    MouseArea {
+        id: area
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: row.panel.enter(row.modelData.url)
+    }
+}

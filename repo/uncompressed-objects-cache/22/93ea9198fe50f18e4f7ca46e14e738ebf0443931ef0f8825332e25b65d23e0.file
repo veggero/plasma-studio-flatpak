@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Stream rate
+ */
+import QtQuick
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The stream's constant bit rate and how often it sends a keyframe (the
+// GOP), side by side: services ask for both.
+OutputSetting {
+    id: root
+
+    readonly property var bitrates: [1000, 1500, 2500, 3500, 4500, 6000, 8000, 10000, 12000, 16000, 20000]
+    readonly property real bitrate: root.node ? root.node.bitrate : 0
+    readonly property real gop: root.node ? root.node.keyframeInterval : 0
+
+    function stepBitrate(steps) {
+        let i = root.bitrates.findIndex(b => b >= root.bitrate)
+        if (i < 0) i = root.bitrates.length - 1
+        root.writeValues({ bitrate: root.bitrates[Math.max(0, Math.min(root.bitrates.length - 1, i + steps))] })
+    }
+
+    Studio.OutputField {
+        Layout.preferredWidth: 3
+        text: Math.round(root.bitrate)
+        unit: i18nc("kilobits a second", "kb/s")
+        fill: root.bitrate / 10000
+        onStepped: (steps) => root.stepBitrate(steps)
+        onEntered: (text) => { const v = parseInt(text); if (v >= 100 && v <= 100000) root.writeValues({ bitrate: v }) }
+    }
+    Studio.OutputField {
+        Layout.preferredWidth: 2
+        text: root.gop
+        unit: i18nc("seconds", "s")
+        onStepped: (steps) => root.writeValues({ keyframeInterval: Math.max(1, Math.min(10, root.gop + steps)) })
+        onEntered: (text) => { const v = parseFloat(text.replace(",", ".")); if (v > 0 && v <= 10) root.writeValues({ keyframeInterval: v }) }
+    }
+}

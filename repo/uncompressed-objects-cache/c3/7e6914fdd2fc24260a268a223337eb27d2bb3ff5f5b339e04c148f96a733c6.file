@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// A wire on its way somewhere: pulled out of an output (or backwards out of
+// an empty input), or picked up off an input it was plugged into. Sockets
+// that would take it light up, the rest dim, and it snaps into the nearest
+// one that would; one that would not, under the pointer, says why. Let go
+// over nothing, it asks for a new node to feed.
+QtObject {
+    id: wire
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphCamera camera
+    required property Studio.GraphWireEdits edits
+
+    property bool active: false
+    property var origin: null
+    // The output end: where it comes from, once known.
+    property var fromNode: null
+    property string fromKey: ""
+    property string flow: "visual"
+    // Pulled out of an empty input, looking for an output.
+    property bool reverse: false
+    property var inputNode: null
+    property string inputKey: ""
+    property int inputIndex: 0
+    // An existing wire picked up off its input: { node, key, index, param, linksNode, linksKey },
+    // the last two the setting a picked-up link drives.
+    property var detached: null
+    // In the canvas's coordinates.
+    property point start: Qt.point(0, 0)
+    property point end: Qt.point(0, 0)
+    property var snapTarget: null
+    property var hoverSlot: null
+    // The socket under the pointer that would not take it, and why.
+    property var refused: null
+    property string refusal: ""
+
+    readonly property bool linksProperty: !wire.reverse && (wire.flow === "number" || wire.flow === "color")
+    readonly property real snapRadius: 26 / wire.camera.zoom
+    // Its two ends as drawn: the output's, and the input's.
+    readonly property point outEnd: wire.reverse ? wire.end : wire.start
+    readonly property point inEnd: wire.reverse ? wire.start : wire.end
+
+    function isOrigin(socket) { return socket === wire.origin }
+    // A list port's empty row: shown when nothing is in the list yet, or while
+    // a wire that could land there hovers its card.
+    function showsSpare(node, port) {
+        if (port.index === 0) return true
+        return wire.active && wire.hoverSlot !== null && wire.hoverSlot.sourceItem === node
+    }
+
+    function accepts(socket) {
+        if (!wire.active || socket === wire.origin || !socket.node) return false
+        if (wire.reverse)
+            return socket.side === "out" && Studio.GraphTypes.accepts(wire.manager, socket.node, socket.key, wire.inputNode, wire.inputKey)
+        if (socket.side !== "in") return false
+        if (wire.detached && socket.node === wire.detached.node && socket.key === wire.detached.key && socket.index === wire.detached.index) return true
+        return Studio.GraphTypes.accepts(wire.manager, wire.fromNode, wire.fromKey, socket.linksNode, socket.linksKey)
+    }
+
+    function begin(socket, scenePos) {
+        wire.origin = socket
+        wire.detached = null
+        wire.reverse = false
+        if (socket.side === "out") {
+            wire.fromNode = socket.node
+            wire.fromKey = socket.key
+            wire.flow = socket.flow
+            wire.start = wire.cards.socketPoint(socket)
+        } else if (socket.connected) {
+            let feed = wire.edits.feedOf(socket)
+            if (!feed) return
+            wire.detached = { node: socket.node, key: socket.key, index: socket.index, param: feed.param, both: !!feed.both,
+                              linksNode: socket.linksNode, linksKey: socket.linksKey,
+                              joined: !!feed.joined, stream: feed.flow === "audio" ? "audio" : "visual", chips: feed.chips || [] }
+            wire.fromNode = feed.node
+            wire.fromKey = feed.key
+            wire.flow = feed.flow
+            let out = wire.cards.socket(feed.drawnFrom, "out", feed.key, 0)
+            wire.start = out ? wire.cards.socketPoint(out) : wire.cards.socketPoint(socket)
+        } else {
+            wire.reverse = true
+            wire.inputNode = socket.linksNode
+            wire.inputKey = socket.linksKey
+            wire.inputIndex = socket.index
+            wire.flow = socket.flow
+            wire.fromNode = null
+            wire.start = wire.cards.socketPoint(socket)
+        }
+        wire.end = wire.camera.worldFromScene(scenePos)
+        wire.active = true
+    }
+
+    function move(scenePos) {
+        if (!wire.active) return
+        let p = wire.camera.worldFromScene(scenePos)
+        wire.hoverSlot = wire.cards.cardAt(p.x, p.y)
+        const found = wire.scan(p)
+        wire.snapTarget = found.target
+        wire.end = wire.snapTarget ? wire.cards.socketPoint(wire.snapTarget) : p
+        wire.refused = wire.snapTarget ? null : found.refused
+        wire.refusal = !wire.refused ? ""
+                     : wire.reverse ? Studio.GraphTypes.refusal(wire.manager, wire.refused.node, wire.refused.key, wire.inputNode, wire.inputKey)
+                     : Studio.GraphTypes.refusal(wire.manager, wire.fromNode, wire.fromKey, wire.refused.linksNode, wire.refused.linksKey)
+    }
+    // One pass over the sockets: the candidate within reach, else the best one on the card under
+    // the pointer; and the socket of the wire's other side right under `p` that would not take it.
+    function scan(p) {
+        let best = null, bestDistance = wire.snapRadius, onCard = null, refused = null
+        for (const socket of wire.cards.sockets()) {
+            if (!socket.visible) continue
+            const s = wire.cards.socketPoint(socket), d = Math.hypot(s.x - p.x, s.y - p.y)
+            if (!wire.accepts(socket)) {
+                if (!refused && socket !== wire.origin && socket.side === (wire.reverse ? "out" : "in") && d < 12 / wire.camera.zoom) refused = socket
+                continue
+            }
+            if (d < bestDistance) { best = socket; bestDistance = d }
+            if (!onCard && wire.hoverSlot && wire.cards.cardOfSocket(socket) === wire.hoverSlot && !socket.connected) onCard = socket
+        }
+        return { target: best || onCard, refused: refused }
+    }
+
+    function finish() {
+        if (!wire.active) return
+        let target = wire.snapTarget
+        let d = wire.detached
+        let unchanged = d && target && target.node === d.node && target.key === d.key && target.index === d.index
+        // One step, named for what came of it: picked up and let go of nowhere, the wire is cut.
+        wire.manager.journal.beginGesture(d && !target ? i18n("Disconnect") : i18n("Connect"))
+        if (!unchanged) {
+            // The cards stay where they lie: the card the wire leaves is not sent off below the rest.
+            if (d) wire.manager.layout.holdPlace(d.node)
+            if (d && d.param) wire.manager.unlinkProperty(d.linksNode, d.linksKey)
+            // Picked up, a wire carrying both moves whole; one of a Join's two moves alone.
+            else if (d && d.joined) wire.manager.cutStream(d.node, d.key, d.index, d.stream)
+            else if (d) wire.manager.disconnect(d.node, d.key, d.index)
+            // Let go of nowhere, the wire is gone, and what rode on it with it.
+            if (d && !target && !d.param && !d.joined) wire.edits.dropChips(d.chips)
+            if (target && wire.reverse) wire.plug(target.node, target.key, wire.inputNode, wire.inputKey, wire.inputIndex, target.flow)
+            else if (target) wire.plug(wire.fromNode, wire.fromKey, target.linksNode, target.linksKey, target.index, wire.flow)
+        }
+        wire.manager.journal.endGesture()
+        let drop = wire.end
+        let request = !target && !d && !wire.hoverSlot
+        let hook = { node: wire.reverse ? wire.inputNode : wire.fromNode, key: wire.reverse ? wire.inputKey : wire.fromKey,
+                     index: wire.inputIndex, flow: wire.flow, reverse: wire.reverse, x: drop.x, y: drop.y }
+        wire.reset()
+        if (request) wire.edits.requestNodeFor(hook)
+    }
+
+    function plug(source, sourceKey, target, targetKey, index, flow) {
+        if (flow === "number" || flow === "color") wire.manager.linkProperty(source, sourceKey, target, targetKey)
+        else wire.manager.connectStream(source, sourceKey, target, targetKey, index)
+    }
+
+    function cancel() {
+        if (!wire.active) return
+        wire.reset()
+    }
+
+    function reset() {
+        wire.active = false
+        wire.origin = null
+        wire.detached = null
+        wire.snapTarget = null
+        wire.hoverSlot = null
+        wire.refused = null
+        wire.refusal = ""
+        wire.fromNode = null
+        wire.inputNode = null
+    }
+}

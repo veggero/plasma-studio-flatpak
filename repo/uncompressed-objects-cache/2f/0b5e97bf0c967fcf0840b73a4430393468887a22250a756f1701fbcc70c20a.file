@@ -1,0 +1,46 @@
+/**
+ * @create PathMask
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The pen, finishing into a mask: the drawn path keeps its fill as the matte,
+// wrapped shape -> placement -> mask, with the element under it as content.
+PathCreateTool {
+    hint: ""
+    Studio.MaskWiring { id: wiring }
+
+    function contentUnder(px, py) { return wiring.contentAt(node, hitTest, px, py) }
+
+    function finalizeCreate() {
+        if (nodes.length < 2) { cancel(); return }
+        let o = origin()
+        let d = Studio.PathTools.serialize(localNodes(o), true)
+        let content = contentUnder((o.minX + o.maxX) / 2, (o.minY + o.maxY) / 2)
+
+        beginEdit(i18n("Draw %1", Studio.JSDocParser.getNodeName(toolComponent)))
+        let shape = manager.createNode("Path", 100, 100)
+        let made = null
+        if (shape) {
+            setProp(shape, "path", d)
+            manager.dropOntoCanvas(shape, o.minX, o.minY)
+            let group = manager.activeNode
+            let placement = group ? manager.placementIn(shape, group) : null
+            made = wiring.maskOver(manager, placement ?? shape, content)
+        }
+        endEdit()
+        // Selecting the mask swaps this module out, so it is scheduled past finished() with plain refs.
+        let m = manager, g = node, sel = made ?? shape
+        if (sel) Qt.callLater(function () {
+            let child = g && g.targets !== undefined ? Studio.SourceChain.pickable(g).find(t => Studio.SourceChain.contains(t, sel)) || sel : sel
+            m.selectedNode = child
+        })
+        reset()
+        finished()
+    }
+}

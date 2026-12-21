@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The ruler as a scrubber: press or drag to move the playhead, catching on
+// clip edges, markers and the marks while snapping is on; double-click to drop
+// a marker, right-click for the marks.
+MouseArea {
+    id: scrub
+
+    required property Studio.TimeAxis axis
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineClock clock
+    // What takes the keys on a press.
+    required property Item keysTo
+
+    acceptedButtons: Qt.LeftButton | Qt.RightButton
+    preventStealing: true
+    cursorShape: Qt.PointingHandCursor
+
+    function seekTo(x, modifiers) {
+        let t = Math.max(0, scrub.axis.timeAt(x))
+        if (scrub.clock.snapsNow(modifiers)) {
+            let points = scrub.clock.snapExtras.concat([scrub.clock.totalSpan])
+            let snapped = scrub.tracks.snapPoint(t, 8 / scrub.axis.timeScale, [], points)
+            // The playhead is not a place to snap the playhead to.
+            if (Math.abs(snapped - scrub.clock.playheadTime) > 0.5) t = snapped
+        }
+        scrub.clock.requestSeek(t)
+    }
+
+    onPressed: (mouse) => {
+        scrub.keysTo.forceActiveFocus()
+        if (mouse.button === Qt.RightButton) menu.load().openAt(scrub.axis.timeAt(mouse.x))
+        else scrub.seekTo(mouse.x, mouse.modifiers)
+    }
+    onPositionChanged: (mouse) => { if (pressed && (mouse.buttons & Qt.LeftButton)) scrub.seekTo(mouse.x, mouse.modifiers) }
+    onDoubleClicked: (mouse) => { if (mouse.button === Qt.LeftButton) scrub.clock.addMarker(scrub.axis.timeAt(mouse.x)) }
+
+    Studio.MenuLoader {
+        id: menu
+        sourceComponent: RulerMenu { markers: scrub.clock.markers; manager: scrub.clock.manager; frameStep: scrub.clock.frameStep }
+    }
+}

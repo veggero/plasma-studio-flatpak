@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Drop Shadow
+ * @description Casts a soft shadow behind the element.
+ * @keywords shade
+ * @typedef {Effect} DropShadow
+ * @category Graphical Effects
+ * @icon layer-bottom
+ * @weight 50
+ * @param {number} offsetX - Offset X
+ * @param {number} offsetY - Offset Y
+ * @param {slider<0,50>} radius - Radius
+ * @param {color} shadowColor - Color
+ * @param {slider<0,1>} shadowOpacity - Opacity
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    property real offsetX: 8
+    property real offsetY: 8
+    property real radius: 12
+    property color shadowColor: "#000000"
+    property real shadowOpacity: 0.6
+
+    // How far a pixel reads on each axis: the blur disc, displaced by the
+    // offset. Bypassed, there is no shadow to make room for.
+    property vector2d padding: bypassed ? Qt.vector2d(0, 0)
+                                        : Qt.vector2d(Math.ceil(radius + Math.abs(offsetX)), Math.ceil(radius + Math.abs(offsetY)))
+    sourcePadding: Math.max(padding.x, padding.y)
+
+    x: (target ? target.x : 0) - padding.x
+    y: (target ? target.y : 0) - padding.y
+    width: (target ? target.width : 0) + padding.x * 2
+    height: (target ? target.height : 0) + padding.y * 2
+
+    // Both live in the source texture's uv space, not ours.
+    property vector2d offsetUv: Qt.vector2d(offsetX * texelSize.x, offsetY * texelSize.y)
+    property vector3d shadowRgb: Qt.vector3d(shadowColor.r, shadowColor.g, shadowColor.b)
+
+    // The source blurred by the radius; only its alpha is read.
+    BlurPasses {
+        id: passes
+        source: root.source
+        sourceSize: root.source.textureSize
+        reach: Qt.vector2d(radius * texelSize.x * sourceSize.width, radius * texelSize.y * sourceSize.height)
+        format: ShaderEffectSource.RGBA16F
+        wanted: !root.bypassed && root.drawsTarget && root.shadowOpacity > 0
+    }
+    readonly property var blurred: passes.output
+
+    fragmentShader: "qrc:/shaders/dropshadow.frag.qsb"
+}

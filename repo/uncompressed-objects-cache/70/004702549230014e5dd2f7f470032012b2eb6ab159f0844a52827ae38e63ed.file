@@ -1,0 +1,121 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// Which way round the scene is, as lettered balls on its three axes - the
+// opposite ends show while the pointer is over it; clicking one swings the
+// camera straight down that axis, dragging tumbles the view.
+Item {
+    id: axes
+
+    required property var tool
+
+    z: 12
+    width: 80
+    height: 80
+    x: tool.pictureRect.x + tool.pictureRect.width - width - 22
+    y: tool.pictureRect.y + 22
+
+    readonly property real reach: width / 2 - 8
+
+    readonly property var ends: [
+        { dir: Qt.vector3d(1, 0, 0), name: i18n("Right"), tint: "#e74c3c", orbitX: 0, orbitY: 90, tip: true },
+        { dir: Qt.vector3d(-1, 0, 0), name: i18n("Left"), tint: "#e74c3c", orbitX: 0, orbitY: -90, tip: false },
+        { dir: Qt.vector3d(0, 1, 0), name: i18n("Top"), tint: "#2ecc71", orbitX: -90, orbitY: 0, tip: true },
+        { dir: Qt.vector3d(0, -1, 0), name: i18n("Bottom"), tint: "#2ecc71", orbitX: 90, orbitY: 0, tip: false },
+        { dir: Qt.vector3d(0, 0, 1), name: i18n("Front"), tint: "#3daee9", orbitX: 0, orbitY: 0, tip: true },
+        { dir: Qt.vector3d(0, 0, -1), name: i18n("Back"), tint: "#3daee9", orbitX: 0, orbitY: 180, tip: false }
+    ]
+
+    // Where each axis points on screen, through the camera's own projection.
+    readonly property var spots: {
+        let cam = tool.cameraNode
+        if (tool.framingNow.length < 0 || !cam) return axes.ends.map(() => ({ x: 0, y: 0, near: false }))
+        let at = Qt.vector3d(cam.centreX, cam.centreY, cam.centreZ)
+        let here = tool.scenePointOnScreen(at)
+        let out = cam.distance / 4
+        return axes.ends.map(e => {
+            let there = tool.scenePointOnScreen(at.plus(e.dir.times(out)))
+            let dx = there.screen.x - here.screen.x, dy = there.screen.y - here.screen.y
+            let len = Math.hypot(dx, dy)
+            let k = len > 0.01 ? axes.reach / len : 0
+            return { x: axes.width / 2 + dx * k, y: axes.height / 2 + dy * k, near: there.depth <= here.depth }
+        })
+    }
+
+    // The balls pointing away are drawn first.
+    readonly property var order: [0, 1, 2, 3, 4, 5].sort((a, b) => (axes.spots[a].near ? 1 : 0) - (axes.spots[b].near ? 1 : 0))
+
+    function arm(i) { return [Qt.point(axes.width / 2, axes.height / 2), Qt.point(axes.spots[i].x, axes.spots[i].y)] }
+
+    Rectangle {
+        anchors.fill: parent
+        radius: width / 2
+        color: Qt.rgba(1, 1, 1, hover.hovered ? 0.16 : 0.08)
+        Behavior on color { ColorAnimation { duration: 120 } }
+    }
+
+    HoverHandler { id: hover }
+
+    DragHandler {
+        target: null
+        property point last: Qt.point(0, 0)
+        onActiveChanged: {
+            if (active) { last = Qt.point(0, 0); axes.tool.beginEdit(i18n("Turn the 3D View")); axes.tool.beginOrbit() }
+            else { axes.tool.endEdit(); axes.tool.endOrbit() }
+        }
+        onTranslationChanged: {
+            if (!active) return
+            let tx = translation.x, ty = translation.y
+            let snap = (centroid.modifiers & Qt.ControlModifier) !== 0
+            axes.tool.scheduleDrag(() => {
+                let dx = tx - last.x, dy = ty - last.y
+                last = Qt.point(tx, ty)
+                axes.tool.orbitBy(dx * 2, dy * 2, snap)
+            })
+        }
+    }
+
+    Studio.OverlayShape {
+        ShapePath { strokeColor: axes.ends[0].tint; strokeWidth: 2; fillColor: "transparent"; PathPolyline { path: axes.arm(0) } }
+        ShapePath { strokeColor: axes.ends[2].tint; strokeWidth: 2; fillColor: "transparent"; PathPolyline { path: axes.arm(2) } }
+        ShapePath { strokeColor: axes.ends[4].tint; strokeWidth: 2; fillColor: "transparent"; PathPolyline { path: axes.arm(4) } }
+    }
+
+    Repeater {
+        model: axes.order
+        delegate: Rectangle {
+            id: ball
+            required property int modelData
+            readonly property var end: axes.ends[modelData]
+            readonly property var spot: axes.spots[modelData]
+            // The far ends only while the pointer is here: the three letters are the reading.
+            visible: end.tip || hover.hovered
+            width: end.tip ? 16 : 11
+            height: width
+            radius: width / 2
+            x: spot.x - width / 2
+            y: spot.y - height / 2
+            color: end.tip ? end.tint : Qt.rgba(0, 0, 0, 0.35)
+            border.color: end.tint
+            border.width: end.tip ? 0 : 1.5
+            opacity: end.tip || spot.near ? 1 : 0.7
+
+            Text {
+                anchors.centerIn: parent
+                visible: ball.end.tip
+                text: ["X", "Y", "Z"][Math.floor(ball.modelData / 2)]
+                color: "white"
+                font.pixelSize: 10
+                font.bold: true
+            }
+
+            TapHandler { onTapped: axes.tool.lookAlong(ball.end.orbitX, ball.end.orbitY) }
+            Studio.OverlayHint { label: ball.end.name }
+        }
+    }
+}

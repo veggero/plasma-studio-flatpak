@@ -1,0 +1,75 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a combo box shows when its text has parts of different weight: an
+// icon and styled text over the Breeze frame, clear of the arrow.
+RowLayout {
+    id: root
+
+    property string text
+    property string iconName
+    property color iconColor: Kirigami.Theme.disabledTextColor
+    // Shorter ways to say the text, longest first, for a box too narrow for it.
+    // Plain "A · B · C" gives way a part at a time from the end ("A · B", then
+    // "A") by itself, rather than cut a word in two.
+    property var shorter: null
+    // How the shortest form is cut when even it does not fit.
+    property int elide: Text.ElideRight
+    readonly property var shorterForms: root.shorter ?? (root.text.indexOf("<") < 0 ? root.partsDropped(root.text) : [])
+    // The first of the text and its shorter forms that fits, the shortest elided if none does.
+    readonly property string shown: {
+        const room = label.width
+        for (let i = 0; i < forms.count; ++i)
+            if (forms.itemAt(i) && forms.itemAt(i).implicitWidth <= room) return forms.model[i]
+        return forms.count > 0 ? forms.model[forms.count - 1] : root.text
+    }
+
+    function partsDropped(text) {
+        const parts = text.split(" · ")
+        const out = []
+        for (let n = parts.length - 1; n > 0; --n) out.push(parts.slice(0, n).join(" · "))
+        return out
+    }
+
+    anchors.fill: parent
+    anchors.leftMargin: Kirigami.Units.smallSpacing * 2
+    anchors.rightMargin: Kirigami.Units.gridUnit * 1.3
+    spacing: Kirigami.Units.smallSpacing * 1.5
+
+    Kirigami.Icon {
+        visible: root.iconName !== ""
+        source: root.iconName
+        color: root.iconColor
+        Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.875)
+        Layout.preferredHeight: Layout.preferredWidth
+    }
+    Label {
+        id: label
+        objectName: "outputComboText"
+        Layout.fillWidth: true
+        text: root.shown
+        textFormat: Text.StyledText
+        font: Studio.SettingStyle.font
+        elide: root.elide
+        maximumLineCount: 1
+
+        // Each form measured as the label draws it, bold parts and all.
+        Repeater {
+            id: forms
+            model: [root.text, ...root.shorterForms]
+            Text {
+                visible: false
+                text: modelData
+                textFormat: Text.StyledText
+                font: label.font
+            }
+        }
+    }
+}

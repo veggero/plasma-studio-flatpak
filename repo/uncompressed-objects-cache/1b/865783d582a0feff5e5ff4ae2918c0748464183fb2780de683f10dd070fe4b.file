@@ -1,0 +1,32 @@
+[Application]
+name=love.nicco.plasmastudio
+runtime=org.kde.Platform/x86_64/6.10
+sdk=org.kde.Sdk/x86_64/6.10
+command=plasmastudio
+
+[Context]
+shared=network;ipc;
+sockets=x11;wayland;pulseaudio;fallback-x11;
+devices=all;
+filesystems=xdg-run/pipewire-0;home;/media;xdg-config/kdeglobals:ro;/run/media;/mnt;
+
+[Session Bus Policy]
+com.canonical.AppMenu.Registrar=talk
+org.kde.kconfig.notify=talk
+org.kde.KGlobalSettings=talk
+
+[Extension org.freedesktop.LinuxAudio.Plugins]
+directory=extensions/Plugins
+no-autodownload=true
+subdirectories=true
+add-ld-path=lib
+merge-dirs=vst3;lv2;ladspa;clap;vst
+version=25.08
+
+[Extension love.nicco.plasmastudio.Debug]
+directory=lib/debug
+autodelete=true
+no-autodownload=true
+
+[Build]
+built-extensions=love.nicco.plasmastudio.Debug;

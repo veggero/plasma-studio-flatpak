@@ -1,0 +1,158 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One screen of the page: a picture of it, its name, and what it holds. The
+// start screen is flagged, and the one the preview shows is ringed.
+Item {
+    id: tile
+
+    required property var screen
+    required property string name
+    required property bool start
+    required property bool current
+    required property int elements
+    required property int rules
+    // The page, for the size and colour of the picture.
+    required property var page
+    property real thumbHeight: Math.round(Kirigami.Units.gridUnit * 5.6)
+    // Whether the preview is being played: the pictures are not followed frame by frame then.
+    property bool trying: false
+    signal picked()
+
+    // Where the picture sits, for the arrows that meet it.
+    readonly property real tileX: tile.x
+    readonly property real thumbWidth: Math.round(Math.max(Kirigami.Units.gridUnit * 4, Math.min(Kirigami.Units.gridUnit * 12, tile.thumbHeight * tile.aspect)))
+    readonly property real aspect: tile.page && tile.page.height > 0 ? tile.page.width / tile.page.height : 4 / 3
+
+    implicitWidth: Math.max(tile.thumbWidth, Kirigami.Units.gridUnit * 6.5)
+    implicitHeight: column.implicitHeight
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: tile.name
+    Accessible.description: i18np("%1 element", "%1 elements", tile.elements) + (tile.start ? ", " + i18n("start screen") : "")
+    Accessible.onPressAction: tile.picked()
+    Keys.onShortcutOverride: (event) => event.accepted = event.modifiers === Qt.NoModifier && [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter].includes(event.key)
+    Keys.onPressed: (event) => {
+        if (event.modifiers !== Qt.NoModifier || ![Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter].includes(event.key)) return
+        tile.picked()
+        event.accepted = true
+    }
+
+    HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+    TapHandler { onTapped: { tile.forceActiveFocus(); tile.picked() } }
+
+    ColumnLayout {
+        id: column
+        width: Math.max(parent.width, column.implicitWidth)
+        spacing: 0
+
+        Item {
+            Layout.preferredWidth: tile.thumbWidth
+            Layout.preferredHeight: tile.thumbHeight
+
+            Studio.FocusFrame {
+                inset: 4
+                radius: 10
+                z: 3
+                shown: tile.activeFocus && Studio.ModifierWatcher.keyboardNavigating
+            }
+
+            Studio.SceneThumbnail {
+                id: thumbnail
+                anchors.fill: parent
+                visible: false
+                scene: tile.screen
+                region: tile.screen && tile.page ? Qt.rect(tile.page.x - tile.screen.x, tile.page.y - tile.screen.y, tile.page.width, tile.page.height) : Qt.rect(0, 0, 0, 0)
+                following: tile.current && !tile.trying
+            }
+            // A screen the page is not showing is drawn for nobody, so it is asked for at the picture's size.
+            Binding {
+                target: tile.screen
+                property: "extraDemand"
+                when: !!tile.screen && !!tile.page && !tile.current
+                value: Qt.size(tile.screen ? tile.screen.width * thumbnail.pixels.width / Math.max(1, tile.page.width) : 0,
+                               tile.screen ? tile.screen.height * thumbnail.pixels.height / Math.max(1, tile.page.height) : 0)
+            }
+            Kirigami.ShadowedTexture {
+                anchors.fill: parent
+                radius: 6
+                color: tile.page ? tile.page.pageColor : "black"
+                source: thumbnail
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -2.5
+                radius: 8
+                color: "transparent"
+                border.width: 2.5
+                border.color: Kirigami.Theme.highlightColor
+                opacity: tile.current ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: 6
+                color: "transparent"
+                border.width: 1
+                border.color: hover.hovered ? Kirigami.Theme.hoverColor : Qt.alpha(Kirigami.Theme.textColor, 0.16)
+                opacity: tile.current ? 0 : 1
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+            }
+
+            Studio.Pill {
+                x: 6
+                y: 6
+                visible: tile.start
+                text: i18nc("@info the screen an app starts on", "Start")
+                iconName: "flag-green"
+                tone: "positive"
+            }
+        }
+
+        RowLayout {
+            // The caption runs on past the picture, into the gap, rather than cutting a name short.
+            Layout.preferredWidth: tile.thumbWidth + Kirigami.Units.gridUnit * 1.8
+            Layout.topMargin: 6
+            spacing: Kirigami.Units.smallSpacing
+            Label {
+                text: tile.name
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+            Studio.Pill {
+                visible: tile.current
+                text: i18nc("@info the screen the preview shows", "on canvas")
+                tone: "highlight"
+            }
+        }
+        RowLayout {
+            Layout.preferredWidth: tile.thumbWidth + Kirigami.Units.gridUnit * 1.8
+            spacing: Kirigami.Units.smallSpacing
+            Label {
+                objectName: "screenTileCount"
+                text: i18np("%1 element", "%1 elements", tile.elements)
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+            }
+            Studio.RuleBadge {
+                visible: tile.rules > 0
+                count: tile.rules
+            }
+            Item { Layout.fillWidth: true }
+        }
+    }
+
+    ToolTip.text: tile.current ? i18n("%1 is on the canvas", tile.name)
+                               : i18n("Show %1 on the canvas", tile.name)
+    ToolTip.visible: hover.hovered
+    ToolTip.delay: Kirigami.Units.toolTipDelay * 2
+}

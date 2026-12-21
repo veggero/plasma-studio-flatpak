@@ -1,0 +1,168 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A value of a rule - what a Set puts in, what a Change adds, what a
+// variable becomes - as the value field when it is a number, and as a
+// formula when it is anything else; the = at the field's end turns one into
+// the other. A formula is written back when it is accepted or the field is
+// left.
+ColumnLayout {
+    id: field
+
+    required property var manager
+    // The element the rule is on, whose page the formula reads.
+    required property var node
+    // What is stored: a number, or the text of a formula.
+    property var value
+    property real from: NaN
+    property real to: NaN
+    // Shown beside a number: "px", "°".
+    property string unit
+    property bool showSign: false
+    property string placeholder: i18n("a number or a formula")
+    property string name
+    property real dragSensitivity: 0.02
+    // Only ever a formula, in a field as wide as the line allows, with no result under it.
+    property bool formulaOnly: false
+    // Written as a formula even when it reads as a number.
+    property bool asFormula: false
+    signal edited(var value)
+
+    readonly property string text: field.value === undefined || field.value === null ? "" : String(field.value)
+    readonly property bool numeric: !field.formulaOnly && !field.asFormula && field.text.trim() !== "" && isFinite(Number(field.text))
+    // Nothing given yet, which is allowed: it says so, and a click gives a number.
+    readonly property bool unset: !field.formulaOnly && !field.asFormula && field.text.trim() === ""
+    readonly property real toggleSize: Math.round(Kirigami.Units.gridUnit * 1.1)
+
+    spacing: 2
+
+    function commit() {
+        if (formula.draft === field.text) return
+        field.edited(formula.draft)
+    }
+
+    RowLayout {
+        spacing: Kirigami.Units.smallSpacing
+
+        // The number, with the = over its right end while it is pointed at.
+        Item {
+            visible: field.numeric
+            implicitWidth: Math.round(Kirigami.Units.gridUnit * (field.unit === "" ? 2.9 : 4.2))
+            implicitHeight: Studio.SettingStyle.fieldHeight
+
+            DraggableValueBox {
+                id: number
+                anchors.fill: parent
+                manager: field.manager
+                from: field.from
+                to: field.to
+                dragSensitivity: field.dragSensitivity
+                format: ({ unit: field.unit, showSign: field.showSign })
+                value: field.numeric ? Number(field.text) : 0
+                onValueEdited: (v) => field.edited(v)
+                Accessible.name: field.name
+                ToolTip.text: field.name
+                ToolTip.visible: hovered && field.name !== "" && !dragging && !toggleOver.hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            ToolButton {
+                id: toggleOver
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.rightMargin: 1
+                width: field.toggleSize
+                height: parent.height - 4
+                opacity: number.hovered || number.activeFocus || hovered || activeFocus ? 1 : 0
+                visible: opacity > 0
+                text: "="
+                font: Studio.SettingStyle.monoFont
+                padding: 0
+                onClicked: { field.asFormula = true; formula.forceFocus() }
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                Accessible.name: i18n("Use a formula")
+                ToolTip.text: i18n("Use a formula")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+
+        AbstractButton {
+            id: unsetChip
+            visible: field.unset
+            hoverEnabled: true
+            activeFocusOnTab: true
+            implicitWidth: Math.round(Kirigami.Units.gridUnit * 4.2)
+            implicitHeight: Studio.SettingStyle.fieldHeight
+            onClicked: field.edited(0)
+            Accessible.name: field.name
+            background: Item {
+                Studio.DashedFrame {
+                    anchors.fill: parent
+                    radius: Studio.SettingStyle.fieldRadius
+                    strokeColor: unsetChip.hovered || unsetChip.visualFocus ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, 0.28)
+                }
+            }
+            contentItem: Label {
+                text: i18nc("@info a value of a rule that has not been given", "not set")
+                font: Studio.SettingStyle.font
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+            ToolTip.text: i18n("Click to enter a number")
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+
+        Studio.FormulaEditor {
+            id: formula
+            visible: !field.numeric && !field.unset
+            Layout.fillWidth: true
+            Layout.minimumWidth: Kirigami.Units.gridUnit * 5
+            Layout.preferredWidth: Kirigami.Units.gridUnit * (field.formulaOnly ? 6.5 : 8)
+            manager: field.manager
+            node: field.node
+            text: field.text
+            placeholder: field.placeholder
+            property string draft: field.text
+            onTextChanged: draft = text
+            onEdited: (typed) => formula.draft = typed
+            onAccepted: field.commit()
+            onEditingChanged: if (!editing) field.commit()
+            Accessible.name: field.name
+        }
+
+        // Back to a plain number, for a formula that reads as one.
+        ToolButton {
+            id: toggle
+            visible: !field.numeric && !field.unset && !field.formulaOnly
+            highlighted: true
+            enabled: field.text.trim() === "" || isFinite(Number(field.text))
+            text: "="
+            font: Studio.SettingStyle.monoFont
+            implicitWidth: Studio.SettingStyle.fieldHeight
+            implicitHeight: Studio.SettingStyle.fieldHeight
+            padding: 0
+            onClicked: {
+                field.asFormula = false
+                if (field.text.trim() === "") field.edited(0)
+            }
+            Accessible.name: i18n("Use a plain number")
+            ToolTip.text: toggle.enabled ? i18n("Back to a plain number") : i18n("Clear the formula first")
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+
+    Studio.FormulaResult {
+        visible: !field.numeric && !field.unset && !field.formulaOnly && formula.text.trim() !== ""
+        editor: formula
+    }
+}

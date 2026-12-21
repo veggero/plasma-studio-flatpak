@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render file
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Where the render goes: the folder, and a name pattern that fills itself in
+// ({project}, {date}, {time}, {preset}, {n}, and {clip} for a render of each
+// clip, which without it names each file after its clip alone), shown as the
+// file it will be, the first clip's for a render of each clip.
+OutputSetting {
+    id: root
+
+    readonly property string pattern: root.node ? root.node.exportPath : ""
+    readonly property string folder: root.pattern.substring(0, root.pattern.lastIndexOf("/"))
+    readonly property bool folderName: root.node?.fileFormat === "app"
+    readonly property string namePattern: {
+        const name = root.pattern.substring(root.pattern.lastIndexOf("/") + 1)
+        if (root.folderName) return Studio.ExportFormats.withoutExtension(name)
+        const dot = name.lastIndexOf(".")
+        return dot > 0 && name.length - dot <= 5 ? name.substring(0, dot) : name
+    }
+    readonly property string projectName: Studio.WindowContext.session?.name ?? ""
+    readonly property string presetLabel: root.summary.presetLabel
+    readonly property string extension: root.summary.extension
+    // The file the next render writes: read again as renders are queued and written, which take names.
+    readonly property var clips: root.node?.eachClip ? root.node.clips : []
+    readonly property string resolved: {
+        const pattern = root.clips.length > 0 ? Studio.RenderQueue.clipPattern(root.pattern, root.clips[0].name) : root.pattern
+        return Studio.RenderQueue.pendingCount < 0 ? "" : Studio.ExportFormats.expandFileName(pattern, root.projectName, root.presetLabel, root.extension)
+    }
+
+    // `text` shown as it is in the rich text row: "<b>" or "&amp;" in a name are not markup.
+    function plain(text) {
+        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    }
+
+    function writePattern(folder, name) {
+        root.writeValues({ exportPath: folder + "/" + name + (root.extension !== "" ? "." + root.extension : "") },
+                         root.folderName ? i18n("Change the Export Folder") : i18n("Change the Export File"))
+    }
+
+    Studio.OutputPanelCombo {
+        objectName: "exportFileCombo"
+        iconName: "folder"
+        // The name in bold after its folder; a narrow row keeps the name and gives up the
+        // folder from the start, down to its last part and then to nothing; a name too long
+        // even alone keeps its end, where the date and the extension are.
+        readonly property string shownPath: Studio.ExportFormats.displayPath(root.resolved)
+        readonly property int slash: shownPath.lastIndexOf("/")
+        readonly property string fileText: {
+            const shown = shownPath, dot = root.folderName ? -1 : shown.lastIndexOf(".")
+            const base = shown.substring(slash + 1, dot > slash ? dot : shown.length)
+            const more = root.clips.length > 1 ? " " + i18nc("after the first of the files a render of each clip writes", "and %1 more", root.clips.length - 1) : ""
+            return "<b>" + root.plain(base) + "</b>" + root.plain(dot > slash ? shown.substring(dot) : root.folderName ? "/" : "") + more
+        }
+        richText: root.plain(shownPath.substring(0, slash + 1)) + fileText
+        textElide: Text.ElideMiddle
+        shorterTexts: {
+            const folder = shownPath.substring(0, slash), last = folder.substring(folder.lastIndexOf("/") + 1)
+            return last !== "" && last !== folder ? [root.plain(last + "/") + fileText, fileText] : [fileText]
+        }
+        ToolTip.text: root.resolved
+        ToolTip.visible: hovered && !popup.visible
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+
+        panel: GridLayout {
+            columns: 2
+            columnSpacing: Kirigami.Units.largeSpacing
+            rowSpacing: Kirigami.Units.smallSpacing
+
+            Label { text: i18n("Folder"); Layout.alignment: Qt.AlignRight }
+            Button {
+                Layout.fillWidth: true
+                icon.name: "folder"
+                text: Studio.NodeStyle.buttonText(Studio.ExportFormats.displayPath(root.folder))
+                onClicked: folderDialog.open()
+            }
+            Label { text: i18n("Name"); Layout.alignment: Qt.AlignRight }
+            TextField {
+                objectName: "exportFileName"
+                Layout.fillWidth: true
+                text: root.namePattern
+                // Return and then leaving the box both finish an edit: a folder typed in the name
+                // ("sub/x") has gone into the folder by then, so the box reads the name alone again.
+                // A folder alone ("sub/") keeps the name there was, in it. A path from the top
+                // ("/media/out", "~/Music/out") is the whole of it, not a folder in this one.
+                onEditingFinished: {
+                    let typed = text.trim()
+                    if (typed !== "" && typed.endsWith("/")) typed += root.namePattern
+                    const slash = typed.lastIndexOf("/")
+                    if (typed.startsWith("/") || typed.startsWith("~/"))
+                        root.writePattern(slash > 0 ? Studio.ExportFormats.displayPath(typed.substring(0, slash)) : "", typed.substring(slash + 1))
+                    else if (typed !== "")
+                        root.writePattern(root.folder, typed)
+                    text = Qt.binding(() => root.namePattern)
+                }
+            }
+            Label {
+                Layout.columnSpan: 2
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+                text: root.node?.eachClip ? i18n("{clip}, {project}, {date}, {time}, {preset} and {n} fill themselves in. Without {clip}, each file is named after its clip alone.")
+                                          : i18n("{project}, {date}, {time}, {preset} and {n} fill themselves in")
+            }
+        }
+    }
+
+    FolderDialog {
+        id: folderDialog
+        currentFolder: "file://" + Studio.ExportFormats.localPath(root.folder)
+        onAccepted: root.writePattern(Studio.ExportFormats.displayPath(selectedFolder.toString()), root.namePattern)
+    }
+}

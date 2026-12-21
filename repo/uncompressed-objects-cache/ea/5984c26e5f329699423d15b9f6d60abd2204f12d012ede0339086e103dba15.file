@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Gradient angleControl
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Which way a gradient runs, read off its two endpoints and written back as
+// them: a linear one's angle, turned about the shape's middle and spanning it
+// corner to corner, or a radial one's radius from its centre. The endpoints
+// are what the canvas handles move, and what the diamond keys.
+SettingRow {
+    id: root
+    showLabel: false
+
+    readonly property var node: root.sourceItem
+    readonly property bool radial: !!root.node && root.node.fillType === "Radial"
+    readonly property real angle: root.node ? root.angleOf(root.node) : 0
+    readonly property real radius: root.node ? root.radiusOf(root.node) : 0
+    // The Canvas it sits on, whose unit and resolution the radius reads in.
+    readonly property var page: anglePage.page
+    // The peers that run the same way, which an edit turns too.
+    readonly property var alike: root.node ? root.peers.filter(p => p && p.fillType === root.node.fillType) : []
+    readonly property bool differs: !!root.node && Studio.SettingRows.mixed([root.node, ...root.alike].map(n => root.radial ? root.radiusOf(n) : root.angleOf(n)))
+
+    function angleOf(n) { return Studio.GradientMath.angleOf(n.startX, n.startY, n.endX, n.endY) }
+    function radiusOf(n) { return Math.hypot(n.endX - n.startX, n.endY - n.startY) }
+    // Each node's endpoints for `v`, worked out from its own size.
+    function writeAll(v) {
+        const nodes = [root.node, ...root.alike]
+        root.manager.setEach(nodes, nodes.map(n => root.radial ? Studio.GradientMath.endAtRadius(n.startX, n.startY, n.endX, n.endY, v)
+                                                               : Studio.GradientMath.endpointsFor(v, n.width, n.height)),
+                             root.radial ? i18nc("@action:undo", "Change Radius") : i18nc("@action:undo", "Change Angle"))
+    }
+
+    Studio.NodePage {
+        id: anglePage
+        manager: root.manager
+        node: root.node
+    }
+
+    SettingLabel {
+        text: root.radial ? i18nc("@label how far a radial gradient reaches", "Radius") : i18nc("@label which way a gradient runs", "Angle")
+    }
+
+    DraggableValueBox {
+        Layout.fillWidth: true
+        manager: root.manager
+        from: root.radial ? NaN : 0
+        to: root.radial ? NaN : 360
+        format: root.radial ? (root.page?.unit !== null && root.page?.dpi !== null ? Studio.SettingRows.lengthFormat(root.page, 0) : null) : ({ unit: "°", decimals: 0, wraps: true })
+        animated: keys.animated
+        mixed: root.differs
+        value: root.radial ? root.radius : root.angle
+        onValueEdited: (v) => { if (root.node) root.writeAll(v) }
+        Accessible.name: root.radial ? i18nc("@label", "Radius") : i18nc("@label", "Angle")
+    }
+
+    KeyframeDiamond {
+        rowKeys: RowKeys {
+            id: keys
+            node: root.node
+            peers: root.alike
+            manager: root.manager
+            keys: ["startX", "startY", "endX", "endY"]
+        }
+    }
+}

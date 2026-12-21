@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+
+// A lightning bolt and a number: how many rules an element has. Breeze has no
+// bolt, so it is drawn here. `framed` puts it in a pill, to sit over a card or
+// the page; unframed it is the bolt and its count, in line with other text.
+Item {
+    id: badge
+
+    property int count: 0
+    property bool framed: false
+    property color color: Kirigami.Theme.negativeTextColor
+    // The count's colour, where it is not the bolt's.
+    property color countColor: badge.framed ? Kirigami.Theme.textColor : badge.color
+    readonly property real boltHeight: Math.round(Kirigami.Units.gridUnit * 0.8)
+
+    implicitWidth: row.implicitWidth + (badge.framed ? Kirigami.Units.smallSpacing * 2 : 0)
+    implicitHeight: Math.max(row.implicitHeight, badge.boltHeight) + (badge.framed ? 2 : 0)
+
+    Rectangle {
+        anchors.fill: parent
+        visible: badge.framed
+        radius: height / 2
+        color: Kirigami.Theme.backgroundColor
+        border.width: 1
+        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.25)
+    }
+
+    RowLayout {
+        id: row
+        anchors.centerIn: parent
+        spacing: 1
+
+        Item {
+            implicitWidth: Math.round(badge.boltHeight * 10 / 12)
+            implicitHeight: badge.boltHeight
+            Shape {
+                width: 10
+                height: 12
+                scale: badge.boltHeight / 12
+                transformOrigin: Item.TopLeft
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    fillColor: badge.color
+                    strokeColor: "transparent"
+                    PathSvg { path: "M6.2 0 1 7h3.3L3.4 12 9 4.8H5.7z" }
+                }
+            }
+        }
+        Label {
+            text: badge.count
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+            font.weight: Font.DemiBold
+            color: badge.countColor
+        }
+    }
+}

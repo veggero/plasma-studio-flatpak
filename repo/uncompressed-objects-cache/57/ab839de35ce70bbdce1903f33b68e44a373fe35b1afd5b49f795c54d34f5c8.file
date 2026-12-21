@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Playback Speed
+ * @description Speeds up or slows down its target, sound and all.
+ * @keywords slow motion fast forward timelapse retime
+ * @typedef {InheritElement} PlaybackSpeed
+ * @category Video Elements
+ * @icon speedometer
+ * @weight 45
+ * @param {number} t_factor - Speed
+ * @unit t_factor ×
+ * @param {combobox<Repeat frames,Blend frames,Optical flow>} inBetween - Between frames
+ */
+import QtQuick
+import Studio
+
+PassThrough {
+    id: root
+
+    // A zero factor would map every timestamp to infinity and back.
+    property real t_factor: 2
+
+    // Multiplied into the rate this is already played at, not written over it.
+    targetSpeed: root.speed * t_factor
+
+    // How slowed footage draws the times between its frames: the frame before
+    // (the footage's own steps), the two cross-faded, or the picture moved
+    // along the motion between them. Repeat leaves it to a time node above.
+    property string inBetween: "Repeat frames"
+    targetBetweenFrames: root.inBetween === "Optical flow" ? TimedElement.OpticalFlow
+                       : root.inBetween === "Blend frames" ? TimedElement.BlendFrames : root.betweenFrames
+
+    function mapTimeToElement(t, el) {
+        return t * t_factor
+    }
+
+    function mapTimeFromElement(t, el) {
+        return t / Math.max(0.01, t_factor)
+    }
+}

@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// An arrow that goes back, ahead past a screen, to the same one, or leaves
+// from a rule that is on no screen: it arches over the tiles, at a height of
+// its own, and comes down on its target. Placed in the strip's coordinates.
+Item {
+    id: arc
+
+    required property var arrow
+    required property bool lit
+    // The tiles it joins; `from` is null for a rule on no screen, which leaves `origin` instead.
+    required property var from
+    required property var target
+    required property point origin
+    // The y of the tiles' tops, and how far apart the rows of arcs are.
+    required property real tilesTop
+    required property real rowStep
+    signal picked()
+
+    readonly property bool anyScreen: !arc.from
+    readonly property real endX: arc.target ? arc.target.tileX + arc.target.thumbWidth * (arc.arrow.endSlot + 1) / (arc.arrow.endSlots + 1) : 0
+    readonly property real endY: arc.tilesTop - 2
+    readonly property real startX: arc.anyScreen ? arc.origin.x : arc.from.tileX + arc.from.thumbWidth * (arc.arrow.startSlot + 1) / (arc.arrow.startSlots + 1)
+    readonly property real startY: arc.anyScreen ? arc.origin.y : arc.endY
+    // Where the label rides, and the height that puts the curve's middle there.
+    readonly property real labelY: arc.tilesTop - Math.round(Kirigami.Units.gridUnit * 1.5) - arc.arrow.level * arc.rowStep
+    readonly property real apex: (8 * arc.labelY - arc.startY - arc.endY) / 6
+    // From a rule on no screen it leaves sideways and turns down over its target.
+    readonly property real c1x: arc.anyScreen ? arc.endX : arc.startX
+    readonly property real c1y: arc.anyScreen ? arc.startY : arc.apex
+    readonly property real c2x: arc.endX
+    readonly property real c2y: arc.anyScreen ? arc.startY + (arc.endY - arc.startY) * 0.4 : arc.apex
+    readonly property color tone: arc.lit ? Kirigami.Theme.highlightColor : Studio.SettingStyle.muted(Kirigami.Theme)
+
+    Shape {
+        preferredRendererType: Shape.CurveRenderer
+        opacity: arc.arrow.enabled ? 1 : 0.5
+        ShapePath {
+            fillColor: "transparent"
+            strokeColor: arc.tone
+            strokeWidth: arc.lit ? 2 : 1.5
+            startX: arc.startX
+            startY: arc.startY
+            PathCubic { control1X: arc.c1x; control1Y: arc.c1y; control2X: arc.c2x; control2Y: arc.c2y; x: arc.endX; y: arc.endY - 7 }
+        }
+        ShapePath {
+            fillColor: arc.tone
+            strokeColor: "transparent"
+            startX: arc.endX - 5
+            startY: arc.endY - 9
+            PathLine { x: arc.endX + 5; y: arc.endY - 9 }
+            PathLine { x: arc.endX; y: arc.endY }
+        }
+    }
+    ArrowChip {
+        id: chip
+        // The middle of the cubic: (start + 3 * control1 + 3 * control2 + end) / 8.
+        x: Math.round((arc.startX + 3 * arc.c1x + 3 * arc.c2x + arc.endX) / 8 - width / 2)
+        y: Math.round((arc.startY + 3 * arc.c1y + 3 * arc.c2y + arc.endY - 7) / 8 - height / 2)
+        text: arc.arrow.label
+        element: arc.arrow.element
+        icon.name: arc.arrow.icon
+        lit: arc.lit
+        off: !arc.arrow.enabled
+        onClicked: arc.picked()
+    }
+}

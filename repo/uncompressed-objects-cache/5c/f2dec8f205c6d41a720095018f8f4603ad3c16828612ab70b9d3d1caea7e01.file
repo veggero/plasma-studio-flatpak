@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Environment
+ * @description The sky, ambient light, fog, glow and tone mapping of a 3D scene.
+ * @keywords skybox hdri ambient fog bloom glow tonemapping
+ * @typedef {Object3D} Environment3D
+ * @category 3D
+ * @icon atmosphere
+ * @weight 60
+ * @param {combobox<Transparent,Color,Sky>} background - Background
+ * @param {color} color - Color
+ * @param {path} sky - Sky image
+ * @param {slider<0,5>} skyBrightness - Sky brightness
+ * @param {slider<0,1>} skyBlur - Sky blur
+ * @param {number} skyRotation - Sky turn
+ * @param {combobox<None,Linear,Filmic,ACES,Hejl Dawson>} tonemap - Tone mapping
+ * @param {slider<-4,4>} exposure - Exposure
+ * @unit exposure EV
+ * @param {slider<0,100>} occlusion - Occlusion
+ * @param {number} occlusionRange - Occlusion range
+ * @param {bool} fog - Fog
+ * @param {color} fogColor - Color
+ * @param {slider<0,1>} fogDensity - Density
+ * @param {bool} glow - Glow
+ * @param {slider<0,4>} glowStrength - Strength
+ * @param {slider<0,4>} threshold - Threshold
+ * @param {slider<0,1>} spread - Spread
+ * @param {combobox<Fast,Sorted>} transparency - Transparency
+ * @param {combobox<None,MSAA,SSAA>} antialiasing - Antialiasing
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Object3D {
+    id: root
+
+    // An equirectangular image wrapped round the scene: both the backdrop and
+    // the light the objects are lit and reflected by, a soft studio sky with
+    // none. A file, as the probe's mip chain is baked off image data.
+    property string sky: ""
+    readonly property url skyUrl: Studio.MediaResolver.generation,
+                                  Studio.MediaResolver.uriFor(root.sky, root)
+
+    property string background: "Color"
+    property color color: "#20242c"
+    property real skyBrightness: 1
+    property real skyBlur: 0
+    property real skyRotation: 0
+
+    property string tonemap: "Linear"
+    // In stops: each one doubles the light.
+    property real exposure: 0
+
+    property real occlusion: 0
+    property real occlusionRange: 50
+
+    property bool fog: false
+    property color fogColor: "#8fa0b4"
+    property real fogDensity: 0.1
+
+    // Light brighter than `threshold` bleeds into a halo round it, reaching
+    // further the higher `spread` is.
+    property bool glow: false
+    property real glowStrength: 1
+    property real threshold: 1
+    property real spread: 0.7
+
+    // Fast draws what is see-through in one pass; Sorted pays for overlapping glass.
+    property string transparency: "Fast"
+    property string antialiasing: "MSAA"
+
+    readonly property var unusedSettings: (root.fog ? [] : ["fogColor", "fogDensity"])
+        .concat(root.glow ? [] : ["glowStrength", "threshold", "spread"])
+        .concat(root.background === "Sky" ? [] : ["skyBlur"])
+        .concat(root.background === "Color" ? [] : ["color"])
+        .concat(root.occlusion > 0 ? [] : ["occlusionRange"])
+
+    world: ({
+        background: root.background,
+        color: root.color,
+        sky: root.skyUrl,
+        skyBrightness: root.skyBrightness,
+        skyBlur: root.skyBlur,
+        skyRotation: Qt.vector3d(0, root.skyRotation, 0),
+        tonemap: root.tonemap,
+        exposure: root.exposure,
+        occlusion: root.occlusion,
+        occlusionRange: root.occlusionRange,
+        fog: root.fog,
+        fogColor: root.fogColor,
+        fogDensity: root.fogDensity,
+        glow: root.glow,
+        glowStrength: root.glowStrength,
+        glowThreshold: root.threshold,
+        glowSpread: root.spread,
+        sorted: root.transparency === "Sorted",
+        antialiasing: root.antialiasing
+    })
+}

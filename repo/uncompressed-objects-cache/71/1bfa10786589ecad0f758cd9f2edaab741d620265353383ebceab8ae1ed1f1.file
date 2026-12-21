@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Clip
+ * @description Trims its target to a start and a length.
+ * @keywords trim cut in out
+ * @typedef {InheritElement} Clip
+ * @category Video Elements
+ * @icon edit-cut
+ * @weight 50
+ * @param {number} start - Start
+ * @param {number} duration - Duration
+ */
+import QtQuick
+import Studio
+
+PassThrough {
+    property real start: 0
+    t: 0
+    duration: Math.max(0, (target?.duration ?? 0) - start)
+    // It ends where it is cut, whatever it holds.
+    lasting: false
+    timeShift: start
+    // Only where what it cuts from is on as well: a Delay inside keeps its lead-in empty.
+    cutsTarget: true
+}

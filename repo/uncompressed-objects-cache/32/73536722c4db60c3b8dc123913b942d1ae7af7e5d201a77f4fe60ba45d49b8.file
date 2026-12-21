@@ -1,0 +1,187 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One audio source in the Scenes panel's mixer: its level after the fader,
+// the fader, and mute. The fader is an Amplify node right after the source
+// and mute a Mute node after that - made the first time they are touched,
+// so what the mixer does is in the graph like everything else.
+ColumnLayout {
+    id: strip
+
+    required property var source
+    required property var manager
+
+    readonly property real floorDb: -60
+    readonly property real topDb: 6
+
+    function ofType(nodes, type) { return nodes.find(n => Studio.JSDocParser.getComponentName(n) === type) ?? null }
+    readonly property var gainNode: strip.ofType(sourceReaders.nodes, "AudioAmplify")
+    readonly property var muteNode: strip.ofType(gainReaders.nodes, "AudioMute")
+    Studio.NodeConsumers {
+        id: sourceReaders
+        manager: strip.manager
+        node: strip.source
+    }
+    Studio.NodeConsumers {
+        id: gainReaders
+        manager: strip.manager
+        node: strip.gainNode ?? strip.source
+    }
+    readonly property real gainDb: strip.gainNode ? strip.gainNode.gain : 0
+    readonly property bool muted: !!strip.muteNode && strip.muteNode.muted
+
+    // Fader travel: more of it near unity, where the fine moves are.
+    function positionOf(db) { return Math.pow(Math.max(0, Math.min(1, (db - strip.floorDb) / (strip.topDb - strip.floorDb))), 1.6) }
+    function dbAt(position) { return strip.floorDb + Math.pow(Math.max(0, Math.min(1, position)), 1 / 1.6) * (strip.topDb - strip.floorDb) }
+    function dbText(db) {
+        if (db <= strip.floorDb + 0.05) return "−∞"
+        const t = Math.abs(db) < 10 ? Math.abs(db).toFixed(1) : Math.round(Math.abs(db)).toString()
+        return (db < -0.05 ? "−" : db > 0.05 ? "+" : "") + t
+    }
+
+    function setGain(db) {
+        let node = strip.gainNode
+        if (!node) node = strip.manager.insertAfter("AudioAmplify", strip.source)
+        if (node) strip.manager.setNodeProperty(node, "gain", Math.round(db * 10) / 10)
+    }
+    function toggleMute() {
+        if (strip.muteNode) { strip.manager.setNodeProperty(strip.muteNode, "muted", !strip.muted); return }
+        strip.manager.insertAfter("AudioMute", strip.gainNode ?? strip.source)
+    }
+
+    spacing: Kirigami.Units.smallSpacing * 1.5
+    opacity: strip.muted ? 0.55 : 1
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+    // The meters, polled at the refresh rate a meter needs and no faster.
+    Timer {
+        interval: 33
+        repeat: true
+        running: strip.visible
+        property double last: Date.now()
+        onTriggered: {
+            const now = Date.now(), seconds = (now - last) / 1000
+            last = now
+            const peaks = strip.gainNode && strip.gainNode.audioPart ? strip.gainNode.audioPart.takeOutputPeaks() : []
+            const toDb = (v) => v > 0 ? 20 * Math.log10(v) : -120
+            left.peakDb = peaks.length ? toDb(peaks[0]) : -120
+            right.peakDb = peaks.length ? toDb(peaks[1]) : -120
+            left.advance(seconds)
+            right.advance(seconds)
+        }
+    }
+
+    RowLayout {
+        Layout.fillHeight: true
+        Layout.alignment: Qt.AlignHCenter
+        spacing: 6
+
+        Studio.StripMeter { id: left; Layout.fillHeight: true; floorDb: strip.floorDb; active: !!strip.gainNode }
+        Studio.StripMeter { id: right; Layout.fillHeight: true; floorDb: strip.floorDb; active: !!strip.gainNode }
+
+        Item {
+            id: fader
+            Layout.fillHeight: true
+            implicitWidth: 14
+            // From the keyboard: the arrows move a decibel, Page Up and Down
+            // six, Home sets it back to 0 dB.
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Slider
+            Accessible.name: i18n("Level of %1", strip.source ? strip.source.name : "")
+            Accessible.description: strip.dbText(strip.gainDb)
+            function keyStep(event) {
+                if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return NaN
+                return ({ [Qt.Key_Up]: 1, [Qt.Key_Right]: 1, [Qt.Key_Down]: -1, [Qt.Key_Left]: -1, [Qt.Key_PageUp]: 6, [Qt.Key_PageDown]: -6 })[event.key] ?? (event.key === Qt.Key_Home ? 0 : NaN)
+            }
+            Keys.onShortcutOverride: (event) => event.accepted = !isNaN(fader.keyStep(event))
+            Keys.onPressed: (event) => {
+                let step = fader.keyStep(event)
+                if (isNaN(step)) return
+                strip.setGain(step === 0 ? 0 : Math.max(strip.floorDb, Math.min(strip.topDb, strip.gainDb + step)))
+                event.accepted = true
+            }
+
+            Rectangle {
+                x: 6
+                width: 2
+                height: parent.height
+                color: Qt.alpha(Kirigami.Theme.textColor, 0.16)
+            }
+            Rectangle {
+                id: thumb
+                width: 14
+                height: 8
+                radius: 2
+                y: (fader.height - height) * (1 - strip.positionOf(strip.gainDb))
+                Kirigami.Theme.colorSet: Kirigami.Theme.Button
+                Kirigami.Theme.inherit: false
+                color: faderArea.pressed ? Qt.alpha(Kirigami.Theme.highlightColor, 0.3) : Kirigami.Theme.backgroundColor
+                border.width: 1
+                border.color: faderArea.containsMouse || faderArea.pressed || (fader.activeFocus && Studio.ModifierWatcher.keyboardNavigating) ? Kirigami.Theme.focusColor
+                            : Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.28)
+                Behavior on y { enabled: !faderArea.pressed; NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+            }
+            MouseArea {
+                id: faderArea
+                anchors.fill: parent
+                anchors.margins: -4
+                hoverEnabled: true
+                cursorShape: Qt.SizeVerCursor
+                property real grabOffset: 0
+                function dbFor(y) { return strip.dbAt(1 - (y - 4 - grabOffset) / (fader.height - thumb.height)) }
+                onPressed: (event) => {
+                    const onThumb = event.y - 4 >= thumb.y && event.y - 4 <= thumb.y + thumb.height
+                    grabOffset = onThumb ? event.y - 4 - thumb.y : thumb.height / 2
+                    strip.manager.journal.beginGesture(i18n("Change the Level of %1", strip.source.name))
+                    strip.setGain(dbFor(event.y))
+                }
+                onPositionChanged: (event) => { if (pressed) strip.setGain(dbFor(event.y)) }
+                onReleased: strip.manager.journal.endGesture()
+                onCanceled: strip.manager.journal.endGesture()
+                onDoubleClicked: strip.setGain(0)
+                onWheel: (wheel) => { if (wheel.angleDelta.y !== 0) strip.setGain(Math.max(strip.floorDb, Math.min(strip.topDb, strip.gainDb + (wheel.angleDelta.y > 0 ? 1 : -1)))) }
+            }
+        }
+    }
+
+    Label {
+        Layout.alignment: Qt.AlignHCenter
+        text: strip.dbText(strip.gainDb)
+        font.family: Studio.SettingStyle.monoFamily
+        font.pointSize: Kirigami.Theme.smallFont.pointSize
+    }
+
+    Button {
+        Layout.alignment: Qt.AlignHCenter
+        implicitWidth: Math.round(Kirigami.Units.gridUnit * 1.25)
+        implicitHeight: implicitWidth
+        padding: 2
+        checkable: true
+        checked: strip.muted
+        icon.name: strip.muted ? "audio-volume-muted" : "audio-volume-high"
+        display: AbstractButton.IconOnly
+        text: strip.muted ? i18n("Unmute %1", strip.source.name) : i18n("Mute %1", strip.source.name)
+        onToggled: {
+            strip.toggleMute()
+            checked = Qt.binding(() => strip.muted)
+        }
+        ToolTip.text: text
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    Label {
+        Layout.fillWidth: true
+        horizontalAlignment: Text.AlignHCenter
+        text: strip.source ? strip.source.name : ""
+        elide: Text.ElideRight
+        font: Kirigami.Theme.smallFont
+    }
+}

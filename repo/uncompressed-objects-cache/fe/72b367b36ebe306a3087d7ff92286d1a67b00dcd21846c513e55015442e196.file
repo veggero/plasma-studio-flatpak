@@ -1,0 +1,38 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Grid
+ * @description Evenly spaced lines on a background.
+ * @keywords lines pattern
+ * @typedef {TexturePattern} Grid
+ * @category Multimedia
+ * @icon grid-rectangular
+ * @weight 67
+ * @group Texture
+ * @param {color} lineColor - Line color
+ * @param {number} lineWidth - Line width
+ * @param {color} backgroundColor - Background
+ * @param {number} cellSize - Spacing
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.TexturePattern {
+    id: root
+
+    property string lineColor: "white"
+    property string backgroundColor: "transparent"
+    property real cellSize: 64
+    property real lineWidth: 1
+
+    Studio.TexturePattern.Frame {
+
+        property color lineColor: root.lineColor
+        property color backgroundColor: root.backgroundColor
+        property real cellSize: Math.max(1, root.cellSize)
+        property real lineWidth: Math.max(0, root.lineWidth)
+
+        fragmentShader: "qrc:/shaders/tex_grid.frag.qsb"
+    }
+}

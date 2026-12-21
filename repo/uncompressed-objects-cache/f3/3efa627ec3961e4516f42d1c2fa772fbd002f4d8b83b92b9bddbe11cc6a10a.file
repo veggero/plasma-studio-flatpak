@@ -1,0 +1,112 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A page's variables as they are edited: one row each, to reorder by its grip.
+// A variable belongs to the Canvas; rules change it, formulas read it, and Try
+// puts it back to its start value on Stop.
+ColumnLayout {
+    id: root
+    objectName: "variableList"
+
+    required property var manager
+    // The Canvas the variables belong to.
+    required property var page
+
+    readonly property bool running: root.manager.interaction.running
+    readonly property int count: root.manager.interaction.logicRevision >= 0 && root.manager.logic.variables(root.page).length
+    readonly property real rowHeight: Studio.SettingStyle.fieldHeight + Math.round(Kirigami.Units.smallSpacing * 0.67)
+
+    spacing: Kirigami.Units.smallSpacing
+
+    function add() {
+        const at = root.manager.logic.addVariable(root.page, { name: root.manager.logic.freshVariableName(root.page), type: "number", initial: 0 })
+        if (at >= 0) Qt.callLater(() => rows.itemAt(at)?.focusName())
+    }
+
+    // What reads a variable, in words, for the warning before it goes.
+    function usersOf(uses) {
+        const words = uses.slice(0, 4).map(u => u.kind === "expression" ? i18n("%1's %2 formula", u.element, u.label)
+            : u.kind === "rule" ? i18n("rule %1 of %2", u.label, u.element) : i18n("%1 on %2", u.label, u.element))
+        return words.join(", ") + (uses.length > 4 ? i18n(" and %1 more", uses.length - 4) : "")
+    }
+    function remove(i) {
+        const variable = root.manager.logic.variables(root.page)[i]
+        const uses = root.manager.logic.variableUses(root.page, variable.name)
+        if (uses.length === 0) { root.manager.logic.removeVariable(root.page, i); return }
+        confirmation.index = i
+        confirmation.active = true
+        confirmation.item.title = i18n("Delete %1?", variable.name)
+        confirmation.item.subtitle = i18n("Used by %1.", root.usersOf(uses))
+        confirmation.item.open()
+    }
+
+    Studio.RowReorder {
+        id: reorder
+        rows: rows
+        onMoved: (from, to) => {
+            const held = rows.itemAt(from)?.grip.activeFocus
+            root.manager.logic.moveVariable(root.page, from, to)
+            if (held) Qt.callLater(() => rows.itemAt(to)?.grip.forceActiveFocus(Qt.TabFocusReason))
+        }
+    }
+
+    Label {
+        Layout.alignment: Qt.AlignRight
+        visible: root.running && root.count > 0
+        text: i18nc("@label column heads while the preview is being tried: what a variable starts as, and what it is now", "start → now")
+        font: Studio.SettingStyle.smallFont
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+    }
+
+    Item {
+        Layout.fillWidth: true
+        Layout.preferredHeight: root.count * root.rowHeight
+        visible: root.count > 0
+        Repeater {
+            id: rows
+            model: root.count
+            delegate: VariableRow {
+                id: variableRow
+                width: parent.width
+                y: index * root.rowHeight
+                manager: root.manager
+                page: root.page
+                count: root.count
+                lifted: reorder.dragIndex === index
+                transform: Translate {
+                    y: reorder.dyOf(variableRow.index)
+                    Behavior on y {
+                        enabled: !reorder.settling && variableRow.index !== reorder.dragIndex
+                        NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+                    }
+                }
+                onDragStarted: reorder.begin(index)
+                onDragMoved: (dy) => reorder.drag(index, dy)
+                onDragEnded: reorder.end()
+                onDragCancelled: reorder.cancel()
+                onMoveRequested: (delta) => reorder.step(index, delta)
+                onDeleteRequested: root.remove(index)
+            }
+        }
+    }
+
+    // Made when a variable that is read is about to go.
+    Loader {
+        id: confirmation
+        property int index: -1
+        active: false
+        sourceComponent: Studio.ConfirmDialog {
+            confirmText: i18n("Delete")
+            confirmIcon: "edit-delete"
+            onConfirmed: root.manager.logic.removeVariable(root.page, confirmation.index)
+            onClosed: confirmation.active = false
+        }
+    }
+}

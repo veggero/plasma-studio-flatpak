@@ -1,0 +1,64 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+
+// "There is an autosave for this document that is newer than the document."
+Kirigami.PromptDialog {
+    id: root
+
+    property url documentFile: ""
+    property url recoveryFile: ""
+    property string recoveredAt: ""
+    property string documentName: ""
+
+    signal restoreRequested()
+    signal discardRequested()
+
+    // Asks about `recovery`, the autosave of `document`, written `when`.
+    function offer(document, recovery, when, name) {
+        root.documentFile = document
+        root.recoveryFile = recovery
+        root.recoveredAt = when
+        root.documentName = name
+        root.open()
+    }
+
+    function chooseRestore() { root.close(); root.restoreRequested() }
+    function chooseDiscard() { root.close(); root.discardRequested() }
+
+    readonly property string when: root.recoveredAt === "" ? i18n("the interrupted session") : root.recoveredAt
+    title: i18n("Recover unsaved changes?")
+    subtitle: root.documentName === ""
+        ? i18n("An autosave from %1 has newer work than the saved file.", root.when)
+        : i18n("An autosave of “%1” from %2 has newer work than the saved file.", root.documentName, root.when)
+    dialogType: Kirigami.PromptDialog.Information
+    preferredWidth: Kirigami.Units.gridUnit * 26
+    maximumWidth: preferredWidth
+    standardButtons: Kirigami.Dialog.NoButton
+    // Escape must not silently pick one of two destructive answers.
+    closePolicy: Popup.NoAutoClose
+
+    customFooterActions: [
+        Kirigami.Action {
+            id: restoreAction
+            text: i18n("Restore")
+            icon.name: "document-revert"
+            onTriggered: root.chooseRestore()
+        },
+        Kirigami.Action {
+            text: i18n("Discard Autosave")
+            icon.name: "edit-delete"
+            onTriggered: root.chooseDiscard()
+        }
+    ]
+
+    function highlightRestore() {
+        let restore = root.customFooterButton(restoreAction)
+        if (restore) restore.highlighted = true
+    }
+    Component.onCompleted: Qt.callLater(root.highlightRestore)
+    onAboutToShow: root.highlightRestore()
+}

@@ -1,0 +1,84 @@
+/**
+ * @edit RadialBlur
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// The falloff of a Radial Blur drawn on the picture: a dot for the centre and
+// two rings for where the blur starts and where it reaches full radius.
+CenterEditTool {
+    id: editor
+
+    centerEditText: i18n("Move Blur Center")
+    readonly property var blurNode: editTarget
+
+    // The shader measures distance from the centre with 1 at the far corner,
+    // which is half the element's diagonal in pixels.
+    readonly property real halfDiagonal: blurNode ? Math.hypot(blurNode.width, blurNode.height) / 2 : 1
+
+    // Where the ring at normalised distance `v` meets the screen, to the right of the centre.
+    function ringScreen(v) {
+        if (!blurNode) return Qt.point(0, 0)
+        let c = centerPoint()
+        return editToScreen(c.x + v * halfDiagonal, c.y)
+    }
+
+    function ringRadius(v) {
+        let p = ringScreen(v)
+        return Math.hypot(p.x - centerScreen.x, p.y - centerScreen.y)
+    }
+
+    // The normalised distance of a screen point from the centre.
+    function distanceAt(sx, sy) {
+        let p = editToLocal(sx, sy)
+        let c = centerPoint()
+        return clamp01(Math.hypot(p.x - c.x, p.y - c.y) / halfDiagonal)
+    }
+
+    // Falloff rings sit below the handles, so overlapping controls remain draggable.
+    Repeater {
+        model: ["start", "end"]
+        Rectangle {
+            required property string modelData
+            visible: editor.blurNode !== null
+            z: 4
+            width: editor.ringRadius(editor.blurNode?.[modelData] ?? 0) * 2
+            height: width
+            radius: width / 2
+            x: Math.round(editor.centerScreen.x - width / 2)
+            y: Math.round(editor.centerScreen.y - height / 2)
+            color: "transparent"
+            border.color: palette.highlight
+            border.width: 1
+            opacity: modelData === "start" ? 0.7 : 1
+        }
+    }
+
+    Repeater {
+        model: ["start", "end"]
+        DragHandle {
+            id: boundary
+            required property string modelData
+            readonly property bool first: modelData === "start"
+            tool: editor
+            visible: editor.blurNode !== null
+            pos: editor.ringScreen(editor.blurNode?.[modelData] ?? 0)
+            editText: first ? i18n("Where the Blur Starts") : i18n("Where the Blur Is Strongest")
+            dragged: p => editor.setProp(editor.blurNode, boundary.modelData, editor.distanceAt(p.x, p.y))
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: 12
+                height: width
+                radius: width / 2
+                color: boundary.first ? palette.base : palette.highlight
+                border.color: boundary.first ? palette.highlight : palette.base
+                border.width: 2
+            }
+        }
+    }
+}

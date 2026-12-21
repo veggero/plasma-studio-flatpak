@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Tempo
+ * @description Speeds up or slows down the sound without changing its pitch.
+ * @keywords speed time stretch faster slower duration length rate
+ * @typedef {AudioEffect} AudioTempo
+ * @category Audio Effects
+ * @icon chronometer
+ * @weight 12
+ * @param {slider<0.5, 2>} tempo - Tempo
+ * @unit tempo ×
+ */
+import QtQuick
+import Studio
+
+// Sound only, like the other audio effects: a picture to match is sped up
+// with Playback Speed and joined to it.
+AudioEffect {
+    id: root
+    effectName: "tempo"
+
+    property real tempo: 1.0
+
+    // Its target's clock is its own, read through the stretch: nothing is
+    // pushed down, so a Join that also shows the target's picture keeps it.
+    timeRole: TimedElement.Leaf
+
+    // Keyed, the tempo moves through time: its target's sound is as far in
+    // as the tempo's integral, so its length and its timing follow the keys.
+    SpeedMap {
+        id: speedMap
+        element: root
+        propertyName: "tempo"
+        minimum: 0.25
+        maximum: 4
+    }
+
+    function mapTimeToElement(t, el) {
+        void speedMap.revision
+        return root.bypassed ? t : speedMap.integral(t)
+    }
+
+    function mapTimeFromElement(t, el) {
+        void speedMap.revision
+        return root.bypassed ? t : speedMap.inverse(t)
+    }
+}

@@ -1,0 +1,149 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The tool armed on the track and the gesture in flight, as drawn before it
+// is written: a move of the selected clips, a trim, a slip, a ripple or a
+// spacer drag, an envelope handle held, and what is under the pointer. The
+// edits work a drag out and answer what to draw, which draw() takes.
+QtObject {
+    id: gesture
+
+    required property Studio.TimeAxis axis
+    required property Studio.TimelineTracks tracks
+
+    // "razor", "trim", "ripple", "spacer" or "" for select.
+    property string activeTool: ""
+    readonly property bool razorArmed: gesture.activeTool === "razor"
+    readonly property bool trimArmed: gesture.activeTool === "trim"
+    readonly property bool rippleArmed: gesture.activeTool === "ripple"
+    readonly property bool spacerArmed: gesture.activeTool === "spacer"
+    // The tools as the headers offer them, the timeline's and the audio editor's.
+    readonly property var tools: [
+        { key: "", icon: "edit-select", tip: i18nc("%1 the tool and its key", "%1: drag an end to trim, a cut between clips to roll", Studio.Keymap.tip(i18n("Select"), "timeline.select")) },
+        { key: "razor", icon: "edit-cut", tip: Studio.Keymap.tip(i18n("Razor"), "timeline.razor") },
+        { key: "trim", icon: "kdenlive-slip", tip: i18nc("%1 the tool and its key", "%1: drag to slip, Alt+drag to slide", Studio.Keymap.tip(i18n("Trim"), "timeline.trim")) },
+        { key: "ripple", icon: "distribute-horizontal-x", tip: Studio.Keymap.tip(i18n("Ripple"), "timeline.ripple") },
+        { key: "spacer", icon: "distribute-horizontal-equal", tip: Studio.Keymap.tip(i18n("Spacer"), "timeline.spacer") }
+    ]
+
+    // Held still for the length of a drag, so a span that changes under it does not move the view.
+    property bool dragging: false
+    property real lockedTimeScale: 1
+    function begin() {
+        gesture.lockedTimeScale = gesture.axis.timeScale
+        gesture.dragging = true
+    }
+    // Lets go of a drag's drawn state and writes it with `commit`, in one turn
+    // so nothing is drawn between. Held by a beat: the span binding has not
+    // yet caught up with the edit.
+    function end(commit) {
+        let held = gesture.dragging, scale = gesture.lockedTimeScale
+        gesture.dragging = false
+        gesture.moveRefs = []
+        gesture.moveDelta = 0
+        gesture.moveLaneShift = 0
+        gesture.moveValid = true
+        gesture.trimRef = null
+        gesture.trimEdge = ""
+        gesture.trimDelta = 0
+        gesture.trimEnds = []
+        gesture.trimMode = ""
+        gesture.trimHeld = null
+
+        gesture.slipRefs = []
+        gesture.slipDelta = 0
+        gesture.tracks.rebuild()
+        // The edge is taken before the edit, which may lengthen the page under it.
+        if (held) gesture.axis.holdView(scale)
+        if (commit) commit()
+        gesture.clearPending()
+    }
+    // Takes the drawing state a drag answers: each key is one of the properties below.
+    function draw(state) { for (let key in state) gesture[key] = state[key] }
+
+    // Eases clips into place for a moment: after a drop, a refused drop, or a snap.
+    property bool settling: false
+    function settle() {
+        gesture.settling = true
+        gesture.settleTimer.restart()
+    }
+    readonly property Timer settleTimer: Timer { interval: Kirigami.Units.longDuration + 50; onTriggered: gesture.settling = false }
+    signal moveRefused(var refs)
+    // A snap catching or letting go eases the clips over, briefly.
+    property bool snapEasing: false
+    onSnapAtChanged: if (gesture.moveRefs.length) { gesture.snapEasing = true; gesture.snapEaseTimer.restart() }
+    readonly property Timer snapEaseTimer: Timer { interval: Kirigami.Units.shortDuration; onTriggered: gesture.snapEasing = false }
+    // The clip a press is holding down, drawn lifted.
+    property int pressedClip: -1
+    // A clip's fade or a sound's level being dragged: { ref, what, value, fade }, `fade` the node a fade sets.
+    property var envelopeDrag: null
+
+    // ---- a move of the selected clips, drawn before it is written.
+    property var moveRefs: []
+    property real moveDelta: 0
+    property int moveLaneShift: 0
+    property bool moveValid: true
+    // A snap line, in group time; -1 for none.
+    property real snapAt: -1
+
+    // ---- a trim, drawn the same way: the clip held and which of its edges,
+    // how far, and every clip an edge of which goes along (its linked clips),
+    // with which edge and how far it may go, as [{ ref, side, lo, hi }].
+    property var trimRef: null
+    property string trimEdge: ""
+    property real trimDelta: 0
+    property var trimEnds: []
+    function trimSideOf(ref) { const end = gesture.trimEnds.find(e => e.ref === ref); return end ? end.side : "" }
+    // How far `ref`'s end goes: a linked clip held at its neighbour stops there.
+    function trimDeltaOf(ref) {
+        const end = gesture.trimEnds.find(e => e.ref === ref)
+        return !end ? 0 : Math.max(end.lo ?? -Infinity, Math.min(end.hi ?? Infinity, gesture.trimDelta))
+    }
+    // What the drag in progress does at the cuts, for the two-up frames:
+    // "trim" an end, "roll" a cut, "slip" what a clip shows, "slide" a clip between its neighbours; "" none.
+    property string trimMode: ""
+    // The end the pointer holds ("left", "right") and how far it has gone, in ms.
+    property var trimHeld: null
+    // A slip: the clips whose content moves under them, and by how much, in ms.
+    property var slipRefs: []
+    property real slipDelta: 0
+
+    // ---- a ripple or spacer drag not yet written: everything from
+    // `pendingFrom` rides by `pendingShift`, bar the clips in `pendingExcept` and locked lanes.
+    property real pendingFrom: -1
+    property real pendingShift: 0
+    property var pendingExcept: null
+    readonly property bool spacerDragging: gesture.spacerArmed && gesture.pendingFrom >= 0
+    function shiftOf(start, ref, lane) {
+        return gesture.pendingFrom >= 0 && start >= gesture.pendingFrom - 0.001 && !(gesture.pendingExcept && gesture.pendingExcept.indexOf(ref) >= 0)
+            && gesture.moveRefs.indexOf(ref) < 0 && !(lane && lane.locked) ? gesture.pendingShift : 0
+    }
+    // Where a clip from `start` to `end` is drawn while a drag is in hand: carried by a
+    // move, a trim or a ripple still being dragged; the timeline's and the audio editor's.
+    function shownStart(ref, start, lane) {
+        return start + gesture.shiftOf(start, ref, lane) + (gesture.moveRefs.indexOf(ref) >= 0 ? gesture.moveDelta : 0)
+            + (gesture.trimSideOf(ref) === "left" ? gesture.trimDeltaOf(ref) : 0)
+    }
+    function shownEnd(ref, start, end, lane) {
+        return end + gesture.shiftOf(start, ref, lane) + (gesture.moveRefs.indexOf(ref) >= 0 ? gesture.moveDelta : 0)
+            + (gesture.trimSideOf(ref) === "right" ? gesture.trimDeltaOf(ref) : 0)
+    }
+    function clearPending() {
+        gesture.pendingFrom = -1
+        gesture.pendingShift = 0
+        gesture.pendingExcept = null
+    }
+
+    // The clip and edge under the pointer, from the track's pointer area;
+    // on a cut between two clips (`hoverEdge` "roll"), the clip after it.
+    property int hoverClip: -1
+    property string hoverEdge: ""
+    property int hoverPartner: -1
+    // Where a click of the armed razor would cut the hovered clip, or -1.
+    property real razorAt: -1
+}

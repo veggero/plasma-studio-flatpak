@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls as QQC
+import QtQuick.Dialogs as QD
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Pointing the project at a file that moved.
+Item {
+    id: root
+
+    required property var manager
+    // The path being replaced, and the node the request came from (null from a notification).
+    property string oldSource: ""
+    property var originNode: null
+    // Every node pointing at oldSource, read once when the dialog opens.
+    property var sharers: []
+    property url pickedFile: ""
+    // { source: url } for the project's other missing files, found where pickedFile is.
+    property var found: ({})
+    readonly property var foundSources: Object.keys(root.found)
+    readonly property string oldName: Studio.MediaResolver.fileName(root.oldSource)
+    // What the picker asks for: the name, or the whole old path when another missing file has that name.
+    property string oldLabel: ""
+    // How many other clips would come along.
+    readonly property int otherCount: Math.max(0, root.sharers.length - (root.originNode ? 1 : 0))
+
+    signal relinked(string oldSource, url newFile, int nodeCount, int fileCount)
+
+    readonly property alias confirmDialog: confirm
+
+    function openFor(source, node) {
+        if (!source) return
+        root.oldSource = source
+        root.originNode = node || null
+        root.sharers = root.manager.nodesUsingSource(source)
+        root.found = ({})
+        let twin = root.manager.missingSources().some(s => s !== source && Studio.MediaResolver.fileName(s) === root.oldName)
+        root.oldLabel = twin ? Studio.MediaResolver.localPath(source) : root.oldName
+        let reader = root.originNode || root.sharers[0]
+        // A new dialog each time: one given other filters after a pick opened
+        // with no filter chosen at all (Qt's GTK dialog), listing every file.
+        if (root.picker) root.picker.destroy()
+        const picker = root.picker = pickerKind.createObject(root)
+        picker.nameFilters = Studio.MediaResolver.nameFiltersFor(reader ? Studio.JSDocParser.getComponentName(reader) : "", source)
+        picker.currentFolder = Studio.MediaResolver.folderOf(source)
+        picker.open()
+    }
+
+    // The file picked for oldSource, applied at once unless there is something to ask.
+    function pick(file) {
+        root.pickedFile = file
+        root.found = Studio.MediaResolver.findMoved(root.oldSource, String(file), root.manager.missingSources())
+        if ((root.otherCount === 0 || !root.originNode) && root.foundSources.length === 0) { root.apply(file, true, false); return }
+        alsoOthers.checked = alsoFound.checked = true
+        confirm.open()
+    }
+
+    // `everything` false means only the node the request came from; `withFound`
+    // brings the other missing files found beside newFile along.
+    function apply(newFile, everything, withFound) {
+        let moves = Object.assign({}, withFound ? root.found : {})
+        moves[root.oldSource] = String(newFile)
+        const count = root.manager.relinkMedia(moves, everything ? null : root.originNode)
+        // The resolver caches its answers; this clears the placeholders and starts the decoders.
+        Studio.MediaResolver.rescan()
+        if (count > 0) root.relinked(root.oldSource, newFile, count, Object.keys(moves).length)
+    }
+
+    property QD.FileDialog picker: null
+
+    Component {
+        id: pickerKind
+        QD.FileDialog {
+            id: picker
+            objectName: "relinkPicker"
+            title: root.oldLabel === "" ? i18n("Relink media") : i18n("Relink %1", root.oldLabel)
+            fileMode: QD.FileDialog.OpenFile
+            currentFolder: Studio.LastFolder.folder
+            onAccepted: {
+                Studio.LastFolder.remember(picker.selectedFile)
+                root.pick(picker.selectedFile)
+            }
+        }
+    }
+
+    Kirigami.PromptDialog {
+        id: confirm
+        objectName: "relinkConfirm"
+        parent: QQC.Overlay.overlay
+        title: i18n("Relink “%1”?", root.oldName)
+        subtitle: i18n("From now on it is read from %1.", Studio.MediaResolver.localPath(String(root.pickedFile)))
+        dialogType: Kirigami.PromptDialog.Information
+        preferredWidth: Kirigami.Units.gridUnit * 26
+        maximumWidth: preferredWidth
+        standardButtons: Kirigami.Dialog.NoButton
+
+        QQC.CheckBox {
+            id: alsoOthers
+            objectName: "relinkAlsoOthers"
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            visible: !!root.originNode && root.otherCount > 0
+            checked: true
+            text: i18np("Also relink the %1 other clip using this file", "Also relink the %1 other clips using this file", root.otherCount)
+        }
+
+        QQC.CheckBox {
+            id: alsoFound
+            objectName: "relinkAlsoFound"
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            visible: root.foundSources.length > 0
+            checked: true
+            text: i18np("Also relink %1 other missing file found there", "Also relink %1 other missing files found there", root.foundSources.length)
+            QQC.ToolTip.visible: hovered
+            QQC.ToolTip.text: root.foundSources.map(s => Studio.MediaResolver.fileName(s)).join(", ")
+        }
+
+        customFooterActions: [
+            Kirigami.Action {
+                id: relinkAction
+                text: i18n("Relink")
+                icon.name: "edit-link"
+                onTriggered: { confirm.close(); root.apply(root.pickedFile, alsoOthers.checked, alsoFound.checked) }
+            },
+            Kirigami.Action {
+                text: i18n("Cancel")
+                icon.name: "dialog-cancel"
+                onTriggered: confirm.close()
+            }
+        ]
+        onAboutToShow: {
+            let button = confirm.customFooterButton(relinkAction)
+            if (button) button.highlighted = true
+        }
+    }
+}

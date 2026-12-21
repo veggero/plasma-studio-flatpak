@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Vectorscope
+ * @description Hue and saturation, with the skin-tone line.
+ * @keywords scope hue skin tone
+ * @typedef {Scope} Vectorscope
+ * @category Scopes
+ * @icon office-chart-polar
+ * @weight 85
+ * @param {slider<0.25,4>} traceScale - Gain
+ */
+import QtQuick
+import QtQuick as QQ
+import Studio
+
+Scope {
+    id: root
+
+    width: 300
+    height: 300
+
+    // How bright the cloud is drawn, as a multiple of the default.
+    property real traceScale: 1
+    // Read between the cells once each is drawn two pixels or more, else cell by cell, which keeps a flat colour a sharp dot.
+    smoothBins: root.graticule.plotRect.width * root.faceScale >= 2 * root.binner.binWidth
+
+    binner.mode: ScopeBinner.Vectorscope
+    graticule.kind: ScopeGraticule.Vector
+
+    Scope.Plot {
+        fragmentShader: "qrc:/shaders/scope_vectorscope.frag.qsb"
+        property real gain: root.traceScale * 2048
+        blending: true
+    }
+}

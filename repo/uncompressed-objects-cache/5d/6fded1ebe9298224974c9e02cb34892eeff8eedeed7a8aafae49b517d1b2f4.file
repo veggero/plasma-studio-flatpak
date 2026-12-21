@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// Pins a node's derived box for the duration of a drag, while `holding`.
+QtObject {
+    id: root
+
+    property Item node: null
+    property bool holding: true
+    property Item target: null
+    property bool active: false
+    property rect box: Qt.rect(0, 0, 0, 0)
+
+    onActiveChanged: {
+        if (!active) { target = null; return }
+        if (!node || !holding) return
+        box = Qt.rect(node.x, node.y, node.width, node.height)
+        target = node
+    }
+
+    property Binding pinX: Binding { target: root.target; property: "x"; value: root.box.x; when: root.target !== null; restoreMode: Binding.RestoreBindingOrValue }
+    property Binding pinY: Binding { target: root.target; property: "y"; value: root.box.y; when: root.target !== null; restoreMode: Binding.RestoreBindingOrValue }
+    property Binding pinWidth: Binding { target: root.target; property: "width"; value: root.box.width; when: root.target !== null; restoreMode: Binding.RestoreBindingOrValue }
+    property Binding pinHeight: Binding { target: root.target; property: "height"; value: root.box.height; when: root.target !== null; restoreMode: Binding.RestoreBindingOrValue }
+}

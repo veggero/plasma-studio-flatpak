@@ -1,0 +1,255 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A captions clip's cues, one block each where it is shown, the cue on
+// screen now lit and the one picked outlined. The track's pointer area asks it
+// which cue, and which end of it, is under a press, and draws a cue being
+// dragged through `drag`; the words are typed in a box over the block.
+Item {
+    id: root
+
+    required property Item host
+    readonly property var leaf: host.leaf
+    required property Studio.TimelineTracks tracks
+    required property Studio.NodeManager manager
+    required property Item keysTo
+
+    // Every edit of the cues, the same the preview and the cue list make.
+    readonly property Studio.CueEdits edits: Studio.CueEdits { manager: root.manager; node: root.leaf; offersSlot: false }
+    // A cue being dragged, as it would land: { index, start, end } on the cues' clock, or null.
+    property var drag: null
+
+    // The clock the cues are on, as the timeline places it: captions following their sound are on the
+    // clip heard - its file's time, through its trim, Truncate Silence or speed - others on their own clip.
+    readonly property var cueClock: {
+        void root.tracks.laneCount
+        const owner = root.edits.owner
+        const heard = owner && owner.followsSource ? owner.soundSource : null
+        const ref = heard ? root.tracks.refsHolding([heard])[0] ?? null : null
+        return ref ? { ref: ref, leaf: heard } : { ref: root.host.ref, leaf: root.leaf }
+    }
+    // A moment on the cues' clock, in the group's.
+    function groupTimeOfCue(t) { return root.tracks.groupTimeOf(root.cueClock.ref, root.cueClock.leaf, t) }
+    // Each cue's span in the group's clock, relative to the clip's start.
+    function spanOf(cue) {
+        const start = root.host.clipStart
+        return { from: root.groupTimeOfCue(cue.start) - start, to: root.groupTimeOfCue(cue.end) - start }
+    }
+    readonly property var spans: root.edits.cues.map(c => root.spanOf(c))
+    // Where cue `index` starts, in the group's clock; on the clip, for a cue starting before its trim.
+    function groupStartOf(index) { return root.spans[index] ? Math.max(root.host.clipStart, root.spans[index].from + root.host.clipStart) : -1 }
+    // The playhead on the cues' clock while it is over the clip, else -1: past the last cue the node
+    // itself is off show and has no time to tell, but a cue can be added there.
+    function playheadCueTime() {
+        const t = root.host.clock.playheadTime
+        return t >= root.host.clipStart && t < root.host.clipEnd ? root.cueTimeOf(t) : -1
+    }
+    // Whether the clip ends with its cues, untrimmed, as a caption box of its own does: then it grows
+    // with a cue taken past its end, up to the next clip in its lane.
+    readonly property bool growsWithCues: {
+        if (!root.leaf || root.leaf.frame || root.cueClock.leaf !== root.leaf) return false
+        for (let n = root.host.ref, guard = 0; n && n !== root.leaf && guard < 64; n = n.target, ++guard)
+            if (n.cutsTarget) return false
+        return true
+    }
+    // Where the next clip in its lane starts, in the group's clock, or Infinity.
+    function nextClipStart() {
+        const own = root.tracks.clipFor(root.host.ref)
+        let at = Infinity
+        for (const c of root.tracks.clips)
+            if (c.lane === own.lane && c.targetRef !== own.targetRef && c.start >= own.end - 0.5) at = Math.min(at, c.start)
+        return at
+    }
+    // Where a cue added at the playhead would go, or null.
+    function slotAtPlayhead() { return root.edits.slotAt(root.playheadCueTime()) }
+    readonly property int current: root.leaf && root.leaf.currentIndex !== undefined ? root.leaf.currentIndex : -1
+
+    function xOf(groupTime) { return (groupTime - root.host.contentShift) * root.host.timeScale + 1 }
+    // The moment on the cues' clock shown at `localX`.
+    function cueTimeAt(localX) { return root.cueTimeOf((localX - 1) / root.host.timeScale + root.host.contentShift + root.host.clipStart) }
+    // The moment on the cues' clock at the group's `want`: the clock the clip plays them on, turned round.
+    // It only ever runs forward, so halving the stretch it is in finds it.
+    function cueTimeOf(want) {
+        const at = t => root.groupTimeOfCue(t)
+        let lo = 0, hi = 1000
+        for (let guard = 0; at(hi) < want && guard < 40; ++guard) hi *= 2
+        for (let i = 0; i < 60 && hi - lo > 0.01; ++i) {
+            const mid = (lo + hi) / 2
+            if (at(mid) < want) lo = mid
+            else hi = mid
+        }
+        return hi
+    }
+
+    // The cue under (localX, localY) and which part of it a press grabs: "start" or "end" by its ends,
+    // "body" elsewhere; null over no cue, above the cues' strip, or while the cues are being written.
+    function hit(localX, localY) {
+        if (!root.visible || root.edits.busy || localY < root.y || localY > root.y + root.height) return null
+        // The cue the pointer is on, else one it is just short of; nearer the end, the later.
+        let found = -1
+        for (let slack of [0, 3]) {
+            for (let i = root.spans.length - 1; i >= 0 && found < 0; --i)
+                if (localX >= root.xOf(root.spans[i].from) - slack && localX <= root.xOf(root.spans[i].to) + slack) found = i
+            if (found >= 0) break
+        }
+        if (found < 0) return null
+        const x0 = root.xOf(root.spans[found].from), x1 = root.xOf(root.spans[found].to)
+        const grip = Math.min(6, (x1 - x0) / 4)
+        return { index: found, part: localX - x0 <= grip ? "start" : x1 - localX <= grip ? "end" : "body" }
+    }
+
+    // Where dragging cue `index`'s `part`, grabbed at the group's `pressTime`, to `time` lands it: the
+    // edge dragged - the start, for the whole cue - on the frame `toFrame` gives, and caught by the
+    // group's `playhead` within `near` ms, the whole cue by either end.
+    function dragAt(index, part, pressTime, time, toFrame, playhead, near) {
+        const cue = root.edits.cues[index]
+        if (!cue) return null
+        const shift = time - pressTime
+        const caught = g => Math.abs(g - playhead) <= near
+        const edge = part === "end" ? cue.end : cue.start
+        let at = toFrame(root.groupTimeOfCue(edge) + shift)
+        if (caught(at)) at = playhead
+        else if (part === "body" && caught(root.groupTimeOfCue(cue.end) + shift)) return root.dragTo(index, part, cue.end, root.cueTimeOf(playhead))
+        return root.dragTo(index, part, edge, root.cueTimeOf(at))
+    }
+    // Where dragging cue `index`'s `part` from the cues' moment `from` to `to` lands it, against its
+    // neighbours, and inside the clip, past whose ends it would never be seen - unless it was already out.
+    function dragTo(index, part, from, to) {
+        const cue = root.edits.cues[index]
+        if (!cue) return null
+        const placed = part === "body" ? root.edits.clampedMove(index, to - from)
+            : part === "start" ? root.edits.clampedTiming(index, cue.start + to - from, cue.end)
+            : root.edits.clampedTiming(index, cue.start, cue.end + to - from)
+        if (!placed) return null
+        const first = Math.min(cue.start, root.cueTimeOf(root.host.clipStart))
+        const next = root.growsWithCues ? root.nextClipStart() : root.host.clipEnd
+        const last = Math.max(cue.end, next === Infinity ? Infinity : root.cueTimeOf(next))
+        if (part === "body") {
+            const length = placed.end - placed.start
+            placed.start = Math.round(Math.max(first, Math.min(placed.start, last - length)))
+            placed.end = placed.start + length
+        } else {
+            placed.start = Math.max(placed.start, Math.round(first))
+            placed.end = Math.min(placed.end, Math.round(last))
+        }
+        return { index: index, start: placed.start, end: placed.end }
+    }
+    function writeDrag() {
+        const d = root.drag
+        root.drag = null
+        if (!d) return
+        const cue = root.edits.cues[d.index]
+        if (cue && cue.end - cue.start === d.end - d.start) root.edits.move(d.index, d.start - cue.start)
+        else root.edits.retime(d.index, d.start, d.end)
+    }
+
+    Repeater {
+        model: root.spans.length
+        Rectangle {
+            id: block
+            required property int index
+            readonly property bool dragged: !!root.drag && root.drag.index === index
+            readonly property var span: dragged ? root.spanOf(root.drag) : root.spans[index] ?? ({ from: 0, to: 0 })
+            readonly property bool picked: root.edits.selected === index
+            objectName: "cueBlock"
+            x: root.xOf(span.from)
+            width: Math.max(2, (span.to - span.from) * root.host.timeScale - 2)
+            height: root.height
+            radius: 3
+            // The one picked in the highlight, the one spoken now lighter than the rest.
+            color: picked ? Kirigami.Theme.highlightColor : index === root.current ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.22)
+            border.width: picked ? 1 : 0
+            border.color: "white"
+            z: picked ? 1 : 0
+            // Its words, as far as they fit.
+            Text {
+                anchors.fill: parent
+                anchors.leftMargin: 3
+                anchors.rightMargin: 3
+                visible: block.width > 14 && root.height >= 12
+                text: (root.edits.cues[block.index]?.text ?? "").replace(/\n/g, " ")
+                color: block.picked ? Kirigami.Theme.highlightedTextColor : "white"
+                font.pixelSize: Math.min(11, root.height - 2)
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                maximumLineCount: 1
+            }
+        }
+    }
+
+    // The words of cue `index` - or of a new cue in the slot at the playhead, for -1 - typed in a box
+    // over where it is drawn: Enter writes them, Shift+Enter starts a new line, Escape gives them up.
+    function editWords(index) {
+        const cue = index >= 0 ? root.edits.cues[index] : null
+        const slot = index < 0 ? root.slotAtPlayhead() : null
+        if (root.edits.busy || (index >= 0 && !cue) || (index < 0 && !slot)) return
+        if (cue) root.edits.select(index)
+        words.cueStart = cue ? cue.start : -1
+        words.addAt = slot ? slot.start : -1
+        words.text = cue ? cue.text : ""
+        words.span = root.spanOf(cue ?? slot)
+        words.visible = true
+        words.selectAll()
+        words.forceActiveFocus()
+    }
+    readonly property bool typing: words.visible
+    // Whether the view's point (x, y) of `view` is on the box being typed into.
+    function onTyping(view, x, y) {
+        if (!words.visible) return false
+        const p = words.mapFromItem(view, x, y)
+        return p.x >= 0 && p.y >= 0 && p.x < words.width && p.y < words.height
+    }
+
+    TextArea {
+        id: words
+        objectName: "cueWordsField"
+        // The cue typed into, by where it starts, so cues added or taken away meanwhile do not change which.
+        property real cueStart: -1
+        // Where a new cue goes, on the cues' clock, when that is what is typed.
+        property real addAt: -1
+        property var span: ({ from: 0, to: 0 })
+        visible: false
+        // Over the clip, not inside it: the clip clips what it draws to its rounded block.
+        parent: root.host.parent
+        // The cues' strip sits inside the clip's one-pixel border.
+        x: Math.round(root.host.x + 1 + root.xOf(span.from))
+        y: Math.round(root.host.y + 1 + root.y + root.height / 2 - height / 2)
+        width: Math.max(Kirigami.Units.gridUnit * 12, (span.to - span.from) * root.host.timeScale)
+        z: 50
+        placeholderText: i18n("Type a subtitle")
+        wrapMode: TextEdit.Wrap
+        background: Rectangle {
+            color: Kirigami.Theme.backgroundColor
+            radius: Kirigami.Units.cornerRadius
+            border.color: Kirigami.Theme.highlightColor
+        }
+        // Written or given up from the keyboard, the keys go back to the timeline.
+        function finish(write) {
+            if (!words.visible) return
+            const hadKeys = words.activeFocus
+            words.visible = false
+            if (hadKeys) root.keysTo.forceActiveFocus()
+            const text = words.text
+            if (!write || text.trim() === "") return
+            if (words.cueStart < 0) return root.edits.add(text, words.addAt)
+            const index = root.edits.cues.findIndex(c => c.start === words.cueStart)
+            if (index >= 0) root.edits.setText(index, text)
+        }
+        Keys.onReturnPressed: (event) => words.finishLine(event)
+        Keys.onEnterPressed: (event) => words.finishLine(event)
+        function finishLine(event) {
+            if (event.modifiers & Qt.ShiftModifier) words.insert(words.cursorPosition, "\n")
+            else words.finish(true)
+        }
+        onActiveFocusChanged: if (!activeFocus) words.finish(true)
+        // Escape gives up the typing alone, not the timeline's selection.
+        Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape
+        Keys.onEscapePressed: words.finish(false)
+    }
+}

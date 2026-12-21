@@ -1,0 +1,155 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// The zoom-and-scroll time axis the timeline and the dopesheet run on: pixels
+// per millisecond, where the visible window starts, and the mapping either way.
+QtObject {
+    id: axis
+
+    // The time area's width: `areaWidth` less the `room` a scroll bar beside
+    // it takes while it shows, where one comes and goes, or else set as it is.
+    property real areaWidth: 1
+    property real room: 0
+    property real viewWidth: Math.max(1, areaWidth - room)
+    required property real totalSpan
+    // Held still at `frozenScale` for a drag or an edit, so a changing span does not move the view.
+    property bool frozen: false
+    property real frozenScale: 1
+    // 1 is fit-to-width.
+    property real zoom: 1
+    property real minZoom: 0.25
+    readonly property real maxZoom: 2000
+    readonly property real fitScale: totalSpan > 0 ? viewWidth / totalSpan : 1
+    readonly property real timeScale: frozen ? frozenScale : fitScale * zoom
+    // Left edge of the visible window, in pixels along the zoomed content.
+    // Zoomed out past fit, the content is narrower than the view and lies
+    // anywhere in it, below zero where it starts right of the left edge: so a
+    // zoom stays about the pointer there too.
+    property real scrollX: 0
+    readonly property real contentWidth: totalSpan * timeScale
+    readonly property real maxScrollX: Math.max(0, contentWidth - viewWidth)
+    readonly property real minScrollX: Math.min(0, contentWidth - viewWidth)
+    property real lastWidth: 0
+    property real lastRoom: 0
+
+    function clampScroll() {
+        if (frozen) return
+        scrollX = Math.max(minScrollX, Math.min(maxScrollX, scrollX))
+    }
+    onMaxScrollXChanged: clampScroll()
+    onMinScrollXChanged: clampScroll()
+
+    // A resize keeps the instant at the left edge there. A scroll bar coming
+    // or going beside a view zoomed in keeps its scale too, so nothing in view
+    // moves and a little more or less of it shows; a fitted view fits again.
+    // Both scales worked out here, as timeScale's binding has not re-evaluated yet.
+    onViewWidthChanged: {
+        const scrollBar = room !== lastRoom
+        const wasWidth = lastWidth
+        lastRoom = room
+        lastWidth = viewWidth
+        let before = !frozen && totalSpan > 0 ? wasWidth / totalSpan * zoom : 0
+        let after = !frozen && totalSpan > 0 ? viewWidth / totalSpan * zoom : 0
+        if (before <= 0 || after <= 0) return
+        if (scrollBar && zoom !== 1) {
+            zoom = Math.max(minZoom, Math.min(maxZoom, zoom * wasWidth / viewWidth))
+            clampScroll()
+            return
+        }
+        const spare = totalSpan * after - viewWidth
+        scrollX = Math.max(Math.min(0, spare), Math.min(Math.max(0, spare), scrollX / before * after))
+    }
+
+    // viewX is measured from the left edge of the time area.
+    function timeAt(viewX) { return (viewX + scrollX) / timeScale }
+    function viewXOf(time) { return time * timeScale - scrollX }
+
+    // Zoom about a screen point. A step that crosses 1 stops on fit-width.
+    // None while the view is held still for a drag: the pointer's time is read
+    // at the held scale, and a zoom under it threw the dragged clip seconds away.
+    function applyZoom(newZoom, anchorViewX, anchorTime) {
+        if (frozen) return
+        let z = Math.max(minZoom, Math.min(maxZoom, newZoom))
+        if ((zoom < 1 && z > 1) || (zoom > 1 && z < 1)) z = 1
+        zoom = z
+        scrollX = anchorTime * (fitScale * zoom) - anchorViewX
+        clampScroll()
+    }
+
+    function zoomBy(factor, anchorViewX) { applyZoom(zoom * factor, anchorViewX, timeAt(anchorViewX)) }
+
+    // The point a zoom step leaves still: where `time` is while it is on screen, else the middle.
+    function anchorFor(time) {
+        const x = viewXOf(time)
+        return x >= 0 && x <= viewWidth ? x : viewWidth / 2
+    }
+
+    function zoomToFit() {
+        zoom = 1
+        scrollX = 0
+    }
+
+    // The stretch of time `other` shows, at its scale from its left edge; fitted while it fits.
+    function adopt(other) {
+        if (other.zoom === 1 && other.scrollX === 0) zoomToFit()
+        else holdScale(other.timeScale, other.timeAt(0))
+    }
+
+    // The same scale with `time` still at the left edge, after the span changed.
+    function holdScale(scale, time) {
+        if (fitScale > 0) zoom = Math.max(minZoom, Math.min(maxZoom, scale / fitScale))
+        scrollX = time * timeScale
+        clampScroll()
+    }
+
+    // Keeps the view where it is across an edit that changes the span, at
+    // `scale` (this one by default). The restoration waits a beat, as the span
+    // binding has not caught up with the edit yet. The scale and edge are
+    // captured now; asked again before they are put back - an edit made of
+    // others, a drag let go and then written - the first stands, the view as
+    // it was before any of them, not as one of them left it.
+    property real heldScale: 1
+    property real heldEdge: 0
+    property bool heldFitted: false
+    property bool holding: false
+    function holdView(scale = axis.timeScale) {
+        // A view not drawn (no width yet, or hidden away) has nothing to keep.
+        if (holding || !(viewWidth > 0) || !(axis.timeScale > 0)) return
+        holding = true
+        heldScale = scale
+        heldEdge = axis.timeAt(0)
+        // Within a hair: a hold put back after an undo can leave the fit's zoom off in its last digit.
+        heldFitted = Math.abs(zoom - 1) < 1e-9 && Math.abs(scrollX) < 0.5
+        Qt.callLater(restoreHeld)
+    }
+    function restoreHeld() {
+        holding = false
+        const time = followHeld
+        followHeld = -1
+        // A view that showed the whole page, and an edit that sent the playhead
+        // past its end - a file added at the playhead, which goes on to the
+        // file's end - shows the whole page again, rather than a page on with
+        // the clips before it out of sight.
+        if (heldFitted && time >= 0 && (time - heldEdge) * heldScale > viewWidth) {
+            zoomToFit()
+            return
+        }
+        holdScale(heldScale, heldEdge)
+        // A playhead the edit sent off screen meanwhile is followed from the view put back.
+        if (time >= 0) follow(time)
+    }
+    property real followHeld: -1
+
+    // Keeps `time` on screen once zoomed in, a page at a time.
+    function follow(time) {
+        if (holding) { followHeld = time; return }
+        if (zoom <= 1 || frozen) return
+        const x = viewXOf(time)
+        if (x < 0 || x > viewWidth) {
+            scrollX = time * timeScale - viewWidth * 0.1
+            clampScroll()
+        }
+    }
+}

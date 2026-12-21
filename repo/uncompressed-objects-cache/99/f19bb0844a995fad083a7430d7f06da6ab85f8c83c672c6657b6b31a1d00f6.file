@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The colour a shape made by hand starts with, picked for the page it lands
+// on: Breeze's blue, or a neutral where the page is too close to it. The
+// library's own default stays as saved documents expect it.
+QtObject {
+    id: root
+
+    readonly property color accent: "#3daee9"
+
+    function luminance(c) { return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+    // The colour of the page shown in the preview.
+    function pageColor(manager) {
+        let page = manager ? manager.elementBehind(manager.activeNode) : null
+        return page && page.pageColor !== undefined ? page.pageColor : Qt.color("white")
+    }
+
+    // A colour that shows on the page shown in the preview.
+    function colorFor(manager) {
+        let l = root.luminance(root.pageColor(manager))
+        if (Math.abs(l - root.luminance(root.accent)) > 0.2) return root.accent
+        return l > 0.5 ? Qt.color("#31363b") : Qt.color("#eff0f1")
+    }
+
+    // The short side of the page shown, which lines and type are sized from,
+    // so they read the same on a phone-sized frame and on an A2 poster.
+    function pageSide(manager) {
+        let page = manager ? manager.elementBehind(manager.activeNode) : null
+        return page && page.width > 0 && page.height > 0 ? Math.min(page.width, page.height) : 1080
+    }
+
+    // Gives a vector shape just made from the header, the palette or a draw
+    // tool a fill that shows (a drawn line, its Outline's stroke), text a
+    // size that reads on the page: a twelfth of its short side, and an
+    // interface control on a dark page its dark colours.
+    function dress(manager, node) {
+        if (!manager || !node) return
+        let comp = Studio.JSDocParser.getComponentName(node)
+        if (Studio.JSDocParser.typeDerivesFrom(comp, "UIControl")) {
+            if (root.luminance(root.pageColor(manager)) >= 0.45) return
+            manager.setNodeProperty(node, "textColor", "#eceff1")
+            manager.setNodeProperty(node, "backgroundColor", "#2b3036")
+            return
+        }
+        if (comp === "Text") {
+            manager.setNodeProperty(node, "fillColor", root.colorFor(manager).toString())
+            manager.setNodeProperty(node, "fontSize", Math.max(12, Math.round(root.pageSide(manager) / 12)))
+            return
+        }
+        if (comp === "Outline") manager.setNodeProperty(node, "strokeWidth", Math.max(2, Math.round(root.pageSide(manager) / 270)))
+        let shape = comp === "Path" || Studio.JSDocParser.typeDerivesFrom(comp, "Placeable")
+        if (comp !== "Outline" && (!shape || Studio.NodeStyle.kindOf(comp) !== "vector")) return
+        let c = root.colorFor(manager).toString()
+        if (comp === "Outline") manager.setNodeProperty(node, "strokeColor", c)
+        else if (String(node.fillColor) !== "transparent") manager.setNodeProperty(node, "fillColor", c)
+    }
+}

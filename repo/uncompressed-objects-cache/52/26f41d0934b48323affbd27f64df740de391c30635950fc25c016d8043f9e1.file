@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A node's wiring under its settings, in the Nodes view: what feeds each
+// input, what drives each linked setting, and what the node feeds, as chips
+// that select the node at the other end.
+ColumnLayout {
+    id: root
+
+    required property var manager
+    property var node: null
+
+    readonly property var rows: wires.rows
+    Studio.NodeWires {
+        id: wires
+        manager: root.manager
+        node: root.node
+    }
+
+    spacing: Studio.SettingStyle.rowGap
+
+    Label {
+        Layout.bottomMargin: Kirigami.Units.smallSpacing
+        text: i18nc("@title the wires into and out of a node", "Connections").toUpperCase()
+        font.pointSize: Studio.SettingStyle.smallFont.pointSize
+        font.weight: Font.DemiBold
+        font.letterSpacing: 0.4
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+    }
+
+    Repeater {
+        model: root.rows
+        delegate: RowLayout {
+            id: row
+            required property var modelData
+            Layout.fillWidth: true
+            spacing: Studio.SettingStyle.columnGap
+
+            Label {
+                Layout.preferredWidth: Math.round(Kirigami.Units.gridUnit * 3.2)
+                Layout.alignment: Qt.AlignTop
+                Layout.topMargin: Math.round((Studio.SettingStyle.fieldHeight - height) / 2)
+                text: row.modelData.label
+                font: Studio.SettingStyle.font
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                elide: Text.ElideRight
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing * 1.5
+                Repeater {
+                    model: row.modelData.nodes
+                    delegate: NodeConnectionChip {
+                        required property var modelData
+                        manager: root.manager
+                        node: modelData
+                        detail: row.modelData.via !== "" ? "← " + row.modelData.via : Studio.NodeFacts.familyOf(modelData)
+                    }
+                }
+            }
+        }
+    }
+
+    Label {
+        visible: root.rows.length === 0
+        text: i18n("Nothing is wired to this node")
+        font: Studio.SettingStyle.font
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+    }
+}

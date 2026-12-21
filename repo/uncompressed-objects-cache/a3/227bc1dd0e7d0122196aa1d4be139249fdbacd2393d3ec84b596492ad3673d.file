@@ -1,0 +1,241 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render size
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Size and frame rate, as a link chip while the size comes from what the
+// node renders - "1080×1920 · 30 fps from Canvas". Clicking it opens the
+// link: breaking it sets a size of the node's own.
+OutputSetting {
+    id: root
+
+    readonly property bool linked: !root.node || root.node.sizeLinked
+    readonly property string sourceName: root.node && root.node.target ? (Studio.NodeStyle.nameOf(root.node.target) || i18n("the target")) : i18n("the target")
+    readonly property string sizeText: root.node ? i18n("%1×%2 · %3 fps", String(root.node.encodeWidth), String(root.node.encodeHeight),
+                                                         root.rateText(root.node.encodeFps)) : ""
+    readonly property var rates: Studio.ExportFormats.frameRates()
+    // The frame rate menu's entries: the source's, then `rates`, then a typed one.
+    readonly property int customRate: root.rates.length + 1
+    readonly property int rateIndex: {
+        if (!root.node) return -1
+        if (root.node.matchSourceFps) return 0
+        const i = root.rates.findIndex(r => Math.abs(r - root.node.fps) < 0.01)
+        return i >= 0 ? i + 1 : root.customRate
+    }
+    // Custom picked from the menu, with a rate it also lists.
+    property bool typingRate: false
+
+    // The rate asked for, and the format's name where it plays fewer (a GIF at most 50).
+    readonly property real askedFps: root.node ? Studio.ExportFormats.encodeRate(root.node.matchSourceFps ? root.node.frameRate : 0, root.node.fps, "") : 0
+    readonly property string heldBy: root.node && root.node.encodeFps < root.askedFps - 0.001
+        ? Studio.ExportFormats.familyName(Studio.ExportFormats.codecFamily(root.node.videoCodec, root.node.outputDepth)) : ""
+
+    // A side of the size, even as the file is written. The desktop style hands
+    // each keystroke on as a change, so while it is typed into the box keeps the
+    // digits typed ("135" on the way to 1350) and shows the even size it comes
+    // to once the typing ends.
+    component EvenBox: SpinBox {
+        id: box
+        required property string key
+        required property int encoded
+        Layout.fillWidth: true
+        from: 16; to: 16384; stepSize: 2
+        editable: true
+        enabled: !root.linked
+        value: box.encoded
+        onValueModified: {
+            root.writeValues({ [box.key]: value - value % 2 })
+            if (!box.contentItem.activeFocus) value = Qt.binding(() => box.encoded)
+        }
+        Connections {
+            target: box.contentItem
+            function onEditingFinished() { box.value = Qt.binding(() => box.encoded) }
+        }
+    }
+
+    function rateText(fps) { return Studio.Timecode.rateText(fps) }
+    // A typed rate as typed, to three decimals.
+    function typedRate(fps) { return String(+Number(fps).toFixed(3)) }
+    // The short sides a linked size can be held to; 0 for any.
+    readonly property var caps: [0, 2160, 1440, 1080, 720]
+    readonly property bool capped: root.linked && !!root.node && root.node.linkedScale < 1
+    // Scaled up to the short side, as YouTube 4K is.
+    readonly property bool raised: root.linked && !!root.node && root.node.linkedScale > 1
+
+    AbstractButton {
+        id: chip
+        Layout.fillWidth: true
+        implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.45)
+        hoverEnabled: true
+        onClicked: linkPopup.opened ? linkPopup.close() : linkPopup.open()
+
+        background: Rectangle {
+            radius: Kirigami.Units.cornerRadius - 1
+            color: root.linked ? Qt.alpha(Kirigami.Theme.highlightColor, chip.hovered ? 0.24 : 0.16)
+                               : chip.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : "transparent"
+            border.width: 1
+            border.color: root.linked ? Qt.alpha(Kirigami.Theme.highlightColor, 0.5) : Qt.alpha(Kirigami.Theme.textColor, 0.16)
+            Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+        contentItem: RowLayout {
+            spacing: Kirigami.Units.smallSpacing * 1.5
+            Kirigami.Icon {
+                Layout.leftMargin: Kirigami.Units.smallSpacing
+                source: root.linked ? "link" : "remove-link"
+                color: root.linked ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+                Layout.preferredWidth: Kirigami.Units.iconSizes.small * 0.75
+                Layout.preferredHeight: Layout.preferredWidth
+            }
+            // The size reads whole; where it comes from gives way. A row short of room squeezes
+            // every item, and this text, not elided, would run on under the next.
+            Label {
+                Layout.minimumWidth: implicitWidth
+                text: root.sizeText
+            }
+            // Fixed in size, so a narrow panel still shows the rate is held when the words give way.
+            Kirigami.Icon {
+                objectName: "exportRateHeldIcon"
+                visible: root.heldBy !== ""
+                source: "data-warning"
+                Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                Layout.preferredHeight: Layout.preferredWidth
+            }
+            // Gives up where the size comes from before the cap ("from Canvas · at most 1080p",
+            // "at most 1080p"), and shows nothing rather than "fr…", which says nothing the
+            // link icon does not.
+            Label {
+                id: sizeNote
+                objectName: "exportSizeNote"
+                Layout.fillWidth: true
+                Layout.rightMargin: Kirigami.Units.smallSpacing
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
+                text: noteMetrics.advanceWidth(fullNote) <= width ? fullNote : fullNote.split(" · ").pop()
+                opacity: truncated ? 0 : 1
+                FontMetrics { id: noteMetrics; font: sizeNote.font }
+                readonly property string fullNote: root.heldBy !== "" ? i18nc("a format, then the most frames a second it plays", "%1 at most %2 fps", root.heldBy, root.rateText(root.node.encodeFps))
+                    : root.capped ? i18nc("a linked size scaled down to a short side", "from %1 · at most %2p", root.sourceName, String(root.node.sizeCap))
+                    : root.raised ? i18nc("a linked size scaled up to a short side", "from %1 · scaled up to %2p", root.sourceName, String(root.node.sizeCap))
+                    : root.linked ? i18nc("where a linked size comes from", "from %1", root.sourceName) : i18n("own size")
+                font: Kirigami.Theme.smallFont
+                color: root.heldBy !== "" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
+            }
+        }
+
+        ToolTip.text: (root.heldBy !== "" ? heldNote.text + "\n" : "")
+                    + (root.linked ? i18n("Follows %1. Click to unlink.", root.sourceName)
+                                   : i18n("Click to follow %1", root.sourceName))
+        ToolTip.visible: chip.hovered && !linkPopup.opened
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+
+        Popup {
+            id: linkPopup
+            y: chip.height + 2
+            x: chip.width - width
+            width: Kirigami.Units.gridUnit * 16
+            padding: Kirigami.Units.largeSpacing
+
+            contentItem: GridLayout {
+                columns: 2
+                columnSpacing: Kirigami.Units.largeSpacing
+                rowSpacing: Kirigami.Units.smallSpacing
+
+                Label { text: i18n("Linked"); Layout.alignment: Qt.AlignRight }
+                Switch {
+                    text: i18nc("the size comes from", "Size of %1", Studio.NodeStyle.menuText(root.sourceName))
+                    checked: root.linked
+                    onToggled: {
+                        if (checked) root.writeValues({ sizeLinked: true }, i18n("Link the Size"))
+                        else root.writeValues({ sizeLinked: false, outputWidth: root.node.encodeWidth, outputHeight: root.node.encodeHeight }, i18n("Break the Size Link"))
+                    }
+                }
+                Label { text: root.node && root.node.sizeUpscale ? i18nc("a picture's short side", "Short side") : i18n("At most"); Layout.alignment: Qt.AlignRight }
+                ComboBox {
+                    Layout.fillWidth: true
+                    enabled: root.linked
+                    model: root.caps.map(c => c > 0 ? i18nc("a picture's short side", "%1p", String(c)) : i18nc("no cap on the size", "Any size"))
+                    currentIndex: root.node ? Math.max(0, root.caps.indexOf(root.node.sizeCap)) : 0
+                    onActivated: (index) => root.writeValues({ sizeCap: root.caps[index] }, i18n("Change the Largest Size"))
+                    ToolTip.text: root.node && root.node.sizeUpscale ? i18n("%1 is scaled to it, in its own shape", root.sourceName)
+                                                                     : i18n("A larger %1 is scaled down to fit", root.sourceName)
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+                Item { visible: upscale.visible }
+                CheckBox {
+                    id: upscale
+                    objectName: "exportSizeUpscale"
+                    visible: root.linked && !!root.node && root.node.sizeCap > 0
+                    text: i18nc("a smaller picture scaled up to the short side", "Scale up a smaller %1", Studio.NodeStyle.menuText(root.sourceName))
+                    checked: !!root.node && root.node.sizeUpscale
+                    onToggled: root.writeValues({ sizeUpscale: checked }, checked ? i18n("Scale Up to the Short Side") : i18n("Only Scale Down"))
+                }
+                Label { text: i18n("Width"); Layout.alignment: Qt.AlignRight }
+                EvenBox {
+                    objectName: "exportSizeWidth"
+                    key: "outputWidth"
+                    encoded: root.node ? root.node.encodeWidth : 0
+                }
+                Label { text: i18n("Height"); Layout.alignment: Qt.AlignRight }
+                EvenBox {
+                    objectName: "exportSizeHeight"
+                    key: "outputHeight"
+                    encoded: root.node ? root.node.encodeHeight : 0
+                }
+                Label { text: i18n("Frame rate"); Layout.alignment: Qt.AlignRight }
+                ComboBox {
+                    objectName: "exportFrameRate"
+                    Layout.fillWidth: true
+                    model: [i18nc("a frame rate taken from the clips", "Match source")]
+                        .concat(root.rates.map(r => i18n("%1 fps", root.rateText(r))), [i18nc("a frame rate typed in", "Custom")])
+                    currentIndex: root.typingRate ? root.customRate : root.rateIndex
+                    displayText: !root.node ? ""
+                        : root.node.matchSourceFps ? i18nc("a frame rate taken from the clips, then what it is", "Match source · %1 fps", root.rateText(root.askedFps))
+                        : i18n("%1 fps", root.rateText(root.askedFps))
+                    onActivated: (index) => {
+                        root.typingRate = index === root.customRate
+                        if (index === 0) root.writeValues({ matchSourceFps: true }, i18n("Match the Source's Frame Rate"))
+                        else if (!root.typingRate) root.writeValues({ matchSourceFps: false, fps: root.rates[index - 1] }, i18n("Change the Frame Rate"))
+                        else {
+                            root.writeValues({ matchSourceFps: false, fps: root.askedFps }, i18n("Change the Frame Rate"))
+                            Qt.callLater(rateField.beginTyping)
+                        }
+                    }
+                }
+                Item { visible: rateField.visible }
+                Studio.OutputField {
+                    id: rateField
+                    objectName: "exportCustomRate"
+                    Accessible.name: i18n("Frame rate")
+                    visible: root.typingRate || root.rateIndex === root.customRate
+                    text: root.node ? root.typedRate(root.node.fps) : ""
+                    unit: i18nc("frames a second", "fps")
+                    onStepped: (steps) => root.writeValues({ fps: Math.max(1, Math.round(root.node.fps) + steps) })
+                    onEntered: (text) => {
+                        const v = parseFloat(text.replace(",", "."))
+                        if (v >= 1 && v <= 1000) root.writeValues({ matchSourceFps: false, fps: v }, i18n("Change the Frame Rate"))
+                    }
+                }
+                Item { visible: heldNote.visible }
+                Label {
+                    id: heldNote
+                    objectName: "exportRateHeld"
+                    Layout.fillWidth: true
+                    visible: root.heldBy !== ""
+                    wrapMode: Text.Wrap
+                    text: root.node ? i18nc("a format, then the most frames a second it plays", "A %1 plays at most %2 fps", root.heldBy, root.rateText(root.node.encodeFps)) : ""
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.neutralTextColor
+                }
+            }
+        }
+    }
+}

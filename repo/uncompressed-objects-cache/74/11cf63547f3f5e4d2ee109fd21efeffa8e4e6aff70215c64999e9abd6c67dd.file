@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A settings row's formulas: for each property of the row that a formula
+// computes, an editor across the row's width. A row of one property keeps its
+// result on its own label line (`firstEditor` is what that reads); a row of
+// several names each property and gives it a result of its own.
+ColumnLayout {
+    id: root
+
+    required property RowFormulas formulas
+    required property var node
+    required property var manager
+    // What each property is called, and whether it holds a colour, in the order of formulas.keys.
+    required property var names
+    required property var colors
+
+    property var firstEditor: null
+
+    spacing: Math.round(Kirigami.Units.smallSpacing * 0.75)
+
+    Repeater {
+        model: root.formulas.keys
+        delegate: Loader {
+            id: block
+            required property string modelData
+            required property int index
+            Layout.fillWidth: true
+            active: root.formulas.has(modelData)
+            visible: active
+            onLoaded: if (block.index === 0) root.firstEditor = item.editor
+            sourceComponent: ColumnLayout {
+                readonly property alias editor: field
+                spacing: Math.round(Kirigami.Units.smallSpacing * 0.5)
+                RowLayout {
+                    visible: root.formulas.keys.length > 1
+                    Layout.fillWidth: true
+                    Label {
+                        text: root.names[block.index]
+                        font: Studio.SettingStyle.smallFont
+                        color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    }
+                    Studio.FormulaResult {
+                        editor: field
+                        swatch: root.colors[block.index]
+                    }
+                }
+                Studio.FormulaEditor {
+                    id: field
+                    objectName: "formulaEditor"
+                    Layout.fillWidth: true
+                    manager: root.manager
+                    node: root.node
+                    propertyName: block.modelData
+                    text: root.formulas.formulaOf(block.modelData)
+                    onEdited: (t) => root.formulas.write(block.modelData, t)
+                }
+            }
+        }
+    }
+}

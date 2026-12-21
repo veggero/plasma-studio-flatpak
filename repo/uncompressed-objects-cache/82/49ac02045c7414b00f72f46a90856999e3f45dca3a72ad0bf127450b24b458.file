@@ -1,0 +1,225 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// How the selection moves, drawn around it: fading copies where it just was
+// (onion skin), the dotted line it travels with a diamond at each keyframe
+// (motion path) - an Along Path's whole path - and, while the playhead is
+// dragged, what its first animated value reads and which frame this is.
+// The diamonds take input in MotionKeys, over the handles.
+Studio.EditorTool {
+    id: overlays
+
+    property bool onionSkin: true
+    property bool motionPath: true
+    property bool playing: false
+    property real fps: 30
+
+    readonly property var mover: selection
+    readonly property var content: mover ? Studio.MotionTrail.content(mover) : null
+    // Bumped by every document change, which is when keyframes can have moved.
+    property int revision: 0
+    Connections {
+        target: overlays.manager
+        function onUndoStateChanged() { overlays.revision++ }
+    }
+
+    readonly property var keys: mover && content && revision >= 0 ? Studio.MotionTrail.keyTimes(mover) : []
+    readonly property bool moves: keys.length > 1
+    readonly property real now: mover ? mover.timestamp : 0
+    // Where the path is worked out: the playhead, held while playing. Every
+    // ghost and path point walks the whole chain, and redone on each frame
+    // of playback that is most of the GUI thread's time - and the ghosts are
+    // three more renders of the picture per frame.
+    property real pathTime: 0
+    onPlayingChanged: if (!playing) pathTime = now
+    Component.onCompleted: pathTime = now
+    // A ghost every so many frames, back from now: a quarter second apart,
+    // far enough for an eased move to show where it came from.
+    readonly property real ghostStep: Math.max(1, Math.round(fps * 0.25)) * 1000 / Math.max(1, fps)
+    readonly property var ghostOpacities: [0.32, 0.22, 0.14]
+
+    readonly property var ghosts: {
+        if (revision < 0 || !onionSkin || !moves || playing) return []
+        let times = ghostOpacities.map((o, i) => pathTime - (i + 1) * ghostStep).filter(t => t >= keys[0] - 0.5)
+        return Studio.MotionTrail.sample(mover, times)
+    }
+
+    readonly property var trail: {
+        if (revision < 0 || !motionPath || !moves) return []
+        let along = Studio.MotionTrail.guide(mover, pathTime, 160)
+        if (along.length) return along
+        let span = moveKeys.length > 1 ? moveKeys : keys
+        let a = span[0], b = span[span.length - 1], times = []
+        for (let i = 0; i <= 120; ++i) times.push(a + (b - a) * i / 120)
+        return Studio.MotionTrail.sample(mover, times).map(s => s.centre)
+    }
+    // Only the keyframes that move it are marked on its path.
+    readonly property var moveKeys: mover && content && revision >= 0 ? Studio.MotionTrail.keyTimes(mover, true) : []
+    readonly property var keyMarks: revision >= 0 && motionPath && moves ? Studio.MotionTrail.sample(mover, moveKeys) : []
+
+    function toScreen(p) { return scopedToScreen(p.x, p.y) }
+
+    opacity: mover && moves ? 1 : 0
+    visible: opacity > 0
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+    // Oldest first, so the nearer ghosts sit on top.
+    Repeater {
+        model: overlays.ghosts.slice().reverse()
+        delegate: ShaderEffectSource {
+            id: ghost
+            required property var modelData
+            required property int index
+            readonly property real w: overlays.content ? Math.max(1, overlays.content.width) : 1
+            readonly property real h: overlays.content ? Math.max(1, overlays.content.height) : 1
+            readonly property point p0: overlays.toScreen(modelData.corners[0])
+            readonly property point p1: overlays.toScreen(modelData.corners[1])
+            readonly property point p2: overlays.toScreen(modelData.corners[2])
+            width: w
+            height: h
+            transformOrigin: Item.TopLeft
+            sourceItem: overlays.content
+            hideSource: false
+            opacity: overlays.ghostOpacities[overlays.ghosts.length - 1 - index] ?? 0.14
+            textureSize: Qt.size(Math.min(2048, Math.max(1, Math.ceil(Math.hypot(p1.x - p0.x, p1.y - p0.y)))),
+                                 Math.min(2048, Math.max(1, Math.ceil(Math.hypot(p2.x - p0.x, p2.y - p0.y)))))
+            transform: Matrix4x4 {
+                matrix: Qt.matrix4x4((ghost.p1.x - ghost.p0.x) / ghost.w, (ghost.p2.x - ghost.p0.x) / ghost.h, 0, ghost.p0.x,
+                                     (ghost.p1.y - ghost.p0.y) / ghost.w, (ghost.p2.y - ghost.p0.y) / ghost.h, 0, ghost.p0.y,
+                                     0, 0, 1, 0,
+                                     0, 0, 0, 1)
+            }
+        }
+    }
+
+    // The path: dotted white over a faint dark line, legible on any picture.
+    Studio.OverlayShape {
+        id: trailShape
+        visible: overlays.trail.length > 1
+        readonly property string trailPath: overlays.trail.map((p, i) => { let s = overlays.toScreen(p); return (i ? "L " : "M ") + s.x + " " + s.y }).join(" ")
+        ShapePath {
+            strokeColor: Qt.rgba(0, 0, 0, 0.25)
+            strokeWidth: 3
+            fillColor: "transparent"
+            capStyle: ShapePath.RoundCap
+            PathSvg { path: trailShape.trailPath }
+        }
+        ShapePath {
+            strokeColor: Qt.rgba(1, 1, 1, 0.85)
+            strokeWidth: 1.6
+            fillColor: "transparent"
+            strokeStyle: ShapePath.DashLine
+            dashPattern: [1.25, 3.1]
+            capStyle: ShapePath.RoundCap
+            PathSvg { path: trailShape.trailPath }
+        }
+    }
+
+    // The document's time a key on the selection's clock is at: carried up
+    // through everything timing it (a group clip's speed, a loop), as
+    // CueEdits.seek does; NaN when the selection is not under the document.
+    function documentTime(t) {
+        const top = manager ? manager.activeNode : null
+        let n = mover
+        for (let guard = 0; top && n && n !== top && guard < 64; ++guard) {
+            const up = holderOf(n)
+            if (!up) break
+            if (typeof up.mapTimeFromElement === "function") t = up.mapTimeFromElement(t, n)
+            n = up
+        }
+        return top && n === top ? t : NaN
+    }
+    // What times `n`: the node holding it as its target, or the group holding it among its targets.
+    function holderOf(n) {
+        for (const c of manager.consumersOf(n)) {
+            if (!c) continue
+            if (c.target === n) return c
+            const list = c.targets
+            if (list) for (let i = 0; i < list.length; ++i) if (list[i] === n) return c
+        }
+        return null
+    }
+
+    // The key a diamond of MotionKeys drags: the Transform keyed there, its
+    // Position as it was and the press; null between presses.
+    property var dragging: null
+    // Its Position at the key, offset by how far the pointer has gone in the
+    // parent's space: placements above it move their box with it. Shift
+    // keeps it to the line it is mostly dragged along.
+    function dragKeyTo(sx, sy, modifiers) {
+        let d = dragging
+        let p = scopedToElement(sx, sy)
+        let dx = p.x - d.from.x, dy = p.y - d.from.y
+        if (modifiers & Qt.ShiftModifier) {
+            if (Math.abs(dx) >= Math.abs(dy)) dy = 0
+            else dx = 0
+        }
+        moveKeyTo(d.key, d.key.x + dx, d.key.y + dy)
+    }
+    // A Position axis not animated yet is keyed beside the other, as it
+    // was at the other's keys, so the element moves at this key only.
+    function moveKeyTo(k, x, y) {
+        for (let [property, value, other] of [["translationX", x, "translationY"], ["translationY", y, "translationX"]]) {
+            if (manager.isAnimated(k.node, property)) {
+                manager.setKeyframeAt(k.node, property, k.t, value)
+            } else if (Math.abs(value - k.node[property]) > 1e-9) {
+                let before = k.node[property]
+                manager.setNodeProperty(k.node, property, value)
+                manager.keyBeside(k.node, property, before, [{ node: k.node, property: other }], k.t)
+            }
+        }
+    }
+
+    // A diamond clicked asks for the playhead at its key, on the document's clock.
+    signal seekRequested(real time)
+    function requestSeek(t) {
+        const time = documentTime(t)
+        if (isFinite(time)) seekRequested(Math.max(0, time))
+    }
+
+    // The animated value that says most about where the selection is - a
+    // position before anything else - with the frame, while the playhead is scrubbed.
+    readonly property var readout: {
+        if (revision < 0) return null
+        let found = []
+        for (let n of mover ? Studio.SourceChain.from(mover) : [])
+            for (let a of n.animations ? Array.from(n.animations) : [])
+                if (a && a.keyframes.length && typeof n[a.propertyName] === "number") found.push({ node: n, name: a.propertyName })
+        let first = found.find(f => ["progress", "translationX", "translationY"].includes(f.name)) ?? found[0]
+        if (!first) return null
+        let input = Studio.JSDocParser.getNodeInputs(first.node).find(p => p.name === first.name)
+        return { node: first.node, name: first.name, label: input ? input.label : first.name }
+    }
+    function readoutText() {
+        if (!readout || !node) return ""
+        let v = readout.node[readout.name]
+        // A length on a page measured in print units reads in them, a font size in points.
+        let format = Studio.SettingRows.numberFormat(readout.node, readout.name, overlays.page)
+        let shown = format.length && format.unit !== "px" ? Studio.SettingRows.formatNumber(v, format) + " " + format.unit
+                  : Math.abs(v) < 10 ? v.toFixed(2) : String(Math.round(v))
+        return i18nc("@info a value while scrubbing: label, value, frame number", "%1 %2 · frame %3", readout.label, shown, Math.round(node.timestamp * fps / 1000))
+    }
+
+    property bool scrubbed: false
+    onNowChanged: {
+        if (!playing) pathTime = now
+        if (playing || !readout) return
+        scrubbed = true
+        scrubIdle.restart()
+    }
+    Timer { id: scrubIdle; interval: 1400; onTriggered: overlays.scrubbed = false }
+
+    Studio.CanvasTip {
+        readonly property point beside: overlays.mover ? overlays.scopedToScreen(overlays.mover.x + overlays.mover.width, overlays.mover.y + overlays.mover.height / 2) : Qt.point(0, 0)
+        text: overlays.scrubbed ? overlays.readoutText() : ""
+        shown: overlays.scrubbed && !overlays.playing
+        x: Math.round(beside.x + 10)
+        y: Math.round(beside.y + 8)
+    }
+}

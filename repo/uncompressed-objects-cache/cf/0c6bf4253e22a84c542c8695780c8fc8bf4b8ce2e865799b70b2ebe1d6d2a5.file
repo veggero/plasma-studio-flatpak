@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Asks which of a clip's effects to keep as a preset, and its name, which
+// starts as theirs; Add effect then offers it for any clip. For cards of the
+// Nodes view it asks only the name: they are kept with what feeds them, and
+// Add node puts them back.
+Kirigami.PromptDialog {
+    id: root
+
+    required property var manager
+    // [{ node, component, name, fragment }] the clip has, and which of them are kept.
+    property var effects: []
+    property var kept: []
+    readonly property var keeping: root.effects.filter((e, i) => root.kept[i])
+    // Until a name is typed, it follows what is kept.
+    property bool named: false
+    // Clipboard.nodesForPreset's, while saving cards rather than effects, or null.
+    property var nodes: null
+
+    parent: Overlay.overlay
+    title: i18n("Save as Preset")
+    preferredWidth: Kirigami.Units.gridUnit * 22
+    standardButtons: Kirigami.Dialog.NoButton
+
+    // The effects among `nodes`, those among `picked` ticked.
+    function ask(nodes, picked) {
+        root.named = false
+        root.nodes = null
+        root.effects = root.manager.clipboard.effectsForPreset(nodes)
+        root.kept = root.effects.map(e => picked.includes(e.node))
+        nameField.text = root.keeping.map(e => e.name).join(" + ")
+        if (root.effects.length > 0) root.open()
+    }
+    // The cards picked in the Nodes view.
+    function askNodes() {
+        root.named = false
+        root.effects = []
+        root.kept = []
+        root.nodes = root.manager.clipboard.nodesForPreset()
+        if (!root.nodes.fragment) { root.nodes = null; return }
+        nameField.text = root.nodes.names.join(" + ")
+        root.open()
+    }
+    onKeepingChanged: if (!root.named && !root.nodes) nameField.text = root.keeping.map(e => e.name).join(" + ")
+    onOpened: { nameField.selectAll(); nameField.forceActiveFocus() }
+
+    function save() {
+        const name = Studio.UserPresets.nameFor(nameField.text)
+        if (name === "" || (!root.nodes && root.keeping.length === 0)) return
+        root.close()
+        if (root.nodes ? Studio.UserPresets.saveNodes(name, root.nodes) : Studio.UserPresets.save(name, root.keeping))
+            Studio.AppNotifier.info(root.nodes ? i18n("Saved the preset “%1”: Add node offers it under Presets", name)
+                                               : i18n("Saved the preset “%1”: Add effect offers it for any clip", name))
+        else
+            Studio.AppNotifier.error(i18n("Could not save the preset"), Studio.UserPresets.folder)
+    }
+
+    ColumnLayout {
+        spacing: Kirigami.Units.smallSpacing
+        Label {
+            Layout.fillWidth: true
+            text: root.nodes ? i18np("The node picked, with what feeds it, its settings, wires and frames, for Add node to put back:",
+                                     "The %1 nodes picked, with what feeds them, their settings, wires and frames, for Add node to put back:",
+                                     root.nodes.count)
+                             : i18n("The effects it keeps, with their settings, to add to other clips:")
+            wrapMode: Text.Wrap
+        }
+        Repeater {
+            model: root.effects
+            delegate: CheckBox {
+                required property var modelData
+                required property int index
+                objectName: "presetEffect"
+                text: Studio.NodeStyle.menuText(modelData.name)
+                checked: !!root.kept[index]
+                onToggled: { let kept = root.kept.slice(); kept[index] = checked; root.kept = kept }
+            }
+        }
+        TextField {
+            id: nameField
+            objectName: "presetName"
+            Layout.fillWidth: true
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            placeholderText: i18n("Preset name")
+            onTextEdited: root.named = true
+            onAccepted: root.save()
+        }
+        Label {
+            visible: Studio.UserPresets.contains(nameField.text)
+            text: i18n("Replaces the preset of that name")
+            font: Kirigami.Theme.smallFont
+            color: Kirigami.Theme.neutralTextColor
+        }
+    }
+
+    customFooterActions: [
+        Kirigami.Action {
+            text: i18n("Save")
+            icon.name: "document-save"
+            enabled: Studio.UserPresets.nameFor(nameField.text) !== "" && (!!root.nodes || root.keeping.length > 0)
+            onTriggered: root.save()
+        },
+        Kirigami.Action {
+            text: i18n("Cancel")
+            icon.name: "dialog-cancel"
+            onTriggered: root.close()
+        }
+    ]
+}

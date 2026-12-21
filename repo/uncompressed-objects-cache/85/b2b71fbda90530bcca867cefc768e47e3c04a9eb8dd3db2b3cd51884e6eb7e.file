@@ -1,0 +1,33 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Noise
+ * @description Adds film grain, in color or monochrome.
+ * @keywords grain film texture
+ * @typedef {Effect} Noise
+ * @category Graphical Effects
+ * @icon filmgrain
+ * @weight 93
+ * @group Detail
+ * @param {slider<0,1>} amount - Amount
+ * @param {slider<0.5,16>} grainSize - Grain size
+ * @param {bool} monochrome - Monochrome
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    property real amount: 0.1
+    property real grainSize: 1.5
+    property bool monochrome: false
+
+    // The timestamp as the seed, so the grain scrubs.
+    property real seed: Math.floor(root.timestamp / 41.0)
+
+    property vector2d resolution: Qt.vector2d(Math.max(1.0, width), Math.max(1.0, height))
+
+    fragmentShader: "qrc:/shaders/noise.frag.qsb"
+}

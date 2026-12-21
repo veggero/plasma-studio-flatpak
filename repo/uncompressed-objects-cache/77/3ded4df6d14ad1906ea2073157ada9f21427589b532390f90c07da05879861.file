@@ -1,0 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Negative
+ * @description Inverts every color, like a film negative.
+ * @keywords invert colors
+ * @typedef {Effect} Negative
+ * @category Color Grading
+ * @icon colorneg
+ * @weight 34
+ * @group Stylize
+ */
+import QtQuick
+import Studio
+
+Effect {
+    perPixel: true
+    fragmentShader: "qrc:/shaders/negative.frag.qsb"
+}

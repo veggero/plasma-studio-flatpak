@@ -1,0 +1,355 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Export Image
+ * @description Saves a still of its target as an image file, or the color grade under it as a .cube LUT.
+ * @keywords still snapshot png jpg screenshot frame save picture lut cube look grade
+ * @typedef {InheritElement} Export
+ * @category Multimedia
+ * @icon image-x-generic
+ * @weight 3
+ * @pinned
+ * @param {path<save,png,jpg jpeg,tif tiff,webp,svg,cube>} exportPath - File
+ * @param {combobox<8-bit,16-bit>} outputDepth - Depth
+ * @param {combobox<SDR,HDR PQ,HDR HLG>} dynamicRange - Dynamic range
+ * @param {slider<1,100>} quality - Quality
+ * @param {bool} textAsPaths - Text as outlines
+ * @param {button} saveImage - Save image
+ * @param {widget} saveOthersControl - Other photos
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.InheritElement {
+    id: root
+
+    property string exportPath: ""
+    property string outputDepth: "8-bit"
+    readonly property int outputBitDepthValue: root.outputDepth.startsWith("8") && root.transferValue === 0 ? 8 : 16
+    // A PNG may be HDR, Rec. 2100 (BT.2020) as a video export writes it, at 16 bits whatever the Depth:
+    // values past white are kept as highlights, and the file is tagged so (cICP).
+    property string dynamicRange: "SDR"
+    readonly property bool writesPng: /\.png$/i.test(root.exportPath)
+    readonly property int transferValue: !root.writesPng ? 0 : root.dynamicRange === "HDR PQ" ? 1 : root.dynamicRange === "HDR HLG" ? 2 : 0
+    // A JPEG's or WebP's, 1 to 100.
+    property real quality: 95
+    // Text in an SVG as the outlines it is drawn with, rather than as editable text.
+    property bool textAsPaths: false
+    // JPEG and WebP hold 8 bits and are the formats with a quality.
+    readonly property bool lossy: Studio.ExportFormats.lossyImage(root.exportPath)
+    // A .cube File holds the grade under it, not a picture.
+    readonly property bool writesLut: /\.cube$/i.test(root.exportPath)
+    readonly property string saveImageText: root.writesLut ? i18n("Save LUT") : ""
+    readonly property var unusedSettings: root.writesLut ? ["textAsPaths", "outputDepth", "dynamicRange", "quality", "saveOthersControl"]
+                                        : (svg.writes(root.exportPath) ? [] : ["textAsPaths"]).concat(root.lossy ? ["outputDepth"] : ["quality"])
+                                          .concat(root.writesPng ? root.transferValue !== 0 ? ["outputDepth"] : [] : ["dynamicRange"])
+                                          .concat(root.photoNode() && !svg.writes(root.exportPath) ? [] : ["saveOthersControl"])
+    renderSource: target?.outputSource ?? null
+    // The name a File chosen for the first time is offered, "" for none: a still of one
+    // photo is a JPEG under the photo's name, marked so it is never the photo itself
+    // (a camera's JPEG beside its raw has the raw's name).
+    readonly property string suggestedFile: root.photoFile === "" ? ""
+        : i18nc("file name of a photo's edited copy; %1 the photo's name", "%1 edited", Studio.ExportFormats.localPath(root.photoFile).replace(/^.*\//, "").replace(/\.[^.]*$/, "")) + ".jpg"
+
+    // Other photos saved with this edit, one after the other: each drawn in its photo
+    // node's place and written beside the File, named after itself, in the File's format.
+    property var othersLeft: []
+    property int othersTotal: 0
+    property int othersSaved: 0
+    // "name: why" for each photo that could not be saved.
+    property var othersProblems: []
+    // The photo being saved now, and the file it goes to; "" while none is.
+    property string othersCurrent: ""
+    property string othersOutput: ""
+    // The files written this time and the photos read, which no photo saved overwrites.
+    property var othersTaken: []
+    // Where they go and as what, fixed when they start: "/folder/" and ".png".
+    property string othersFolder: ""
+    property string othersSuffix: ""
+    readonly property bool savingOthers: root.othersCurrent !== ""
+    property QtObject othersNode: null
+    // A photo node deleted under way ends it.
+    onOthersNodeChanged: if (!root.othersNode && root.savingOthers) root.finishOthers()
+    // Nor does an Export deleted under way leave its photo node drawing another photo, or an effect the lattice.
+    Component.onDestruction: {
+        if (root.othersNode) root.othersNode.standIn = ""
+        root.endLut()
+    }
+
+    // The effect drawing the lattice in place of its target while a LUT is read, and that lattice.
+    property QtObject lutHolder: null
+    property Item lutProbe: null
+    property string lutOutput: ""
+    readonly property bool savingLut: root.lutOutput !== ""
+
+    Studio.RecordingHelper {
+        id: helper
+        onStillSaved: (path, problem) => {
+            if (root.savingLut && path === root.lutOutput) return root.endLut()
+            if (!root.savingOthers || path !== root.othersOutput) return
+            if (problem === "") root.othersSaved++
+            else root.othersProblems = root.othersProblems.concat([root.fileName(root.othersCurrent) + ": " + problem])
+            root.saveNextOther()
+        }
+    }
+
+    // Waits for a stand-in photo to be read before it is drawn: a raw's size is only known once it is open.
+    Connections {
+        target: root.savingOthers && root.othersOutput === "" ? root.othersNode : null
+        ignoreUnknownSignals: true
+        function onDevelopingChanged() { root.saveCurrentOther() }
+    }
+
+    Studio.SvgExport {
+        id: svg
+        textAsPaths: root.textAsPaths
+        bitDepth: root.outputBitDepthValue
+    }
+
+    // TODO check transparent images handling
+    // Its helper says why not when there is no target, no file or nothing drawn.
+    function saveImage() {
+        if (root.savingOthers || root.savingLut) return
+        if (root.writesLut) return root.saveLut()
+        // Another export's photo stands in for this one's while that saves its other photos.
+        if (root.photoNode()?.standIn) {
+            helper.refuseStills(true)
+            return
+        }
+        // A dialog hands over a URL, spaces and all percent-encoded.
+        const cleanPath = root.exportPath ? Studio.ExportFormats.localPath(root.exportPath) : ""
+        if (root.target && cleanPath && svg.writes(cleanPath)) {
+            svg.save(root.target, cleanPath)
+            return
+        }
+        // The picture as its target hands it up, drawn on its own whether or not a view shows the
+        // target - a page, or an Export node that only passes its page on - and said when it is written;
+        // at the page's resolution, which a layout program sizes the print from, and with the camera's
+        // EXIF when it is a still of one photo.
+        helper.saveStill(root.target, root.renderSource, cleanPath, root.dpi, Math.round(root.quality), root.photoFile, root.outputBitDepthValue,
+                         root.transferValue)
+    }
+
+    // The node reading the one photo this saves a still of, through the edits on it; null when
+    // the still is not of one photo, or is of one a code binding or a link names.
+    function photoNode() {
+        if (root.photoFile === "") return null
+        let nodes = [root.target]
+        while (nodes.length > 0) {
+            const node = nodes.shift()
+            if (!node || node.photoFile !== root.photoFile) continue
+            if (node.standIn !== undefined) return node
+            if (node.target) nodes.push(node.target)
+            for (const each of node.targets ?? []) nodes.push(each)
+        }
+        return null
+    }
+
+    // Saves each of `files` (paths or URLs) as this edit makes it look, beside the File and
+    // named after itself; the document itself is left as it is.
+    function saveOthers(files) {
+        const node = root.photoNode()
+        const cleanPath = root.exportPath ? Studio.ExportFormats.localPath(root.exportPath) : ""
+        if (root.savingOthers || !node || node.standIn) return
+        if (cleanPath === "" || !cleanPath.includes("/")) {
+            helper.refuseStills(false)
+            return
+        }
+        root.othersNode = node
+        root.othersLeft = files.map(f => Studio.ExportFormats.localPath(String(f)))
+        root.othersTotal = root.othersLeft.length
+        root.othersSaved = 0
+        root.othersProblems = []
+        root.othersTaken = root.othersLeft.concat([Studio.MediaResolver.resolve(node.source), cleanPath])
+        root.othersFolder = cleanPath.substring(0, cleanPath.lastIndexOf("/") + 1)
+        const own = root.fileName(cleanPath)
+        root.othersSuffix = own.lastIndexOf(".") > 0 ? own.substring(own.lastIndexOf(".")) : ".png"
+        root.saveNextOther()
+    }
+
+    // The photo being drawn is still written; none after it is.
+    function stopSavingOthers() {
+        if (!root.savingOthers) return
+        root.othersLeft = []
+        if (root.othersOutput === "") root.finishOthers()
+    }
+
+    // Where `photo` is written: beside the File, under its own name and the File's format, as
+    // none of `taken` and no file already there - the camera's own JPEG beside its raw, say.
+    function otherOutput(photo, taken) {
+        const name = root.fileName(photo)
+        const base = root.othersFolder + (name.lastIndexOf(".") > 0 ? name.substring(0, name.lastIndexOf(".")) : name)
+        const free = out => !taken.includes(out) && !Studio.FileSaver.exists(root.fileUrl(out))
+        let out = base + root.othersSuffix
+        if (!free(out)) out = base + " (edited)" + root.othersSuffix
+        for (let n = 2; !free(out); ++n) out = base + " (edited " + n + ")" + root.othersSuffix
+        return out
+    }
+
+    function fileName(path) {
+        return path.substring(path.lastIndexOf("/") + 1)
+    }
+
+    // A path as a URL, "#" and "%" in its names and all.
+    function fileUrl(path) {
+        return "file://" + path.split("/").map(encodeURIComponent).join("/")
+    }
+
+    function saveNextOther() {
+        if (root.othersLeft.length === 0 || !root.othersNode) return root.finishOthers()
+        const photo = root.othersLeft[0]
+        root.othersLeft = root.othersLeft.slice(1)
+        root.othersCurrent = photo
+        root.othersOutput = ""
+        // A file this photo's node cannot read is left out with why, rather than drawn as the last one.
+        const kind = Studio.MediaResolver.nodeTypeFor(photo)
+        const reads = kind === "Image" || (kind === "RawImage" && root.othersNode.isRaw !== undefined)
+        if (!reads) {
+            root.othersProblems = root.othersProblems.concat([root.fileName(photo) + ": "
+                + (kind === "RawImage" ? i18n("a camera raw, which only a Raw Photo node develops") : i18n("not a picture"))])
+            return Qt.callLater(root.saveNextOther)
+        }
+        // Looked for first: the document's own missing media is offered for relinking, not this.
+        if (!Studio.FileSaver.exists(root.fileUrl(photo))) {
+            root.othersProblems = root.othersProblems.concat([root.fileName(photo) + ": " + i18n("no such file")])
+            return Qt.callLater(root.saveNextOther)
+        }
+        root.othersNode.standIn = photo
+        if (!root.othersNode.developing) Qt.callLater(root.saveCurrentOther)
+    }
+
+    function saveCurrentOther() {
+        if (!root.savingOthers || root.othersOutput !== "") return
+        if (!root.othersNode) return root.finishOthers()
+        if (root.othersNode.developing) return
+        root.othersOutput = root.otherOutput(root.othersCurrent, root.othersTaken)
+        root.othersTaken = root.othersTaken.concat([root.othersOutput])
+        helper.saveStill(root.target, root.renderSource, root.othersOutput, root.dpi, Math.round(root.quality), root.photoFile, root.outputBitDepthValue,
+                         root.transferValue, true)
+    }
+
+    function finishOthers() {
+        if (root.othersNode) root.othersNode.standIn = ""
+        root.othersCurrent = ""
+        root.othersOutput = ""
+        root.othersNode = null
+        helper.stillsSaved(root.othersSaved, root.othersProblems, root.othersFolder.replace(/\/$/, ""))
+    }
+
+    // Every colour of a points³ lattice, drawn under the grade as square blocks.
+    Component {
+        id: latticeComponent
+        Studio.Element2D {
+            property real points: 33
+            property real cell: 1
+            property real columns: 1
+            readonly property size size: Qt.size(width, height)
+            bitDepth: 32
+            fragmentShader: "qrc:/shaders/lut_lattice.frag.qsb"
+        }
+    }
+
+    // The grade a LUT of this export holds: the run of effects changing each pixel's colour on its
+    // own nearest the target, through pages, groups and what only hands a picture on; the lowest
+    // that draws is the one the lattice is drawn under. { top, holder } or { why }.
+    function lutGrade() {
+        const draws = node => node.outputSource === node
+        // What hands its target's picture on as it is: a time node, or anything bypassed.
+        const passes = node => node instanceof Studio.PassThrough || (node.bypassed && node.bypassable)
+        const tops = []
+        // An effect over the grade on the way to it, which the LUT would leave out.
+        let over = null
+        // A grade bypassed, or a LUT node with no table, which changes nothing now.
+        let idle = null
+        const seen = new Set()
+        let nodes = [{ node: root.target, over: null }]
+        while (nodes.length > 0) {
+            const { node, over: above } = nodes.shift()
+            if (!node || seen.has(node)) continue
+            seen.add(node)
+            if (node.perPixel && draws(node)) {
+                tops.push(node)
+                over = over ?? above
+                continue
+            }
+            if (node.perPixel) idle = idle ?? node
+            const next = above ?? (node instanceof Studio.Effect && draws(node) ? node : null)
+            if (node.target) nodes.push({ node: node.target, over: next })
+            for (const each of node.targets ?? []) nodes.push({ node: each, over: next })
+        }
+        if (tops.length === 0 && idle)
+            return { why: i18n("Every grade under this export is bypassed or has nothing to apply, so there is nothing to save.") }
+        if (tops.length === 0)
+            return { why: i18n("There is no color grade under this export to save: a LUT holds what Exposure, Contrast, Curves and the like do to each pixel's color.") }
+        if (tops.length > 1)
+            return { why: i18n("There are several grades under this export (%1 and %2): connect it to the one to save.", tops[0].name, tops[1].name) }
+        if (over)
+            return { why: i18n("%1, over %2, does more than change each pixel's color, so a LUT cannot hold it. Bypass it, or connect the export to %2.", over.name, tops[0].name) }
+        let holder = null
+        let node = tops[0]
+        let lowest = node
+        while (node && (node.perPixel || passes(node))) {
+            if (node.perPixel && draws(node)) holder = node
+            if (node.perPixel) lowest = node
+            node = node.target
+        }
+        // A grade under what a LUT cannot hold would be left out of it without a word.
+        nodes = node ? [node.target].concat(node.targets ?? []) : []
+        seen.clear()
+        while (nodes.length > 0) {
+            const below = nodes.shift()
+            if (!below || seen.has(below)) continue
+            seen.add(below)
+            if (below.perPixel && draws(below))
+                return { why: i18n("%1, between %2 and %3, does more than change each pixel's color, so a LUT cannot hold the grade around it. Bypass %1 to save the grade without it.",
+                                   node.name, lowest.name, below.name) }
+            if (below.target) nodes.push(below.target)
+            for (const each of below.targets ?? []) nodes.push(each)
+        }
+        return { top: tops[0], holder: holder }
+    }
+
+    // The grade under this export as a .cube LUT, read from a lattice of colours drawn in place of
+    // its picture for a moment: 33 steps a channel, or 17 on a small picture.
+    function saveLut() {
+        const cleanPath = root.exportPath ? Studio.ExportFormats.localPath(root.exportPath) : ""
+        if (cleanPath === "") return helper.refuseLut(i18n("Pick a file in this node's File row, then save the LUT again."))
+        if (Studio.RenderQueue.isRendering)
+            return helper.refuseLut(i18n("A render is under way, and reading the grade would draw a test pattern into it. Save the LUT once it is done."))
+        const grade = root.lutGrade()
+        if (grade.why) return helper.refuseLut(grade.why)
+        // Another export reading the same grade has its own pattern drawn there.
+        if (grade.holder.lutProbe)
+            return helper.refuseLut(i18n("The grade is being saved as a LUT by another export. Save this one once that is done."))
+        const w = Math.round(grade.holder.width), h = Math.round(grade.holder.height)
+        for (const points of [33, 17]) {
+            // The largest blocks, two pixels or more, that fit every colour.
+            for (let cell = Math.floor(Math.sqrt(w * h / Math.pow(points, 3))); cell >= 2; --cell) {
+                const columns = Math.floor(w / cell)
+                if (columns * Math.floor(h / cell) < Math.pow(points, 3)) continue
+                root.lutHolder = grade.holder
+                // Beside the picture it stands in for: a child of the grade would be drawn over it.
+                const shown = grade.holder.target
+                root.lutProbe = latticeComponent.createObject(shown?.parent ?? root, { x: shown?.x ?? 0, y: shown?.y ?? 0,
+                                                                                       width: w, height: h, points: points, cell: cell, columns: columns })
+                grade.holder.lutProbe = root.lutProbe
+                root.lutOutput = cleanPath
+                // Where the lattice is in the top grade's picture.
+                const origin = Qt.point(Math.round(grade.holder.x - grade.top.x), Math.round(grade.holder.y - grade.top.y))
+                if (!helper.saveLut(grade.top, cleanPath, points, cell, columns, origin, root.fileName(cleanPath).replace(/\.cube$/i, "")))
+                    root.endLut()
+                return
+            }
+        }
+        helper.refuseLut(i18n("The picture under %1 is too small to read a LUT from: it takes one of at least 150 by 150 pixels.", grade.holder.name))
+    }
+
+    function endLut() {
+        if (root.lutHolder && root.lutHolder.lutProbe === root.lutProbe) root.lutHolder.lutProbe = null
+        if (root.lutProbe) root.lutProbe.destroy()
+        root.lutHolder = null
+        root.lutProbe = null
+        root.lutOutput = ""
+    }
+}

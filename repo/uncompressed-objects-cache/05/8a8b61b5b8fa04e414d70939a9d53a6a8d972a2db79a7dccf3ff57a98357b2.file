@@ -1,0 +1,598 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Every node there is, searchable and by kind: the one way to add anything
+// the header's suggestions do not already offer. Opened from Add node, Ctrl+K,
+// the effect list's Add effect, and a wire dropped on empty graph. The user's
+// presets are with them: one of effects while they can go on the selection,
+// one of nodes wherever a node can be added.
+Popup {
+    id: root
+
+    required property var manager
+    required property var suggestions
+    // Only what can take the selection as its target, for "Add effect".
+    property bool effectsOnly: false
+
+    // A component and how: "chain" onto the selection, "new" as a new element,
+    // "nodes" and then show it in the node graph.
+    signal chosen(string component, string mode)
+    // A preset of UserPresets, for the selection, and how, as for `chosen`.
+    signal presetChosen(var preset, string mode)
+
+    function openFor(effects) {
+        root.effectsOnly = !!effects
+        root.filter = null
+        root.onPick = null
+        root.open()
+    }
+
+    // The header's Add node: a press on it closes the palette as any press outside does, before the click lands;
+    // the click then opens it again for nodes when what it closed was Add effect's.
+    property double closedAt: 0
+    onAboutToHide: root.closedAt = Date.now()
+    function toggle() {
+        if (root.opened) root.close()
+        else if (Date.now() - root.closedAt > 500 || root.effectsOnly) root.openFor(false)
+    }
+
+    // Offers only what `filter(component)` accepts, and hands the pick to
+    // `onPick(component)` instead of adding it: the graph's "what goes here?".
+    function openFiltered(filter, onPick) {
+        root.effectsOnly = false
+        root.filter = filter
+        root.onPick = onPick
+        root.open()
+    }
+    property var filter: null
+    property var onPick: null
+
+    // [{ id, component, name, description, keywords, icon, kind, weight }] for every toolbar-worthy node.
+    readonly property var allNodes: {
+        let order = Studio.NodeStyle.kinds.map(k => k.key)
+        let list = []
+        for (const comp of Studio.JSDocParser.components) {
+            let doc = Studio.JSDocParser.parse(comp)
+            if (!doc.category || !doc.icon) continue
+            list.push({ id: comp, component: comp, name: doc.name, description: doc.description, keywords: doc.keywords,
+                        icon: doc.icon, kind: Studio.NodeStyle.kindOf(comp), weight: doc.weight || 0 })
+        }
+        list.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || b.weight - a.weight
+                            || a.name.localeCompare(b.name))
+        return list
+    }
+
+    // What an effect goes on, as the manager adds it: the selection, else the page or node on show.
+    readonly property var target: root.manager.currentNode
+    // A lane picked in the timeline, which an effect chosen here goes on instead: its name, or "".
+    property string laneName: ""
+    // An effect goes on every picked node, so each has to take it, and have what it works on:
+    // no picture effect for a sound, no sound effect for a photo.
+    function applies(component) {
+        if (!root.target) return false
+        let inputs = Studio.JSDocParser.getNodeInputs(component)
+        let port = inputs.find(p => p.name === "target")
+        const picked = root.manager.selectedNodes.length > 0 ? root.manager.selectedNodes : [root.target]
+        return !!port && picked.every(n => root.manager.selectionSatisfiesType(n, port.type) && Studio.GraphTypes.effectFits(root.manager, n, component))
+    }
+    // Off where an effect goes elsewhere than on the clip, as on the audio editor's range.
+    property bool presetsAllowed: true
+    // The presets whose every effect the selection takes, as nodes of a kind of their own;
+    // not for a lane, which takes its effects one by one. Those of nodes are for Add node.
+    function offers(p) {
+        return p.kind === "nodes" ? !root.effectsOnly
+             : root.laneName === "" && root.presetsAllowed && p.components.every(c => root.applies(c))
+    }
+    readonly property var presets: root.filter ? []
+        : Studio.UserPresets.presets.filter(p => root.offers(p)).map(p => ({
+            id: p.label, component: "preset:" + p.file, name: p.label, description: p.names.join(", "),
+            keywords: p.names.join(" "), icon: "bookmarks", kind: "preset", badge: p.components[0], preset: p }))
+    readonly property var pool: (root.effectsOnly ? root.allNodes.filter(n => root.applies(n.component))
+                              : root.filter ? root.allNodes.filter(n => root.filter(n.component)) : root.allNodes).concat(root.presets)
+    readonly property var presetKind: ({ key: "preset", name: i18n("Presets"), icon: "bookmarks" })
+
+    property string query: ""
+    // "recent", or a kind's key.
+    property string category: "recent"
+
+    readonly property var shown: {
+        if (root.query.trim() !== "")
+            return Studio.FuzzyMatch.rank(root.query, root.pool, root.suggestions.remembered).map(i => root.pool[i])
+        if (root.category === "recent") {
+            let recent = root.suggestions.remembered
+            let byComp = {}
+            for (const n of root.pool) byComp[n.component] = n
+            let list = recent.map(c => byComp[c]).filter(n => !!n)
+            return list.length > 0 ? list : root.pool.slice(0, 12)
+        }
+        return root.pool.filter(n => n.kind === root.category)
+    }
+    property int current: 0
+    readonly property var currentNode: root.shown[Math.min(root.current, root.shown.length - 1)] || null
+
+    function countOf(kind) { return root.pool.filter(n => n.kind === kind).length }
+
+    function choose(mode) {
+        if (root.currentNode) root.chooseComponent(root.currentNode.component, mode)
+    }
+
+    function chooseComponent(component, mode) {
+        let pick = root.onPick
+        let preset = root.presets.find(n => n.component === component)
+        root.close()
+        if (preset) { root.presetChosen(preset.preset, mode); return }
+        if (pick) { root.suggestions.noteUsed(component); pick(component) }
+        else root.chosen(component, mode)
+    }
+
+    function modeFor(modifiers) {
+        return modifiers & Qt.ShiftModifier ? "new" : modifiers & Qt.AltModifier ? "nodes" : "chain"
+    }
+
+    function move(delta) { root.current = Math.max(0, Math.min(root.shown.length - 1, root.current + delta)) }
+
+    // The next kind down the list, or up it, with the search cleared.
+    function switchCategory(delta) {
+        let keys = kinds.model.map(k => k.key)
+        let at = root.query.trim() !== "" ? -1 : keys.indexOf(root.category)
+        search.text = ""
+        root.category = keys[Math.max(0, Math.min(keys.length - 1, at < 0 && delta < 0 ? 0 : at + delta))]
+    }
+
+    onShownChanged: root.current = 0
+    // Set before it shows, so what fades in is what stays.
+    onAboutToShow: {
+        root.query = ""
+        search.text = ""
+        root.category = root.effectsOnly || root.filter || root.suggestions.remembered.length === 0
+            ? (root.pool.length > 0 ? root.pool[0].kind : "recent") : "recent"
+        // With something selected, on what the header suggests first for it,
+        // among its kind - the recent ones are in the row above already.
+        let first = root.target && !root.filter ? [].concat(...root.suggestions.context).find(e => !e.combine) : null
+        let at = first ? root.pool.find(n => n.component === first.component) : null
+        if (at) {
+            root.category = at.kind
+            root.current = Math.max(0, root.shown.indexOf(at))
+        }
+        search.forceActiveFocus()
+    }
+    onOpened: search.forceActiveFocus()
+
+    // Its designed size, or what a small window has room for under the header.
+    readonly property var window: root.parent ? root.parent.Window.window : null
+    width: Math.min(Kirigami.Units.gridUnit * 46, root.window ? root.window.width - Kirigami.Units.largeSpacing * 2 : Infinity)
+    height: Math.min(Kirigami.Units.gridUnit * 31, root.window ? root.window.height - root.y - Kirigami.Units.largeSpacing : Infinity)
+    padding: 0
+    modal: false
+    focus: true
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+    // Drops from Add node: it grows out of the button's corner, and shrinks back into it.
+    transformOrigin: Popup.TopLeft
+    enter: Transition {
+        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.longDuration; easing.type: Studio.Motion.enter }
+        NumberAnimation { property: "scale"; from: 0.96; to: 1; duration: Kirigami.Units.longDuration; easing.type: Studio.Motion.enter }
+    }
+    exit: Transition {
+        NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration; easing.type: Studio.Motion.exit }
+        NumberAnimation { property: "scale"; to: 0.96; duration: Kirigami.Units.shortDuration; easing.type: Studio.Motion.exit }
+    }
+
+    // A node dragged out of it: the palette fades away but stays open under
+    // the drag, which its tile still carries, and closes once it lands.
+    function stepAside() { aside.restart() }
+    NumberAnimation {
+        id: aside
+        target: root; property: "opacity"; to: 0
+        duration: Kirigami.Units.shortDuration; easing.type: Studio.Motion.exit
+    }
+
+    background: Kirigami.ShadowedRectangle {
+        color: Kirigami.Theme.backgroundColor
+        radius: Kirigami.Units.cornerRadius * 2
+        border.color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.25)
+        border.width: 1
+        shadow.size: Kirigami.Units.gridUnit
+        shadow.yOffset: 4
+        shadow.color: Qt.rgba(0, 0, 0, 0.22)
+    }
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    contentItem: ColumnLayout {
+        spacing: 0
+
+        // The search, and where the node will go.
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.largeSpacing
+            spacing: Kirigami.Units.smallSpacing * 2
+
+            Kirigami.SearchField {
+                id: search
+                objectName: "paletteSearch"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Kirigami.Units.gridUnit * 2.1
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.08
+                // Add effect offers effects, and says so: they are nodes, but not to a newcomer.
+                placeholderText: root.effectsOnly ? i18np("Search %1 effect", "Search %1 effects", root.pool.length - root.presets.length)
+                                                  : i18np("Search %1 node", "Search %1 nodes", root.pool.length - root.presets.length)
+                onTextChanged: root.query = text
+                // The focus stays here while the arrows move through the grid: a
+                // screen reader hears the node they are on.
+                Accessible.name: root.effectsOnly ? i18n("Search effects") : i18n("Search nodes")
+                Accessible.description: root.currentNode ? i18n("%1: %2", root.currentNode.name, root.currentNode.description) : ""
+                rightPadding: targetPill.visible ? targetPill.width + Kirigami.Units.gridUnit * 2.5 : Kirigami.Units.gridUnit * 2
+
+                // Where Enter puts the node; not a preset of nodes, which comes in on its own.
+                Studio.Pill {
+                    id: targetPill
+                    objectName: "paletteTarget"
+                    visible: (!!root.target || root.laneName !== "") && root.currentNode?.preset?.kind !== "nodes"
+                    anchors.right: parent.right
+                    anchors.rightMargin: Kirigami.Units.gridUnit * 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    tone: "highlight"
+                    iconName: "link"
+                    // Several picked, each takes it (or a node gathering them takes them): it names them by number.
+                    readonly property var picked: [...new Set(root.manager.selectedNodes.map(n => root.manager.elementBehind(n) || n))]
+                    // Captions are one track for them all, hearing their lane or their page: it names that.
+                    readonly property var heard: targetPill.picked.length > 1 && root.currentNode?.component === "AutoSubtitles" ? root.manager.captionsBase() : null
+                    readonly property var heardLane: targetPill.heard ? Studio.SourceChain.laneBehind(targetPill.heard) : null
+                    text: targetPill.heard ? i18n("adds to %1", targetPill.heardLane ? (targetPill.heardLane._laneName || targetPill.heardLane.name) : targetPill.heard.name)
+                        : targetPill.picked.length > 1 ? i18np("adds to %1 node", "adds to %1 nodes", targetPill.picked.length)
+                        : i18n("adds to %1", root.laneName !== "" ? root.laneName
+                                             : root.target ? (root.manager.elementBehind(root.target) || root.target).name : "")
+                }
+                Keys.onUpPressed: root.move(-2)
+                Keys.onDownPressed: root.move(2)
+                // Left and Right move through the results while the caret rests at the end of the search.
+                Keys.onLeftPressed: (event) => { if (search.cursorPosition === search.length && search.selectedText === "") root.move(-1); else event.accepted = false }
+                Keys.onRightPressed: (event) => { if (search.cursorPosition === search.length && search.selectedText === "") root.move(1); else event.accepted = false }
+                Keys.onPressed: (event) => {
+                    if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                        root.switchCategory(event.key === Qt.Key_PageDown ? 1 : -1)
+                        event.accepted = true
+                    }
+                }
+                Keys.onReturnPressed: (event) => root.choose(root.modeFor(event.modifiers))
+                Keys.onEnterPressed: (event) => root.choose(root.modeFor(event.modifiers))
+            }
+
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                visible: recentRepeater.count > 0 && !root.effectsOnly
+                Label {
+                    text: i18n("Recent")
+                    color: Kirigami.Theme.disabledTextColor
+                    font: Kirigami.Theme.smallFont
+                    Layout.rightMargin: 2
+                }
+                Repeater {
+                    id: recentRepeater
+                    model: root.suggestions.remembered.filter(c => root.pool.some(n => n.component === c)).slice(0, 5)
+                    delegate: AbstractButton {
+                        id: chip
+                        objectName: "paletteRecentNode"
+                        required property string modelData
+                        hoverEnabled: true
+                        padding: Kirigami.Units.smallSpacing
+                        leftPadding: Kirigami.Units.smallSpacing * 2
+                        rightPadding: leftPadding
+                        text: Studio.JSDocParser.parse(chip.modelData).name
+                        Accessible.name: text
+                        onClicked: root.chooseComponent(chip.modelData, root.modeFor(Studio.ModifierWatcher.modifiers))
+                        background: Rectangle {
+                            radius: height / 2
+                            color: chip.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.15) : Kirigami.Theme.backgroundColor
+                            border.color: chip.hovered ? Kirigami.Theme.highlightColor
+                                        : Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.2)
+                        }
+                        Studio.FocusFrame {
+                            radius: height / 2
+                            shown: chip.visualFocus
+                        }
+                        contentItem: RowLayout {
+                            spacing: Kirigami.Units.smallSpacing
+                            Rectangle { width: 7; height: 7; radius: 2; color: Studio.NodeStyle.color(chip.modelData) }
+                            Label { text: chip.text; font: Kirigami.Theme.smallFont }
+                        }
+                    }
+                }
+            }
+        }
+
+        Kirigami.Separator { Layout.fillWidth: true }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
+            // Kinds, with how many nodes each has.
+            ListView {
+                id: kinds
+                objectName: "paletteCategories"
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 11.5
+                Layout.fillHeight: true
+                // With the rows' own inset, the highlight keeps smallSpacing * 1.5 from the edges.
+                Layout.leftMargin: Kirigami.Units.smallSpacing / 2
+                Layout.rightMargin: Kirigami.Units.smallSpacing / 2
+                topMargin: Kirigami.Units.smallSpacing
+                bottomMargin: Kirigami.Units.smallSpacing
+                clip: true
+                // The wheel glides on, as it does in every list.
+                Kirigami.WheelHandler { target: kinds }
+                model: [{ key: "recent", name: i18n("Recent"), icon: "document-open-recent" }]
+                       .concat(Studio.NodeStyle.kinds.filter(k => root.countOf(k.key) > 0))
+                       .concat(root.presets.length > 0 ? [root.presetKind] : [])
+                delegate: ItemDelegate {
+                    id: kindRow
+                    required property var modelData
+                    width: ListView.view.width
+                    // Breeze's delegate, compact: its highlight inset by half of this, a gap of it between two.
+                    verticalPadding: Kirigami.Units.smallSpacing
+                    readonly property bool active: root.query === "" && root.category === kindRow.modelData.key
+                    highlighted: kindRow.active
+                    onClicked: { search.text = ""; root.category = kindRow.modelData.key; search.forceActiveFocus() }
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.smallSpacing * 2
+                        Kirigami.Icon {
+                            visible: !kindRow.modelData.color
+                            source: kindRow.modelData.icon
+                            selected: kindRow.highlighted
+                            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                            Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                        }
+                        Rectangle {
+                            visible: !!kindRow.modelData.color
+                            width: 10; height: 10; radius: 3
+                            color: kindRow.modelData.color ?? "transparent"
+                            Layout.leftMargin: 3
+                            Layout.rightMargin: 3
+                        }
+                        Label {
+                            text: kindRow.modelData.name
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            color: kindRow.active ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                        }
+                        Label {
+                            visible: kindRow.modelData.key !== "recent"
+                            text: root.countOf(kindRow.modelData.key)
+                            font: Kirigami.Theme.smallFont
+                            color: kindRow.active ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.disabledTextColor
+                        }
+                    }
+                }
+            }
+
+            Kirigami.Separator { Layout.fillHeight: true }
+
+            // The nodes of the kind, or the search's results.
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.smallSpacing * 2
+
+                Label {
+                    Layout.leftMargin: Kirigami.Units.smallSpacing
+                    text: (root.query !== "" ? i18np("%1 result", "%1 results", root.shown.length)
+                          : root.category === "recent" ? i18n("Recently used")
+                          : root.category === "preset" ? i18np("Presets · %1 preset", "Presets · %1 presets", root.shown.length)
+                          : root.effectsOnly ? i18np("%2 · %1 effect", "%2 · %1 effects", root.shown.length, Studio.NodeStyle.byKey[root.category].name)
+                          : i18np("%2 · %1 node", "%2 · %1 nodes", root.shown.length, Studio.NodeStyle.byKey[root.category].name)).toUpperCase()
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 0.4
+                    color: Kirigami.Theme.disabledTextColor
+                }
+
+                GridView {
+                    id: grid
+                    objectName: "paletteGrid"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    // Two columns, clear of the scroll bar when there is one.
+                    cellWidth: (width - gridScroll.room) / 2
+                    cellHeight: Kirigami.Units.gridUnit * 2.7
+                    // Typing narrows the tiles already made rather than making them all again.
+                    model: Studio.KeyedArrayModel {
+                        roles: ["component", "name", "description", "icon", "badge"]
+                        keyRole: "component"
+                        rows: root.shown
+                        // A tile moving takes the grid's current item with it; the first result stays current.
+                        onRowsChanged: Qt.callLater(grid.keepCurrent)
+                    }
+                    currentIndex: root.current
+                    function keepCurrent() { grid.currentIndex = root.current }
+                    Connections {
+                        target: root
+                        function onCurrentChanged() { grid.keepCurrent() }
+                    }
+                    boundsBehavior: Flickable.StopAtBounds
+                    Kirigami.WheelHandler { target: grid }
+                    ScrollBar.vertical: Studio.GutterScrollBar { id: gridScroll }
+                    highlightFollowsCurrentItem: true
+                    highlightMoveDuration: Kirigami.Units.shortDuration
+                    // Inset in its cell as a list row's highlight is, so neighbours keep a gap.
+                    highlight: Item {
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.leftMargin: Kirigami.Units.smallSpacing / 2
+                            anchors.rightMargin: Kirigami.Units.smallSpacing / 2
+                            anchors.topMargin: Kirigami.Units.smallSpacing / 2
+                            anchors.bottomMargin: Kirigami.Units.smallSpacing / 2
+                            radius: Kirigami.Units.cornerRadius
+                            color: Qt.alpha(Kirigami.Theme.highlightColor, 0.14)
+                            border.color: Kirigami.Theme.highlightColor
+                            border.width: 1
+                        }
+                    }
+                    Kirigami.PlaceholderMessage {
+                        anchors.centerIn: parent
+                        width: parent.width - Kirigami.Units.gridUnit * 4
+                        visible: grid.count === 0
+                        icon.name: "search"
+                        text: root.effectsOnly && !root.target ? i18n("Select something to add an effect to")
+                             : root.effectsOnly ? i18n("No effect matches “%1”", root.query) : i18n("No node matches “%1”", root.query)
+                    }
+
+                    delegate: Item {
+                        id: tile
+                        required property int index
+                        required property string component
+                        required property string name
+                        required property string description
+                        required property string icon
+                        // What the badge is coloured as: the node, or a preset's first effect.
+                        required property var badge
+                        readonly property bool isPreset: tile.component.startsWith("preset:")
+                        width: grid.cellWidth
+                        height: grid.cellHeight
+
+                        HoverHandler { id: tileHover; onHoveredChanged: if (hovered) root.current = tile.index }
+                        // One line each, as a list to scan; the rest of a longer one on hover.
+                        ToolTip.visible: tileHover.hovered && descriptionLabel.truncated
+                        ToolTip.delay: Kirigami.Units.toolTipDelay
+                        ToolTip.text: tile.description
+
+                        // Click to add; drag out of the palette to place it on the
+                        // canvas, graph or timeline, a preset of effects onto a clip.
+                        // The palette steps aside as it lifts. A preset is removed from its menu.
+                        Studio.NodeDragSource {
+                            anchors.fill: parent
+                            component: tile.component
+                            text: tile.name
+                            readonly property var shown: tile.isPreset ? root.presets.find(n => n.component === tile.component)?.preset : null
+                            preset: shown && shown.kind !== "nodes" ? shown : null
+                            draggable: !tile.isPreset || !!preset
+                            acceptedButtons: tile.isPreset ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
+                            returnsHome: false
+                            // The grid would take the gesture for a flick.
+                            preventStealing: true
+                            onClicked: (mouse) => {
+                                root.current = tile.index
+                                if (mouse.button === Qt.RightButton) presetMenuLoader.load().popup()
+                                else root.choose(root.modeFor(Studio.ModifierWatcher.modifiers))
+                            }
+                            onLifted: root.stepAside()
+                            // Noting the use can rebuild the grid, this tile with it: last.
+                            onDropped: (accepted) => {
+                                // A preset is not a node to suggest again.
+                                let palette = root, used = tile.isPreset ? "" : component
+                                palette.close()
+                                if (accepted && used !== "") palette.suggestions.noteUsed(used)
+                            }
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Kirigami.Units.smallSpacing * 2
+                            anchors.rightMargin: Kirigami.Units.smallSpacing * 2
+                            spacing: Kirigami.Units.smallSpacing * 2
+                            Studio.KindBadge {
+                                node: tile.badge || tile.component
+                                iconName: tile.icon
+                                Layout.preferredWidth: Kirigami.Units.gridUnit * 1.45
+                                Layout.preferredHeight: Kirigami.Units.gridUnit * 1.45
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 0
+                                Label {
+                                    text: tile.name
+                                    font.weight: Font.Medium
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    id: descriptionLabel
+                                    text: tile.description
+                                    font: Kirigami.Theme.smallFont
+                                    color: Kirigami.Theme.disabledTextColor
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // What the highlighted node is, and the three ways to add it.
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: footerRow.implicitHeight + Kirigami.Units.largeSpacing * 1.5
+            color: Kirigami.Theme.alternateBackgroundColor
+            bottomLeftRadius: Kirigami.Units.cornerRadius * 2
+            bottomRightRadius: Kirigami.Units.cornerRadius * 2
+            Kirigami.Separator { anchors.top: parent.top; width: parent.width }
+
+            component Hint: RowLayout {
+                property string keys
+                property string label
+                spacing: Kirigami.Units.smallSpacing
+                Studio.KeyCap { text: parent.keys }
+                Label { text: parent.label; font: Kirigami.Theme.smallFont; color: Kirigami.Theme.disabledTextColor }
+            }
+
+            RowLayout {
+                id: footerRow
+                anchors.fill: parent
+                anchors.leftMargin: Kirigami.Units.largeSpacing
+                anchors.rightMargin: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.largeSpacing * 1.5
+                Label {
+                    text: root.currentNode ? root.currentNode.name : ""
+                    font.weight: Font.DemiBold
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                }
+                Label {
+                    text: !root.currentNode ? "" : root.currentNode.preset?.kind === "nodes" ? i18np("Preset · %1 node", "Preset · %1 nodes", root.currentNode.preset.count)
+                        : root.currentNode.preset ? i18np("Preset · %1 effect", "Preset · %1 effects", root.currentNode.preset.components.length)
+                        : Studio.NodeStyle.flowOf(root.currentNode.component)
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.disabledTextColor
+                    Layout.leftMargin: -Kirigami.Units.largeSpacing
+                }
+                Item { Layout.fillWidth: true }
+                readonly property bool ofNodes: root.currentNode?.preset?.kind === "nodes"
+                Hint { keys: "↵"; label: footerRow.ofNodes ? i18n("Add the nodes") : i18n("Add to selection") }
+                Hint { visible: !root.currentNode?.preset; keys: i18nc("keyboard key", "Shift ↵"); label: i18n("Add as new element") }
+                Hint { visible: !root.currentNode?.preset || footerRow.ofNodes; keys: i18nc("keyboard key", "Alt ↵"); label: i18n("Add & open in Nodes") }
+            }
+        }
+    }
+
+    // A preset's right-click: it can be removed, the file with it.
+    Studio.MenuLoader {
+        id: presetMenuLoader
+        // Not laid out among the palette's rows: the menu opens at the pointer.
+        visible: false
+        sourceComponent: Menu {
+            id: presetMenu
+            readonly property var preset: root.currentNode ? root.currentNode.preset : null
+            MenuItem {
+                text: presetMenu.preset ? i18n("Remove “%1”", Studio.NodeStyle.menuText(presetMenu.preset.label)) : ""
+                icon.name: "edit-delete"
+                onTriggered: {
+                    Studio.UserPresets.remove(presetMenu.preset.file)
+                    if (root.category === "preset" && root.presets.length === 0) root.category = "recent"
+                }
+            }
+        }
+    }
+}

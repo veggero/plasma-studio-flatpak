@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The wheel surface over a time view: a gesture-free Flickable whose contentX
+// mirrors the axis and whose contentY mirrors `vertical`, taking the wheel and
+// the pinch for both.
+Flickable {
+    id: rail
+
+    required property var axis
+    // What scrolls up and down under this, or null: anything with a
+    // Flickable's contentY, contentHeight and height.
+    property var vertical: null
+    // Where the time area starts, so a zoom anchors on the instant under the pointer.
+    property real timeAreaX: 0
+    property bool frozen: false
+
+    interactive: false
+    contentWidth: Math.max(width, width - rail.axis.viewWidth + rail.axis.contentWidth)
+    // Zoomed out past fit, the content lies anywhere in the view: the wheel moves it from there, not from the left edge.
+    leftMargin: Math.max(0, -rail.axis.minScrollX)
+    // As far down as `vertical` scrolls, however much taller than it the rail is.
+    contentHeight: height + (rail.vertical ? Math.max(0, rail.vertical.contentHeight - rail.vertical.height) : 0)
+    clip: true
+
+    onContentXChanged: if (!rail.frozen) rail.axis.scrollX = contentX
+    onContentYChanged: if (!rail.frozen && rail.vertical) rail.vertical.contentY = contentY
+
+    Studio.ScrollGestures {
+        flickable: rail
+        onZoomRequested: (factor, x, y) => rail.axis.zoomBy(factor, x - rail.timeAreaX)
+    }
+
+    Connections {
+        target: rail.vertical
+        function onContentYChanged() { rail.contentY = rail.vertical.contentY }
+    }
+    Connections {
+        target: rail.axis
+        function onScrollXChanged() { rail.contentX = rail.axis.scrollX }
+    }
+}

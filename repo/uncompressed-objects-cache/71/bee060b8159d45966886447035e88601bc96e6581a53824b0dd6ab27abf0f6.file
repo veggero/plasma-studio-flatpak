@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The foot of the sidebar: a dashed "Add effect" for the top of the chain,
+// with its E. The window answers `requested` with its Add node palette;
+// until it says so through `paletteAvailable`, a menu of the effects by
+// category stands in.
+Item {
+    id: root
+
+    required property var manager
+    // The node an effect would go on top of, named in the tooltip.
+    property var topNode: null
+    // How many picked elements an effect goes on, one each, when more than one.
+    property int count: 0
+    property bool paletteAvailable: false
+    // "effect", "output" beside a render, "source" beside a live output.
+    property string addKind: "effect"
+    readonly property bool output: root.addKind !== "effect"
+    signal requested()
+
+    implicitHeight: button.implicitHeight + Kirigami.Units.largeSpacing * 2
+
+    Rectangle {
+        width: parent.width
+        height: 1
+        color: Studio.SettingStyle.separator(Kirigami.Theme)
+    }
+
+    AbstractButton {
+        id: button
+        objectName: "addEffectButton"
+        anchors.fill: parent
+        anchors.margins: Kirigami.Units.largeSpacing
+        implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.65)
+        hoverEnabled: true
+        activeFocusOnTab: true
+        onClicked: {
+            root.requested()
+            if (!root.paletteAvailable) {
+                const menu = fallbackLoader.load()
+                menu.popup(button, 0, -menu.implicitHeight)
+            }
+        }
+        background: Studio.DashedFrame {
+            radius: Kirigami.Units.cornerRadius + 1
+            strokeColor: button.hovered || button.visualFocus ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, 0.28)
+            fillColor: button.pressed ? Qt.alpha(Kirigami.Theme.highlightColor, 0.18)
+                     : button.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : "transparent"
+        }
+        contentItem: Item {
+            RowLayout {
+                anchors.centerIn: parent
+                spacing: Kirigami.Units.smallSpacing * 1.5
+                Kirigami.Icon {
+                    source: "list-add"
+                    Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                    Layout.preferredHeight: Layout.preferredWidth
+                    color: Studio.SettingStyle.muted(Kirigami.Theme)
+                }
+                Label {
+                    text: root.addKind === "source" ? i18nc("@action:button", "Add source")
+                        : root.addKind === "output" ? i18nc("@action:button", "Add output") : i18nc("@action:button", "Add effect")
+                    font: Studio.SettingStyle.font
+                    color: button.hovered ? Kirigami.Theme.textColor : Studio.SettingStyle.muted(Kirigami.Theme)
+                }
+                Studio.KeyCap {
+                    text: "E"
+                    Layout.leftMargin: Kirigami.Units.smallSpacing
+                }
+            }
+        }
+        ToolTip.text: root.addKind === "source" ? i18n("Add a source")
+                    : root.output ? i18n("Add another output")
+                    : root.count > 1 ? i18np("Add an effect to the selected element", "Add an effect to each of the %1 selected", root.count)
+                    : root.topNode ? i18n("Add an effect on top of %1", root.topNode.name) : i18n("Add an effect")
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    // What the fallback lists: effects, the outputs beside an output, the
+    // capture sources beside a live one.
+    function offers(comp) {
+        const wraps = Studio.JSDocParser.getNodeInputs(comp).some(i => i.name === "target")
+        const outputKind = Studio.JSDocParser.isPinned(comp) && !Studio.JSDocParser.typeDerivesFrom(comp, "Scope")
+        if (root.addKind === "source") return !wraps && Studio.NodeStyle.kindOf(comp) === "capture"
+        if (root.addKind === "output") return wraps && outputKind
+        return wraps
+    }
+
+    // The effects the current node could take, by category.
+    Studio.MenuLoader {
+        id: fallbackLoader
+        sourceComponent: Menu {
+            id: fallback
+            title: i18n("Add effect")
+            Instantiator {
+                model: fallback.visible ? Studio.JSDocParser.headerData : []
+                delegate: Menu {
+                    id: category
+                    required property var modelData
+                    title: modelData.title
+                    Instantiator {
+                        model: category.modelData.actions.reduce((all, a) => all.concat(a.members && a.members.length ? a.members : [a]), [])
+                            .filter(a => root.offers(a.component))
+                        delegate: MenuItem {
+                            required property var modelData
+                            text: modelData.text
+                            icon.name: modelData.icon
+                            onTriggered: {
+                                // An output reads what the one shown reads.
+                                if (root.addKind === "output" && root.topNode && root.topNode.target) root.manager.selectedNode = root.topNode.target
+                                root.manager.addEffect(modelData.component)
+                            }
+                        }
+                        onObjectAdded: (index, object) => category.insertItem(index, object)
+                        onObjectRemoved: (index, object) => category.removeItem(object)
+                    }
+                }
+                onObjectAdded: (index, object) => fallback.insertMenu(index, object)
+                onObjectRemoved: (index, object) => fallback.removeMenu(object)
+            }
+        }
+    }
+}

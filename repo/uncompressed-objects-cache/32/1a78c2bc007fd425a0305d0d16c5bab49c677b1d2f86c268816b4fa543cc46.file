@@ -1,0 +1,352 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Subtitles
+ * @description Timed text from an .srt or .vtt file.
+ * @keywords captions srt vtt
+ * @typedef {Effect} Subtitles
+ * @category Multimedia
+ * @icon add-subtitle
+ * @weight 80
+ * @group Subtitles
+ * @groupicon add-subtitle
+ * @param {path} subPath - File
+ * @param {widget} cues - Cues
+ * @param {widget} languageChoice - Language
+ * @param {font} fontFamily - Font
+ * @param {number} fontSize - Size
+ * @param {bool} bold - Bold
+ * @param {color} textColor - Text
+ * @param {color} markColor - Spoken word
+ * @param {combobox<None,Pill,Box>} background - Background
+ * @param {color} outlineColor - Outline
+ * @param {slider<0,8>} outlineWidth - Outline width
+ * @param {color} backdropColor - Box
+ * @param {number} fontPadding - Padding
+ * @param {combobox<None,Pop,Karaoke,Type>} animation - Animation
+ * @param {slider<0,1>} verticalPosition - Vertical position
+ * @param {slider<0.3,1>} wrapFraction - Line width
+ * @internal {string} cueText - Cues
+ * @internal {string} language - Language
+ * @internal {number} measure - Width
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Effect {
+    id: root
+
+    property string subPath: ""
+
+    readonly property string resolvedSource: Studio.MediaResolver.generation >= 0 ? Studio.MediaResolver.resolve(root.subPath, root) : ""
+    readonly property bool sourceMissing: root.subPath !== "" && root.resolvedSource === ""
+
+    property string fontFamily: "Sans Serif"
+    property real fontSize: 42
+    property bool bold: false
+    // Room between the text and the edge of its plate, in pixels.
+    property real fontPadding: 14
+    property string textColor: "white"
+    // What the word being spoken is drawn in, when the cues time each word.
+    property string markColor: "#ffd400"
+    // A plate behind each cue: none (the text is outlined instead), one
+    // hugging the cue, or one as wide as the caption box.
+    property string background: "None"
+    // How the words come: all at once, the cue popping in, the spoken word
+    // marked, or the words typed out as they are said.
+    property string animation: "Karaoke"
+    property string outlineColor: "black"
+    // How thick the outline is around text with nothing behind it, in pixels.
+    property real outlineWidth: 1
+    property color backdropColor: "#e6141414"
+
+    property real verticalPosition: 0.9
+    // How much of the frame's width a cue may use, as a scaled-up target
+    // can be wider than the page it is shown on.
+    property real wrapFraction: 0.8
+    // How wide a caption box of its own is, in pixels; 0 fits it to its widest cue.
+    property real measure: 0
+
+    // The cues, as the text of an .srt. Empty leaves `subPath` in charge.
+    property string cueText: ""
+    // The language the cues are in, as a code such as "it"; "" when not said.
+    property string language: ""
+    // What the file's name says they are in, "film.it.srt" being Italian: what a render tags
+    // them with when the node says nothing itself.
+    readonly property string fileLanguage: root.subPath !== "" ? Studio.SubtitleHelper.languageOfFile(root.subPath) : ""
+
+    // A caption box of its own below this one, with no cues here: this node styles
+    // its cues and draws nothing else of it. Over a picture, each node keeps its own cues.
+    readonly property var cueSource: root.target && root.target.cues !== undefined && !root.target.frame && root.cueText === "" && root.subPath === ""
+        ? root.target : null
+    // The picture the cues are laid over, or null for a caption box of their own.
+    readonly property var frame: root.cueSource ? root.cueSource.frame : root.target
+
+    // How many Subtitles above draw these cues in their own style: with any,
+    // this one draws none, and only its picture passes up.
+    property int restyles: 0
+    readonly property bool restyled: root.restyles > 0
+    // The cue source this draws the cues of, counted there while it does; bypassed, it draws none.
+    property Item _styled: null
+    function _restyle() {
+        if (root._styled) root._styled.restyles--
+        root._styled = root.bypassed ? null : root.cueSource
+        if (root._styled) root._styled.restyles++
+    }
+    onCueSourceChanged: root._restyle()
+    onBypassedChanged: root._restyle()
+    Component.onCompleted: root._restyle()
+    Component.onDestruction: if (root._styled) root._styled.restyles--
+
+    readonly property var cues: root.cueSource ? root.cueSource.cues
+        : root.cueText !== "" ? Studio.SubtitleHelper.parseText(root.cueText)
+        : root._rewrites >= 0 ? Studio.SubtitleHelper.parse(root.resolvedSource) : []
+    // How many times its file was written anew: read again each time, and not for another file's.
+    readonly property int _rewrites: Studio.MediaResolver.contentGeneration >= 0 ? Studio.MediaResolver.rewritesOf(root.resolvedSource) : 0
+
+    // What does nothing as things stand, for the settings to leave out: the look's own, and the file
+    // when the cues come from below or were typed in.
+    readonly property var styleUnused: (root.background === "None" ? ["backdropColor", "fontPadding"] : ["outlineColor", "outlineWidth"])
+        .concat(root.animation === "Karaoke" || root.animation === "Type" ? [] : ["markColor"])
+        .concat(root.frame ? [] : ["verticalPosition", "wrapFraction"])
+    property var unusedSettings: (root.cueSource || (root.cueText !== "" && root.subPath === "") ? ["subPath"] : []).concat(root.styleUnused)
+
+    bitDepth: target ? target.bitDepth : 8
+
+    // Cues can outlast the picture, so the node covers whichever ends later.
+    readonly property real cueDuration: Studio.SubtitleHelper.endTime(root.cues)
+    contentDuration: root.frame ? Math.max(root.frame.duration, root.cueDuration) : root.cueDuration
+    lasting: root.cueDuration <= 0 && (root.frame ? root.frame.lasting : true)
+
+    // The clock its own cues are on: its time, unless a type made from it keeps them on another's.
+    property real cueClock: root.timestamp
+    // The instant the cues are read at: its cue clock, or its cue source's; below 0, none is on show.
+    readonly property real sourceTime: root.cueSource ? root.cueSource.sourceTime : root.cueClock
+    // The cue on show that started last, and every cue on show, in the order they start.
+    readonly property int currentIndex: Studio.SubtitleHelper.indexAt(root.cues, root.sourceTime)
+    readonly property var shownIndexes: Studio.SubtitleHelper.indexesAt(root.cues, root.sourceTime)
+    readonly property var currentCue: root.currentIndex >= 0 ? root.cues[root.currentIndex] : null
+    readonly property string currentText: root.currentCue ? root.currentCue.text : ""
+    // The cue picked to be edited - on the timeline, in the preview or in the list - or -1. Never saved.
+    // Cues written anew - an undo, a transcription - let go of it, as its index may be another's now;
+    // an edit picks its cue again once written.
+    property int selectedCue: -1
+    // Set while cues are written that all stay where they were - a cue restyled - so the one picked stays picked.
+    property bool keepsPick: false
+    onCueTextChanged: if (!root.keepsPick) root.selectedCue = -1
+    onCuesChanged: if (root.selectedCue >= root.cues.length) root.selectedCue = -1
+
+    // Where cue `index`'s words are drawn, in this node's own coordinates, while it is on show; null when it is not.
+    function cueRect(index) {
+        for (let i = 0; i < cueBlocks.count; ++i) {
+            const block = cueBlocks.itemAt(i)
+            if (!block || block.cueIndex !== index) continue
+            const text = block.textItem
+            return { x: text.x, y: stack.y + block.y + text.y, width: text.width, height: Math.max(text.paintedHeight, metrics.lineSpacing) }
+        }
+        return null
+    }
+
+    // A caption box of its own: wide enough for the widest cue on one line,
+    // up to a comfortable measure, and as tall as the most lines on show at once.
+    FontMetrics {
+        id: metrics
+        font.family: Studio.SvgHelper.drawnFamily(root.fontFamily)
+        font.pixelSize: Math.max(1, root.fontSize)
+        font.bold: root.bold
+    }
+    // The same for a cue of its own made bold in a track that is not.
+    FontMetrics {
+        id: boldMetrics
+        font.family: metrics.font.family
+        font.pixelSize: metrics.font.pixelSize
+        font.bold: true
+    }
+    // How much bigger than the track's a cue is drawn, by a size of its own; with `plain`, as the track draws it.
+    function cueScale(c, plain) { return !plain && c.style && c.style.size > 0 && root.fontSize > 0 ? c.style.size / root.fontSize : 1 }
+    // How wide a line of cue `c` is drawn on one line, in its own style, or `plain` in the track's.
+    function lineWidth(c, line, plain) { return (!plain && c.style && c.style.bold ? boldMetrics : metrics).advanceWidth(line) * root.cueScale(c, plain) }
+    readonly property real padX: Math.round(root.fontPadding * 1.5)
+    readonly property real padY: root.fontPadding
+    // Room round each cue's text inside its plate, and between cues on show together: the gap between
+    // their plates, or, with no plates, as much room between their lines as plates would leave, so
+    // outlined cues read apart as well and sit where plated ones would.
+    readonly property real platePad: root.background === "None" ? 0 : root.padY
+    readonly property real cueGap: Math.round(root.padY / 2) + 2 * (root.padY - root.platePad)
+    readonly property var boxMeasure: root.measureBox(false)
+    // The same with every cue in the track's style: where the box's foot and middle stay.
+    readonly property var plainMeasure: root.measureBox(true)
+    function measureBox(plain) {
+        if (root.frame) return { inner: 0, lines: 1, stacked: 1 }
+        let widest = 0
+        if (root.measure <= 0) for (const c of root.cues) for (const l of c.text.split("\n")) widest = Math.max(widest, root.lineWidth(c, l, plain))
+        let inner = root.measure > 0 ? Math.max(root.fontSize, root.measure - 2 * root.padX)
+                                     : Math.ceil(Math.min(Math.max(widest, root.fontSize * 4), root.fontSize * 18))
+        return Object.assign({ inner: inner }, root.mostOnShow(inner, plain))
+    }
+    // The most lines on show at once with lines `inner` pixels wide, and the most cues: each of a
+    // cue's own lines wraps onto at most three, and cues overlapping add up. A cue of a size of its
+    // own counts its lines as that many of the track's, unless `plain`.
+    function mostOnShow(inner, plain) {
+        let lines = 1, stacked = 1, running = []
+        for (const c of root.cues) {
+            running = running.filter(r => r.end > c.start)
+            running.push({ end: c.end, lines: root.cueScale(c, plain) * c.text.split("\n").reduce((n, l) => n + Math.max(1, Math.min(3, Math.ceil(root.lineWidth(c, l, plain) / inner))), 0) })
+            lines = Math.max(lines, running.reduce((n, r) => n + r.lines, 0))
+            stacked = Math.max(stacked, running.length)
+        }
+        return { lines: lines, stacked: stacked }
+    }
+    function boxHeight(m) { return Math.ceil(m.lines * metrics.lineSpacing) + 2 * root.padY + (m.stacked - 1) * (2 * root.platePad + root.cueGap) }
+
+    // Over a picture: the band its cues take at their tallest, from the top of the highest to the
+    // foot of the lowest, as fractions of its height; null with no picture.
+    function cueBand() {
+        if (!root.frame || !(root.height > 0)) return null
+        const most = root.mostOnShow(Math.max(1, root.width * root.wrapFraction))
+        const tall = Math.ceil(most.lines * metrics.lineSpacing) + most.stacked * 2 * root.platePad + (most.stacked - 1) * root.cueGap
+        const foot = root.height * root.verticalPosition + root.platePad
+        return { top: (foot - tall) / root.height, foot: foot / root.height }
+    }
+    // The vertical position that keeps these cues clear of those of `others` on the same picture,
+    // a cue's gap from each: where they are when that is clear, else the first clear spot above it.
+    // With no room left above, where they are.
+    function clearOf(others) {
+        const own = root.cueBand()
+        if (!own) return root.verticalPosition
+        const bands = others.map(o => o && typeof o.cueBand === "function" ? o.cueBand() : null).filter(b => !!b)
+        const gap = root.cueGap / root.height, below = own.foot - root.verticalPosition, tall = own.foot - own.top
+        let at = root.verticalPosition
+        for (let tries = 0; tries <= bands.length; ++tries) {
+            const hit = bands.find(b => at + below - tall < b.foot + gap && at + below + gap > b.top)
+            if (!hit) return at
+            at = hit.top - gap - below
+            if (at + below - tall < 0) break
+        }
+        return root.verticalPosition
+    }
+
+    width: root.frame ? root.frame.width : root.boxMeasure.inner + 2 * root.padX
+    height: root.frame ? root.frame.height : root.boxHeight(root.boxMeasure)
+    // A caption box of its own keeps its foot and its middle where the track's style puts them: a
+    // cue of a size of its own makes it taller upward and wider to both sides, so the captions
+    // stay where they were placed rather than all sitting lower. (Scaled or turned by its placement,
+    // which pivots on the box's middle, it still moves a little.)
+    x: root.frame ? root.target.x : Math.round((root.plainMeasure.inner - root.boxMeasure.inner) / 2)
+    y: root.frame ? root.target.y : root.boxHeight(root.plainMeasure) - root.height
+
+    // The target's picture passes through untouched - unless it is a caption
+    // box of its own, whose cues this node draws in its own style instead.
+    readonly property real fade: root.cueSource && !root.cueSource.frame ? 0 : 1
+    fragmentShader: "qrc:/shaders/opacity.frag.qsb"
+
+    // The cues on show, stacked up from the line: the first to start at its foot, each later one above.
+    // No `visible` bindings here: a text item that starts hidden is never taken
+    // into the layer its element is composited through.
+    Column {
+        id: stack
+        width: root.width
+        spacing: root.cueGap
+        // On a frame the lowest cue's foot sits at the vertical position; in a
+        // box of its own, at the foot of the box.
+        y: (root.frame ? root.height * root.verticalPosition : root.height - root.padY) + root.platePad - height
+        // One cue on show: its text, outlined or on a plate, popping in on its own.
+        Repeater {
+            id: cueBlocks
+            model: root.restyled ? 0 : root.shownIndexes.length
+            delegate: Item {
+                id: block
+                required property int index
+                readonly property int cueIndex: root.shownIndexes[root.shownIndexes.length - 1 - block.index] ?? -1
+                readonly property var cue: root.cues[block.cueIndex] ?? null
+                readonly property alias textItem: cueText
+                readonly property string plain: block.cue ? block.cue.text : ""
+                // What the cue wears over the track's style: a colour, bold, italic, a size.
+                readonly property var style: block.cue && block.cue.style ? block.cue.style : ({})
+
+                // The cue as one styled paragraph: the word under the playhead recoloured,
+                // and, typing, the words still to come kept in place but unseen.
+                readonly property bool marksWords: !!block.cue && !!block.cue.words && (root.animation === "Karaoke" || root.animation === "Type")
+                readonly property string marked: block.marksWords ? Studio.SubtitleHelper.styledCue(block.cue, root.sourceTime, root.markColor, root.animation === "Type") : block.plain
+                // The same for the outline drawn round it, the word spoken drawn as the rest.
+                readonly property string outlined: block.marksWords ? Studio.SubtitleHelper.styledCue(block.cue, root.sourceTime, "", root.animation === "Type") : block.plain
+
+                // Popping: the cue grows into place over its first moments.
+                readonly property real popScale: {
+                    if (root.animation !== "Pop" || !block.cue) return 1
+                    let k = Math.max(0, Math.min(1, (root.sourceTime - block.cue.start) / 160))
+                    return 0.82 + 0.18 * (1 - Math.pow(1 - k, 3))
+                }
+
+                width: root.width
+                height: cueText.paintedHeight + 2 * root.platePad
+                transform: Scale {
+                    origin.x: cueText.x + cueText.width / 2
+                    origin.y: cueText.y + cueText.height
+                    xScale: block.popScale
+                    yScale: block.popScale
+                }
+
+                Rectangle {
+                    readonly property bool box: root.background === "Box"
+                    color: root.background === "None" ? "transparent" : root.backdropColor
+                    radius: box ? Math.min(6, height * 0.1) : Math.min(height * 0.22, root.fontSize * 0.3)
+                    x: box ? (root.frame ? cueText.x - root.padX : 0) : cueText.x + (cueText.width - cueText.paintedWidth) / 2 - root.padX
+                    y: cueText.y - root.padY
+                    width: cueText.paintedWidth > 0 ? (box ? (root.frame ? cueText.width + 2 * root.padX : root.width) : cueText.paintedWidth + 2 * root.padX) : 0
+                    height: cueText.paintedWidth > 0 ? cueText.paintedHeight + 2 * root.padY : 0
+                }
+
+                // A thicker outline than the glyphs' own: the cue drawn in the outline's colour all
+                // round it, under it, with the words still to come unseen there too.
+                Repeater {
+                    model: root.background === "None" && root.outlineWidth > 1 ? 16 : 0
+                    delegate: Text {
+                        required property int index
+                        readonly property real angle: index * Math.PI / 8
+                        x: cueText.x + Math.cos(angle) * root.outlineWidth
+                        y: cueText.y + Math.sin(angle) * root.outlineWidth
+                        width: cueText.width
+                        height: cueText.height
+                        text: block.outlined
+                        horizontalAlignment: cueText.horizontalAlignment
+                        wrapMode: cueText.wrapMode
+                        textFormat: cueText.textFormat
+                        font: cueText.font
+                        color: root.outlineColor
+                        renderType: cueText.renderType
+                    }
+                }
+
+                Text {
+                    id: cueText
+                    objectName: "shownCue"
+                    text: block.marked
+
+                    width: root.frame ? root.width * root.wrapFraction : root.boxMeasure.inner
+                    height: paintedHeight
+                    x: (root.width - width) / 2
+                    y: root.platePad
+
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    textFormat: block.marked !== block.plain ? Text.StyledText : Text.PlainText
+
+                    font.family: Studio.SvgHelper.drawnFamily(root.fontFamily)
+                    font.pixelSize: block.style.size > 0 ? block.style.size : root.fontSize
+                    font.bold: root.bold || !!block.style.bold
+                    font.italic: !!block.style.italic
+                    color: block.style.color ?? root.textColor
+                    // Drawn from the glyphs' outlines, with no subpixel colour fringes and
+                    // no glyph atlas whose layout, and so whose edges, changes run to run.
+                    renderType: Text.CurveRendering
+
+                    // Outlined for legibility only when nothing is behind it.
+                    style: root.background === "None" && root.outlineWidth > 0 ? Text.Outline : Text.Normal
+                    styleColor: root.outlineColor
+                }
+            }
+        }
+    }
+}

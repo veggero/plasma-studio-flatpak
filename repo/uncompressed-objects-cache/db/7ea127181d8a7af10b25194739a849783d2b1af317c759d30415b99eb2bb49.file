@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Audio Volume
+ * @description Turns the sound down, from full to silent.
+ * @keywords gain level loudness
+ * @typedef {AudioEffect} AudioVolume
+ * @category Audio Effects
+ * @icon audio-volume-low
+ * @weight 100
+ * @param {slider<0, 1>} volume - Volume
+ */
+import QtQuick
+import Studio
+
+AudioEffect {
+    effectName: "volume"
+
+    property real volume: 1.0
+}

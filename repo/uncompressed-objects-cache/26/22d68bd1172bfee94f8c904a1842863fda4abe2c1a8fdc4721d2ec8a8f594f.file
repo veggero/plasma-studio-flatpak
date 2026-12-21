@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Gradient Mask
+ * @description Fades the grades above it in along a gradient.
+ * @keywords linear graduated filter ramp window
+ * @typedef {MaskBase} GradientMask
+ * @category Color Grading
+ * @icon color-gradient
+ * @weight 6
+ * @group Mask
+ */
+import QtQuick
+import Studio
+
+MaskBase {}

@@ -1,0 +1,115 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The timeline's header: the transport - the only clock while the timeline
+// is open - the edit tools, snapping and markers, then what the monitor plays
+// at and the zoom. Short of room, Snap and Marker keep only their icons, then
+// the zoom slider goes (the buttons beside it stay), then go-to-start and
+// go-to-end (Home and End), and last the monitor's volume and resolution,
+// which the preview's own strip offers with the timeline shut.
+Rectangle {
+    id: header
+
+    required property Studio.TimeAxis axis
+    required property Studio.TimelineClock clock
+    required property Studio.TimelineGesture gesture
+    signal togglePlayRequested()
+
+    implicitHeight: 42
+    color: Kirigami.Theme.backgroundColor
+
+    // The gesture's tools; the Select tool's tip also names the middle button's slip, which only the timeline has.
+    readonly property var tools: header.gesture.tools.map(t => t.key !== "" ? t : Object.assign({}, t, {
+        tip: i18nc("%1 the tool and its key", "%1: drag an end to trim, a cut between clips to roll; drag a clip with the middle button to slip what it shows, with Alt to slide it",
+                   Studio.Keymap.tip(i18n("Select"), "timeline.select")) }))
+
+    Studio.WidthFit {
+        id: fit
+        levels: 4
+        needed: row.implicitWidth + row.anchors.leftMargin + row.anchors.rightMargin
+        available: header.width
+    }
+
+    RowLayout {
+        id: row
+        anchors.fill: parent
+        anchors.leftMargin: Kirigami.Units.smallSpacing * 2
+        anchors.rightMargin: Kirigami.Units.smallSpacing * 2
+        spacing: Kirigami.Units.smallSpacing
+
+        Studio.TransportControls {
+            compact: fit.level > 2
+            speedShown: speedCombo.visible
+            node: header.clock.timeItem
+            playing: header.clock.playing
+            fps: header.clock.documentFps
+            loop: Studio.PlaybackPrefs.loop
+            onPlayToggled: header.togglePlayRequested()
+            onSeekRequested: (time) => header.clock.requestSeek(time)
+            onLoopToggled: (on) => Studio.PlaybackPrefs.loop = on
+        }
+
+        ToolSeparator {}
+
+        Studio.JoinedButtons {
+            objectName: "timelineTools"
+            compact: true
+            model: header.tools
+            currentIndex: header.tools.findIndex(t => t.key === header.gesture.activeTool)
+            onActivated: (index) => header.gesture.activeTool = header.tools[index].key
+        }
+
+        ToolButton {
+            objectName: "snapButton"
+            icon.name: "snap-bounding-box"
+            text: i18nc("@action:button timeline snapping", "Snap")
+            display: fit.level > 0 ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+            checkable: true
+            checked: header.clock.snapping
+            onToggled: Studio.TimePrefs.snapping = checked
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            Accessible.name: text
+            ToolTip.text: i18nc("%1 Snap and its key", "%1. Ctrl drags freely.", Studio.Keymap.tip(i18n("Snap"), "timeline.snap"))
+        }
+
+        ToolButton {
+            objectName: "markerButton"
+            icon.name: "bookmark-new"
+            text: i18nc("@action:button add a timeline marker", "Marker")
+            display: fit.level > 0 ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+            enabled: !!header.clock.groupItem
+            onClicked: header.clock.addMarker()
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: Studio.Keymap.tip(i18n("Add a marker"), "timeline.marker")
+        }
+
+        Item { Layout.fillWidth: true }
+
+        Studio.VolumeButton { visible: fit.level < 4 }
+
+        Studio.PlaybackSpeedCombo { id: speedCombo; visible: fit.level < 4 }
+
+        ToolSeparator {}
+
+        Studio.ZoomControls {
+            compact: fit.level > 1
+            axis: header.axis
+            playheadTime: header.clock.playheadTime
+        }
+    }
+
+    Kirigami.Separator {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+    }
+}

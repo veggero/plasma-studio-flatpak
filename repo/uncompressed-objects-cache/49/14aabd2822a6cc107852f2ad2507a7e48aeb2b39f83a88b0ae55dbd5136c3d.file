@@ -1,0 +1,75 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render motionBlur
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Motion blur, which only the export draws: the shutter angle, off at 0°, and
+// how many pictures across it each frame averages.
+OutputSetting {
+    id: root
+    objectName: "exportMotionBlur"
+
+    readonly property real angle: root.node ? root.node.shutterAngle : 0
+    readonly property int samples: root.node ? root.node.shutterSamples : 16
+    readonly property var angles: [0, 45, 90, 180, 270, 360]
+    readonly property var sampleCounts: [2, 4, 8, 16, 32, 64]
+    readonly property string angleText: root.angle > 0 ? i18nc("a shutter angle in degrees", "%1°", String(+root.angle.toFixed(1)))
+                                                       : i18nc("no motion blur", "Off")
+
+    // The entry `steps` along `list` from the one nearest `value`.
+    function along(list, value, steps) {
+        let at = 0
+        for (let i = 1; i < list.length; ++i) if (Math.abs(list[i] - value) < Math.abs(list[at] - value)) at = i
+        return list[Math.max(0, Math.min(list.length - 1, at + steps))]
+    }
+    // Stepped on from off, the shutter opens at a film camera's 180°.
+    function stepAngle(steps) {
+        root.writeValues({ shutterAngle: root.angle <= 0 && steps > 0 ? 180 : root.along(root.angles, root.angle, steps) })
+    }
+
+    Studio.OutputPanelCombo {
+        objectName: "motionBlurCombo"
+        richText: root.angle > 0 ? i18nc("a shutter angle, then pictures averaged a frame", "%1 · %2 samples", root.angleText, String(root.samples)) : root.angleText
+        ToolTip.text: i18n("Drawn into the export; the preview stays sharp")
+        ToolTip.visible: hovered && !popup.visible
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        panel: GridLayout {
+            columns: 2
+            columnSpacing: Kirigami.Units.largeSpacing
+            rowSpacing: Kirigami.Units.smallSpacing
+
+            Label { text: i18n("Shutter"); Layout.alignment: Qt.AlignRight }
+            Studio.OutputField {
+                objectName: "blurShutter"
+                Accessible.name: i18n("Shutter")
+                text: root.angleText
+                fill: root.angle / 360
+                onStepped: (steps) => root.stepAngle(steps)
+                onEntered: (text) => { const v = parseFloat(text.replace(",", ".")); if (v >= 0 && v <= 360) root.writeValues({ shutterAngle: v }) }
+                ToolTip.text: i18n("How much of each frame's time blurs into it; 180° is a film camera's")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            Label { text: i18n("Samples"); Layout.alignment: Qt.AlignRight; visible: root.angle > 0 }
+            Studio.OutputField {
+                objectName: "blurSamples"
+                Accessible.name: i18n("Samples")
+                visible: root.angle > 0
+                text: String(root.samples)
+                onStepped: (steps) => root.writeValues({ shutterSamples: root.along(root.sampleCounts, root.samples, steps) })
+                onEntered: (text) => { const v = parseInt(text); if (v >= 2 && v <= 64) root.writeValues({ shutterSamples: v }) }
+                ToolTip.text: i18n("Pictures averaged a frame: more are smoother and slower to render")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+    }
+}

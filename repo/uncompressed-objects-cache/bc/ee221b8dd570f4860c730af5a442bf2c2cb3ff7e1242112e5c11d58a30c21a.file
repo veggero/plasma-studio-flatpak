@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Spot Light
+ * @description A cone of light, like a stage lamp.
+ * @keywords spotlight lamp
+ * @typedef {Light3D} SpotLight3D
+ * @category 3D
+ * @icon highlight-pointer-spot
+ * @group Light
+ * @weight 61
+ * @param {slider<1,90>} coneAngle - Cone angle
+ * @param {slider<0,1>} coneSoftness - Cone softness
+ * @param {slider<0,4>} falloff - Falloff
+ */
+import Studio as Studio
+
+Studio.Light3D {
+    kind: "Spot"
+}

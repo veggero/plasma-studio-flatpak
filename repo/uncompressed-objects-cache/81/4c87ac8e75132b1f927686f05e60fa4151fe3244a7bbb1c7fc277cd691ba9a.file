@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Object
+ * @description Base for the things a 3D scene is built from - an object has no picture of its own and is seen only through a 3D Camera.
+ * @typedef {Element} Object3D
+ * @internal {bool} hidden - Hidden
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Element {
+    id: root
+
+    // What this node is made of. Only time and sound travel along these.
+    property list<Item> sources
+
+    // Every mesh this node puts in a scene, each already carrying the placement
+    // of everything above it; see `mesh()` for the shape of a record.
+    property var shapes: []
+
+    // The lights it puts there: { kind, color, brightness, fill, castsShadow,
+    // shadowStrength, shadowSoftness, shadowBias, coneAngle, innerCone, falloff,
+    // pos, rot, scale }, where kind is one of "Directional", "Point", "Spot".
+    property var lights: []
+
+    // The world the scene sits in - background, sky, tone mapping, fog. The
+    // first found wins.
+    property var world: null
+
+    // Which node a mesh came from, so a camera can say what it drew at a point.
+    readonly property int originId: Studio.Placement3D.nextId()
+
+    // Whoever reads this node's scene, set by that consumer, so the density
+    // the camera wants can travel back down.
+    property Item consumer: null
+    readonly property real density: consumer ? consumer.density : 1
+
+    audioPart: Studio.MiniAudioNode {
+        effectName: "audiomixer"
+        targets: Array.from(root.sources).map(s => s ? s.audioPart : null).filter(s => s !== null)
+    }
+
+    function fold(f, seed, of) {
+        let m = seed
+        for (let i = 0; i < sources.length; ++i) if (sources[i]) m = f(m, of(sources[i]))
+        return isFinite(m) ? m : 0
+    }
+
+    t: fold(Math.min, Infinity, e => e.t)
+    contentDuration: fold(Math.max, -Infinity, e => e.t + e.duration) - t
+    // As long as what it is made of, as a group does: a keyed object holds its last pose.
+    lasting: fold((a, b) => a && b, true, e => e.lasting)
+    bitDepth: fold(Math.max, 8, e => e.bitDepth)
+
+    function pushSourceState() {
+        for (let i = 0; i < sources.length; ++i) {
+            let el = sources[i]
+            if (!el) continue
+            let live = elementIsPlaying(el)
+            if (live) updateTimestampOf(el)
+            el.playing = root.playing && live
+            el.speed = root.speed
+        }
+    }
+
+    onTimestampChanged: pushSourceState()
+    onPlayingChanged: pushSourceState()
+    onSpeedChanged: pushSourceState()
+    onSourcesChanged: pushSourceState()
+    Component.onCompleted: pushSourceState()
+
+    function getTargetFromPoint(x, y) { return null }
+
+    // One mesh record: `fields` over the defaults. A record uses exactly one
+    // of `mesh` (a Quick3D built-in), `geometry` (built here) or `source` (a file).
+    function mesh(fields) {
+        return Object.assign({
+            originId: root.originId,
+            mesh: "", geometry: null, source: "",
+            meshScale: Qt.vector3d(1, 1, 1), flat: false,
+            color: "white", roughness: 0.5, metalness: 0,
+            emissive: Qt.vector3d(0, 0, 0), opacity: 1,
+            clearcoat: 0, transmission: 0, ior: 1.5,
+            texture: null, normalMap: null, roughnessMap: null, metalnessMap: null,
+            emissiveMap: null, opacityMap: null, occlusionMap: null,
+            uv: { scaleU: 1, scaleV: 1, offsetU: 0, offsetV: 0, turn: 0 },
+            unlit: false,
+            // The box round the mesh in its own units: how far it reaches either way of its middle.
+            extent: Qt.vector3d(50, 50, 50), middle: Qt.vector3d(0, 0, 0),
+            pos: Qt.vector3d(0, 0, 0), rot: Qt.quaternion(1, 0, 0, 0), scale: 1,
+            // Turned toward the camera as it is drawn, by `faceRot` past the camera's own turn.
+            facing: false, faceRot: Qt.quaternion(1, 0, 0, 0)
+        }, fields)
+    }
+}

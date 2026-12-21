@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Perspective
+ * @description Pins the picture's four corners anywhere, to fit it onto a screen or a sign.
+ * @keywords corner pin distort
+ * @typedef {MatrixTransform} Perspective
+ * @category Position and Geometry
+ * @icon transform-perspective
+ * @weight 90
+ * @param {number} tlX - Top left X
+ * @param {number} tlY - Top left Y
+ * @param {number} trX - Top right X
+ * @param {number} trY - Top right Y
+ * @param {number} blX - Bottom left X
+ * @param {number} blY - Bottom left Y
+ * @param {number} brX - Bottom right X
+ * @param {number} brY - Bottom right Y
+ * @hide matrix
+ */
+import QtQuick
+import Studio
+
+MatrixTransform {
+    // The four corners: top left, top right, bottom left, bottom right.
+    property real tlX: 0
+    property real tlY: 0
+    property real trX: target ? target.width : 0
+    property real trY: 0
+    property real blX: 0
+    property real blY: target ? target.height : 0
+    property real brX: target ? target.width : 0
+    property real brY: target ? target.height : 0
+
+    // The unit square mapped onto the four corners; m31/m32 are the projective row.
+    matrix: {
+        if (!target || !target.width || !target.height) return Qt.matrix4x4();
+
+        let w = target.width;
+        let h = target.height;
+
+        let dx1 = trX - brX, dx2 = blX - brX, dx3 = tlX - trX + brX - blX;
+        let dy1 = trY - brY, dy2 = blY - brY, dy3 = tlY - trY + brY - blY;
+
+        // Zero only when three corners fall on one line.
+        let det = (dx1 * dy2 - dx2 * dy1) || 0.0001;
+        let m31 = (dx3 * dy2 - dx2 * dy3) / det;
+        let m32 = (dx1 * dy3 - dx3 * dy1) / det;
+
+        return Qt.matrix4x4(
+            (trX - tlX + m31 * trX) / w, (blX - tlX + m32 * blX) / h, 0, tlX,
+            (trY - tlY + m31 * trY) / w, (blY - tlY + m32 * blY) / h, 0, tlY,
+            0,                           0,                           1, 0,
+            m31 / w,                     m32 / h,                     0, 1
+        );
+    }
+}

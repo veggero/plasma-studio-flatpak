@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Ghosts of removed cards, fading where they were, in canvas units.
+Item {
+    id: ghosts
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphLook look
+    // Whether the first cards have been placed: the first build leaves no ghosts.
+    property bool populated: false
+
+    function leave(slot) {
+        if (!ghosts.populated || !slot.card || ghosts.manager.nodes.count === 0) return
+        rows.append({ gx: slot.x, gy: slot.y, gw: slot.width, gh: slot.height,
+                      title: Studio.NodeStyle.nameOf(slot.sourceItem) })
+    }
+
+    ListModel { id: rows }
+    Repeater {
+        model: rows
+        delegate: Studio.GhostCard {
+            look: ghosts.look
+            onFinished: (index) => rows.remove(index)
+        }
+    }
+}

@@ -1,0 +1,126 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting colorlist
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// A list of colours, shown as the grid it is when the type names the two
+// sibling properties holding the shape (`colorlist<rows,columns>`).
+SettingRow {
+    id: root
+    labelVerticalAlignment: Text.AlignTop
+    labelLayoutAlignment: Qt.AlignTop
+
+    readonly property string text: String(sourceValue ?? "")
+    readonly property var colors: Studio.ColorList.parse(root.text)
+    readonly property var shapeArgs: propertyType && propertyType.options ? propertyType.options : []
+    readonly property bool gridded: shapeArgs.length >= 2 && !!sourceItem
+
+    function shapeAxis(which) {
+        let v = root.sourceItem[root.shapeArgs[which]]
+        return Math.max(1, Math.floor(v === undefined || isNaN(v) ? 1 : v))
+    }
+
+    readonly property int rows: gridded ? shapeAxis(0) : 1
+    readonly property int columns: gridded ? shapeAxis(1) : Math.max(1, colors.length)
+    readonly property int cells: Studio.ColorList.cellCount(rows, columns)
+    // One delegate per cell, and rows/columns are numbers a user can drag.
+    readonly property bool tooLarge: cells > 256
+    // Colours the grid has no cell for, kept for when it grows.
+    readonly property int extras: Math.max(0, colors.length - cells)
+    property int selected: -1
+
+    function setCell(index, color) { root.write(Studio.ColorList.withCell(root.text, index, root.cells, color)) }
+
+    // One picker for the whole grid, moved under whichever cell was clicked.
+    function openPicker(cell, cellColor) {
+        const at = cell.mapToItem(picker.parent, 0, cell.height + Kirigami.Units.smallSpacing)
+        picker.x = at.x
+        picker.y = at.y
+        picker.openOn(cellColor)
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        GridLayout {
+            Layout.fillWidth: true
+            visible: !root.tooLarge
+            columns: root.columns
+            rowSpacing: Kirigami.Units.smallSpacing
+            columnSpacing: Kirigami.Units.smallSpacing
+
+            Repeater {
+                model: root.tooLarge ? 0 : root.cells
+
+                delegate: Rectangle {
+                    id: swatch
+                    required property int index
+                    readonly property string cellColor: Studio.ColorList.at(root.colors, index)
+                    // Borrowing a colour from earlier in the list: the grid outran it.
+                    readonly property bool borrowed: index >= root.colors.length
+                    readonly property string place: i18n("Row %1, column %2", String(Studio.ColorList.rowOf(index, root.columns) + 1), String(Studio.ColorList.columnOf(index, root.columns) + 1))
+
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Kirigami.Units.gridUnit * 1.4
+                    Layout.minimumWidth: Kirigami.Units.gridUnit
+                    radius: 2
+                    color: swatch.cellColor
+                    border.width: root.selected === index ? 2 : 1
+                    border.color: root.selected === index ? Kirigami.Theme.highlightColor : swatch.borrowed ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        visible: swatch.borrowed
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Kirigami.Theme.neutralTextColor
+                        opacity: 0.6
+                        radius: 1
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.selected = swatch.index
+                            root.openPicker(swatch, swatch.cellColor)
+                        }
+                    }
+
+                    HoverHandler { id: hovered }
+                    ToolTip.visible: hovered.hovered
+                    ToolTip.text: !root.gridded ? swatch.cellColor
+                        : swatch.borrowed ? i18n("%1: %2 (repeated)", swatch.place, swatch.cellColor)
+                        : "%1: %2".arg(swatch.place).arg(swatch.cellColor)
+                }
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            visible: root.tooLarge || root.extras > 0
+            wrapMode: Text.Wrap
+            font: Kirigami.Theme.smallFont
+            color: Kirigami.Theme.disabledTextColor
+            text: root.tooLarge
+                ? i18n("%1 × %2 is too many cells to show. Edit them in the preview.", String(root.rows), String(root.columns))
+                : i18np("+%1 more color", "+%1 more colors", root.extras)
+        }
+    }
+
+    ColorPickerPopup {
+        id: picker
+        manager: root.manager
+        sampleNode: root.manager ? root.sourceItem : null
+        onPicked: (newColor) => root.setCell(root.selected, newColor)
+    }
+}

@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// What the selection is, as the view's overlays ask it: the element of the
+// group it belongs to, the chain under that, the mask over it, the source a
+// before/after compares against (a raw photo as shot), and whether anything
+// in it is animated.
+QtObject {
+    id: context
+
+    // The group whose children the canvas edits.
+    property var group: null
+    property var selection: null
+
+    function typeOf(n) { return Studio.JSDocParser.getComponentName(n) }
+    function derives(n, base) { return !!n && Studio.JSDocParser.typeDerivesFrom(typeOf(n), base) }
+    function isMask(n) { return derives(n, "MaskBase") }
+    // A picture-changing effect: masks and placements move or cut pixels, they do not grade them.
+    function isGrade(n) { return derives(n, "Effect") && !isMask(n) && !derives(n, "MatrixTransform") && !Studio.JSDocParser.isPinned(n) }
+
+    // The direct child of `group` whose chain holds the selection.
+    readonly property var top: {
+        if (!selection || !group) return null
+        if (group.targets === undefined) return Studio.SourceChain.contains(group, selection) ? group : null
+        return Studio.SourceChain.pickable(group).find(t => t && Studio.SourceChain.contains(t, selection)) ?? null
+    }
+    readonly property var chain: top ? Studio.SourceChain.from(top) : []
+
+    // The mask in the selection's chain, or one over the selection's own picture.
+    readonly property var mask: {
+        let own = chain.find(n => isMask(n))
+        if (own) return own
+        if (!top || !group || group.targets === undefined) return null
+        for (let t of Studio.SourceChain.pickable(group)) {
+            let m = t && t !== top ? Studio.SourceChain.from(t).find(n => isMask(n)) : null
+            if (m && m.content && Studio.SourceChain.contains(top, m.content)) return m
+        }
+        return null
+    }
+    // The element of the group the mask is in.
+    readonly property var maskTop: {
+        if (!mask || !group) return null
+        if (Studio.SourceChain.contains(top, mask)) return top
+        return group.targets === undefined ? null : Studio.SourceChain.pickable(group).find(t => t && Studio.SourceChain.contains(t, mask)) ?? null
+    }
+    // The element the mask's shape is cut into: its content's chain when it has one.
+    readonly property var picture: chain.some(n => isMask(n)) && mask && mask.content ? mask.content : top
+
+    // The raw photo the picture starts from, which the comparison shows as shot.
+    readonly property var developed: Studio.SourceChain.from(picture).find(n => derives(n, "RawImage") && n.isRaw) ?? null
+
+    readonly property bool graded: {
+        let links = Studio.SourceChain.from(picture)
+        return (chain.some(n => isGrade(n)) || links.some(n => isGrade(n)) || (!!developed && !developed.asShot)) && !!before
+    }
+
+    // What "before" shows: an effect selected on its own compares against its
+    // input; an element against the media or shape its chain starts from.
+    readonly property var before: {
+        if (!selection || !top) return null
+        if (selection !== top && isGrade(selection)) return selection.target ?? null
+        let links = Studio.SourceChain.from(picture)
+        return Studio.SourceChain.mediaNode(picture) ?? (links.length ? links[links.length - 1] : null)
+    }
+    // The chain top `before` is placed through, for mapping it onto the screen.
+    readonly property var beforeTop: before && Studio.SourceChain.contains(top, before) ? top : picture
+    // Whether `before` is the raw photo, drawn as shot rather than as developed.
+    readonly property bool beforeAsShot: !!developed && before === developed && !(selection !== top && isGrade(selection))
+
+    readonly property bool animated: chain.some(n => n.animations !== undefined && n.animations.length > 0 && Array.from(n.animations).some(a => a && a.keyframes.length > 0))
+}

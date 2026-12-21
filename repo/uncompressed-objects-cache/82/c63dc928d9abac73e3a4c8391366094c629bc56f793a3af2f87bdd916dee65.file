@@ -1,0 +1,306 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A gradient's stops as a bar with a handle under each: pick one and the row
+// under the bar edits its colour and where it sits. A click on the bar adds a
+// stop of the colour there; a stop between the ends dragged down off the bar,
+// or Delete, takes it away. The ends are the node's `first` and `second`
+// colours, which key like any colour; the stops between are one string.
+ColumnLayout {
+    id: root
+
+    required property var node
+    required property var manager
+    // Other nodes edited together with this one, which an edit sets to its stops.
+    property var peers: []
+    readonly property var nodes: [root.node, ...root.peers]
+    readonly property bool mixed: ["firstAt", "secondAt", "middleStops"].some(k => Studio.SettingRows.mixed(root.nodes.filter(n => !!n).map(n => n[k])))
+    // "first", "second", or the index of a stop between.
+    property var selected: "first"
+
+    readonly property var stops: root.node ? root.node.stopList ?? [] : []
+    readonly property int selectedIndex: Math.max(0, root.stops.findIndex(s => s.key === root.selected))
+    readonly property var current: root.stops[root.selectedIndex] ?? ({ position: 0, color: "transparent", key: "first" })
+    readonly property bool currentIsEnd: typeof root.current.key === "string"
+
+    spacing: Studio.SettingStyle.rowGap
+
+    // One stop moved, recoloured or added, as the node stores it.
+    function write(key, position, color) {
+        if (!root.node) return
+        if (key === "first" || key === "second") {
+            let values = {}
+            if (position !== undefined) values[key + "At"] = position
+            if (color !== undefined) values[key] = color
+            root.manager.setEach(root.nodes, root.nodes.map(() => values), i18nc("@action:undo", "Change Gradient Stop"))
+            return
+        }
+        let middle = Studio.GradientMath.middleStops(root.node.middleStops)[key] ?? { position: 0.5, color: "#000000" }
+        root.manager.setNodesProperty(root.nodes, "middleStops", Studio.GradientMath.withMiddle(root.node.middleStops, key,
+            position ?? middle.position, color ?? middle.color))
+    }
+    function add(position) {
+        let color = Studio.GradientMath.colorAt(root.stops, position)
+        let count = Studio.GradientMath.middleStops(root.node.middleStops).length
+        root.manager.setNodesProperty(root.nodes, "middleStops", Studio.GradientMath.withMiddle(root.node.middleStops, -1, position, color),
+                                      i18nc("@action:undo", "Add Gradient Stop"))
+        root.selected = count
+    }
+    function remove(key) {
+        if (typeof key !== "number") return
+        // Its handle goes, and the focus stays on the bar rather than moving on.
+        track.forceActiveFocus()
+        root.selected = "first"
+        root.manager.setNodesProperty(root.nodes, "middleStops", Studio.GradientMath.withoutMiddle(root.node.middleStops, key))
+    }
+    // A drag of a handle is one undo step, ended by the handle's release or by it going away.
+    Studio.UndoGesture {
+        id: stopDrag
+        manager: root.manager
+        text: i18nc("@action:undo", "Move Gradient Stop")
+    }
+    // An end stays an end: it moves only as far as the stop next to it.
+    function limitsOf(key) {
+        let others = root.stops.filter(s => s.key !== key).map(s => s.position)
+        if (key === "first") return [0, Math.min(1, ...others)]
+        if (key === "second") return [Math.max(0, ...others), 1]
+        let ends = root.stops.filter(s => typeof s.key === "string").map(s => s.position)
+        return [Math.min(...ends), Math.max(...ends)]
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Studio.SettingStyle.columnGap
+
+        SettingLabel {
+            text: i18nc("@label a gradient's colors along its length", "Stops")
+            Layout.alignment: Qt.AlignTop
+            Layout.topMargin: Math.round(bar.height / 2) - Math.round(height / 2) + bar.y
+            // Its menu resets, copies and pastes every stop at once.
+            node: root.node
+            peers: root.peers
+            manager: root.manager
+            keys: ["first", "firstAt", "second", "secondAt", "middleStops"]
+        }
+
+        Item {
+            id: track
+            Layout.fillWidth: true
+            implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.65)
+
+            // The gradient as it runs, over a checkerboard for what it lets through.
+            Item {
+                id: bar
+                objectName: "gradientBar"
+                y: Math.round(Kirigami.Units.gridUnit * 0.2)
+                width: parent.width
+                height: Math.round(Kirigami.Units.gridUnit * 0.8)
+                AlphaChecker { anchors.fill: parent; cell: 4 }
+                Canvas {
+                    id: paint
+                    anchors.fill: parent
+                    onPaint: {
+                        let ctx = getContext("2d")
+                        ctx.reset()
+                        let g = ctx.createLinearGradient(0, 0, width, 0)
+                        for (const s of root.stops) g.addColorStop(Math.max(0, Math.min(1, s.position)), s.color)
+                        ctx.fillStyle = g
+                        ctx.beginPath()
+                        ctx.roundedRect(0, 0, width, height, 3, 3)
+                        ctx.fill()
+                    }
+                    Connections {
+                        target: root
+                        function onStopsChanged() { paint.requestPaint() }
+                    }
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 3
+                    color: "transparent"
+                    border.width: 1
+                    border.color: Qt.rgba(0, 0, 0, 0.15)
+                }
+                // A click between the handles adds a stop there.
+                TapHandler {
+                    onTapped: (point) => root.add(Math.max(0, Math.min(1, point.position.x / bar.width)))
+                }
+                HoverHandler { id: barHover; cursorShape: Qt.PointingHandCursor }
+                ToolTip.text: i18nc("@info:tooltip", "Click to add a stop")
+                ToolTip.visible: barHover.hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+
+            // One handle per stop in the order they were made, so a handle
+            // outlives a drag that carries its stop past another.
+            Repeater {
+                model: root.stops.length
+                delegate: AbstractButton {
+                    id: stop
+                    objectName: "gradientStop_" + stop.key
+                    required property int index
+                    readonly property var key: stop.index === 0 ? "first" : stop.index === root.stops.length - 1 ? "second" : stop.index - 1
+                    readonly property int order: root.stops.findIndex(s => s.key === stop.key)
+                    readonly property var modelData: root.stops[stop.order] ?? { position: 0, color: "transparent", key: stop.key }
+                    readonly property bool isSelected: root.selected === modelData.key
+                    readonly property bool removable: typeof modelData.key === "number"
+                    // Dragged down off the bar: let go, and it goes.
+                    property bool leaving: false
+
+                    Accessible.name: ToolTip.text
+                    x: Math.round(modelData.position * track.width - width / 2)
+                    y: bar.y + bar.height - Math.round(height * 0.2) + (stop.leaving ? Kirigami.Units.gridUnit * 0.6 : 0)
+                    z: isSelected ? 1 : 0
+                    width: Math.round(Kirigami.Units.gridUnit * 0.7)
+                    height: width
+                    hoverEnabled: true
+                    activeFocusOnTab: true
+                    opacity: stop.leaving ? 0.35 : 1
+                    scale: stop.pressed ? 1.2 : stop.hovered ? 1.12 : 1
+                    Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                    Behavior on y { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+
+                    onPressed: {
+                        root.selected = modelData.key
+                        forceActiveFocus()
+                    }
+                    Keys.onDeletePressed: root.remove(modelData.key)
+                    Keys.onLeftPressed: (event) => nudge(event.modifiers & Qt.ShiftModifier ? -0.1 : -0.01)
+                    Keys.onRightPressed: (event) => nudge(event.modifiers & Qt.ShiftModifier ? 0.1 : 0.01)
+                    function nudge(by) {
+                        let limits = root.limitsOf(modelData.key)
+                        root.write(modelData.key, Math.max(limits[0], Math.min(limits[1], modelData.position + by)))
+                    }
+
+                    // Along the bar it moves the stop; well below it, it lets the stop go.
+                    DragHandler {
+                        id: drag
+                        target: null
+                        dragThreshold: 2
+                        onActiveChanged: {
+                            if (active) {
+                                root.selected = stop.modelData.key
+                                stopDrag.active = true
+                            } else {
+                                // Removing the stop takes this handle with it.
+                                const stops = root, gesture = stopDrag, leaving = stop.leaving, key = stop.modelData.key
+                                stop.leaving = false
+                                if (leaving) stops.remove(key)
+                                gesture.active = false
+                            }
+                        }
+                        onCentroidChanged: {
+                            if (!active) return
+                            let p = stop.mapToItem(track, centroid.position.x, centroid.position.y)
+                            stop.leaving = stop.removable && p.y > track.height + Kirigami.Units.gridUnit * 1.2
+                            if (stop.leaving) return
+                            let limits = root.limitsOf(stop.modelData.key)
+                            root.write(stop.modelData.key, Math.max(limits[0], Math.min(limits[1], p.x / track.width)))
+                        }
+                    }
+
+                    background: Rectangle {
+                        radius: 3
+                        color: stop.modelData.color
+                        border.width: 2
+                        border.color: stop.isSelected || stop.visualFocus ? Kirigami.Theme.highlightColor : "white"
+                        Rectangle {
+                            z: -1
+                            anchors.fill: parent
+                            anchors.topMargin: 1
+                            anchors.bottomMargin: -1
+                            radius: parent.radius
+                            color: Qt.rgba(0, 0, 0, 0.3)
+                        }
+                    }
+                    ToolTip.text: stop.removable ? i18nc("@info:tooltip", "Stop %1. Drag down or press Delete to remove it.", stop.order + 1)
+                                                 : i18nc("@info:tooltip which color of a gradient", "Stop %1", stop.order + 1)
+                    ToolTip.visible: stop.hovered && !drag.active
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+        }
+
+        Item { implicitWidth: Studio.SettingStyle.keyColumnWidth; implicitHeight: 1 }
+    }
+
+    // The picked stop: its colour and where it sits.
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Studio.SettingStyle.columnGap
+
+        SettingLabel { text: i18nc("@label one color of a gradient", "Stop %1", root.selectedIndex + 1) }
+
+        // An end's colour is the node's own; a stop between writes into the string.
+        Item {
+            id: middleColor
+            visible: false
+            property color value: root.current.color
+            onValueChanged: {
+                if (root.currentIsEnd || Qt.colorEqual(value, root.current.color)) return
+                root.write(root.current.key, undefined, value.toString())
+                middleColor.value = Qt.binding(() => root.current.color)
+            }
+        }
+        ColorPickerSetting {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            sourceItem: root.currentIsEnd ? root.node : middleColor
+            propKey: root.currentIsEnd ? root.current.key : "value"
+            visibleName: i18nc("@label one color of a gradient", "Stop %1", root.selectedIndex + 1)
+            manager: root.currentIsEnd ? root.manager : null
+            // A stop between writes through the relay above, the picker's session still one undo step.
+            picker.manager: root.manager
+            sampleNode: root.node
+            peers: root.currentIsEnd ? root.peers : []
+            showLabel: false
+            inGroup: true
+            animated: root.currentIsEnd && stopKeys.animated
+        }
+
+        DraggableValueBox {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            manager: root.manager
+            from: 0
+            to: 100
+            format: ({ unit: "%", decimals: 0 })
+            animated: root.currentIsEnd && stopKeys.animated
+            mixed: root.mixed
+            value: root.current.position * 100
+            onValueEdited: (v) => {
+                let limits = root.limitsOf(root.current.key)
+                root.write(root.current.key, Math.max(limits[0], Math.min(limits[1], v / 100)))
+            }
+            Accessible.name: i18nc("@label where a gradient stop sits", "Position")
+            ToolTip.text: i18nc("@info:tooltip", "Stop position")
+            ToolTip.visible: hovered && !dragging
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+
+        // The ends key like any colour; a stop between cannot be keyed.
+        KeyframeDiamond {
+            visible: root.currentIsEnd
+            rowKeys: RowKeys {
+                id: stopKeys
+                node: root.node
+                peers: root.peers
+                manager: root.manager
+                keys: root.currentIsEnd ? [root.current.key, root.current.key + "At"] : []
+            }
+        }
+        Item {
+            visible: !root.currentIsEnd
+            implicitWidth: Studio.SettingStyle.keyColumnWidth
+            implicitHeight: 1
+        }
+    }
+}

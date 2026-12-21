@@ -1,0 +1,156 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The window's own keys: the document, the three views, playback on the
+// monitor in front, and the one Escape every view steps back through.
+Item {
+    id: keys
+
+    required property var manager
+    // 0 Nodes, 1 Preview, 2 Code.
+    property int currentView: 1
+    // The PlaybackView or AudioEditorView in front: seekTo, togglePlay, playInToOut, playheadTime, endTime.
+    property var monitor: null
+    // Whether its document is the one the window shows: the keys of one put
+    // aside answer nothing, and leave the shuttle to the one in front.
+    property bool shown: true
+    Binding { target: Studio.Shuttle; property: "monitor"; value: keys.monitor; when: keys.shown }
+    // Whether a time panel (the timeline or the keyframes) shows under the view.
+    property bool timePanelShown: false
+    // The view on show and the timeline, each offering canUnwind, gestureActive and unwind().
+    property var view: null
+    property var timeline: null
+    // Held back while the Add node palette is up, which has its own keys.
+    property bool paletteOpen: false
+    // Set while the welcome screen covers the window: its cards take the
+    // arrows and Escape, and only Settings and Quit stay the window's.
+    property bool covered: false
+
+    signal newRequested()
+    signal openRequested()
+    signal saveRequested()
+    signal saveAsRequested()
+    signal closeRequested()
+    signal nextDocumentRequested()
+    signal previousDocumentRequested()
+    signal settingsRequested()
+    signal helpRequested()
+    signal quitRequested()
+    signal addNodeRequested()
+    signal addEffectRequested()
+    signal viewRequested(int index)
+
+    readonly property bool typing: Studio.ModifierWatcher.editingText
+    // A control reached with the keyboard keeps the keys it answers to -
+    // Space presses a button, the arrows move a slider - while one clicked
+    // with the mouse leaves them to the window, as a toolbar button does.
+    readonly property Item focusItem: keys.Window.activeFocusItem
+    readonly property bool controlHasKeys: keys.focusItem instanceof Control && keys.focusItem.focusReason !== Qt.MouseFocusReason
+
+    component Key: Shortcut {
+        property string action
+        // When the key is live, besides the window being uncovered.
+        property bool when: true
+        sequences: Studio.Keymap.keys(action)
+        enabled: keys.shown && !keys.covered && when
+    }
+
+    // Held, so the buttons' mnemonics leave the window's Alt keys to it.
+    Repeater {
+        model: Studio.Keymap.altCharacters
+        delegate: Item {
+            required property string modelData
+            Kirigami.MnemonicData.enabled: true
+            Kirigami.MnemonicData.controlType: Kirigami.MnemonicData.ActionElement
+            Kirigami.MnemonicData.label: "&" + modelData
+        }
+    }
+
+    // ---- the document
+
+    Key { action: "document.new"; onActivated: keys.newRequested() }
+    Key { action: "document.open"; onActivated: keys.openRequested() }
+    // The Code view binds its own Save, which applies what is typed first.
+    Key { action: "document.save"; when: keys.currentView !== 2; onActivated: keys.saveRequested() }
+    Key { action: "document.saveAs"; when: keys.currentView !== 2; onActivated: keys.saveAsRequested() }
+    Key { action: "document.close"; onActivated: keys.closeRequested() }
+    Key { action: "document.next"; onActivated: keys.nextDocumentRequested() }
+    Key { action: "document.previous"; onActivated: keys.previousDocumentRequested() }
+    // Not in the middle of a drag, which would land on a document undone under it.
+    readonly property bool dragging: keys.unwinders.some(p => p.gestureActive === true)
+    Key { action: "edit.undo"; when: !keys.typing && !keys.dragging; onActivated: keys.manager.undo() }
+    Key { action: "edit.redo"; when: !keys.typing && !keys.dragging; onActivated: keys.manager.redo() }
+    Key { action: "app.settings"; enabled: keys.shown; onActivated: keys.settingsRequested() }
+    Key { action: "app.help"; onActivated: keys.helpRequested() }
+    Key { action: "app.quit"; enabled: keys.shown; onActivated: keys.quitRequested() }
+    Key { action: "node.add"; onActivated: keys.addNodeRequested() }
+    Key { action: "node.addEffect"; when: !keys.typing && !keys.paletteOpen; onActivated: keys.addEffectRequested() }
+
+    Key { action: "view.nodes"; onActivated: keys.viewRequested(0) }
+    Key { action: "view.preview"; onActivated: keys.viewRequested(1) }
+    Key { action: "view.code"; onActivated: keys.viewRequested(2) }
+
+    // ---- playback, wherever there is a playhead to move
+
+    readonly property bool transportLive: !keys.typing && !keys.controlHasKeys && !!keys.monitor && !!keys.manager.activeNode
+                                          && (keys.currentView === 1 || keys.timePanelShown)
+    // One frame at the document's rate.
+    function frameStep() { return Studio.Timecode.frameLength(keys.manager.documentFps) }
+    // Up to the end, or as far as the playhead already is when a ruler put it
+    // past there: a step on never goes back. A page with nothing timed on it,
+    // as motion graphics start, has no end.
+    function seek(time) {
+        let end = keys.monitor.endTime > 0 ? Math.max(keys.monitor.endTime, keys.monitor.playheadTime) : Infinity
+        let t = Math.max(0, Math.min(end, time))
+        let step = keys.frameStep()
+        keys.monitor.seekTo(Math.round(t / step) * step)
+    }
+    function seekBy(delta) { keys.seek(keys.monitor.playheadTime + delta) }
+
+    component TransportKey: Key { when: keys.transportLive }
+    TransportKey { action: "play.toggle"; onActivated: keys.monitor.togglePlay() }
+    TransportKey { action: "play.frameBack"; onActivated: keys.seekBy(-keys.frameStep()) }
+    TransportKey { action: "play.frameForward"; onActivated: keys.seekBy(keys.frameStep()) }
+    TransportKey { action: "play.secondBack"; onActivated: keys.seekBy(-1000) }
+    TransportKey { action: "play.secondForward"; onActivated: keys.seekBy(1000) }
+    TransportKey { action: "play.start"; onActivated: keys.monitor.seekTo(0) }
+    TransportKey { action: "play.end"; onActivated: keys.monitor.seekTo(keys.monitor.endTime) }
+    TransportKey { action: "play.inToOut"; onActivated: keys.monitor.playInToOut() }
+
+    // J and L shuttle that way, faster with each press; with the stop key held they step a frame.
+    function shuttle(direction) {
+        if (Studio.ModifierWatcher.holding(Studio.Keymap.keys("play.stop"))) return keys.seekBy(direction * keys.frameStep())
+        Studio.Shuttle.step(direction, keys.monitor.playing)
+        if (!keys.monitor.playing) keys.monitor.togglePlay()
+        if (!keys.monitor.playing) Studio.Shuttle.reverse = false
+    }
+    TransportKey { action: "play.reverse"; onActivated: keys.shuttle(-1) }
+    TransportKey { action: "play.stop"; onActivated: if (keys.monitor.playing) keys.monitor.togglePlay() }
+    TransportKey { action: "play.forward"; onActivated: keys.shuttle(1) }
+    TransportKey { action: "play.slower"; onActivated: Studio.Shuttle.slower() }
+    TransportKey { action: "play.faster"; onActivated: Studio.Shuttle.faster() }
+
+    // ---- Escape, one step back at a time
+    //
+    // A drag in flight is cancelled first; then an armed timeline tool is put
+    // down; then the view steps back through its own ladder (the edit session,
+    // its tool, the group, the selection). One Shortcut holds the key, as two
+    // enabled ones on the same sequence make Qt fire neither.
+
+    readonly property var unwinders: [keys.timeline, keys.view].filter(p => !!p && p.canUnwind !== undefined)
+    Key {
+        action: "unwind"
+        // A single-line field keeps Escape to cancel what is typed in it.
+        when: !(keys.focusItem instanceof TextInput) && keys.unwinders.some(p => p.canUnwind)
+        onActivated: {
+            let first = keys.unwinders.find(p => p.gestureActive) ?? keys.unwinders.find(p => p.canUnwind)
+            if (first) first.unwind()
+        }
+    }
+}

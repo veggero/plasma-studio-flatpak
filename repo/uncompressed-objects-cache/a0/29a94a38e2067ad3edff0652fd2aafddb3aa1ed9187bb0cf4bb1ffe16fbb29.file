@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Truncate Silence
+ * @description Shortens the long pauses in its target, picture and sound together.
+ * @keywords silence pause gap dead air podcast talking head jump cut remove audio
+ * @typedef {InheritElement} TruncateSilence
+ * @category Video Elements
+ * @icon edit-cut
+ * @weight 41
+ * @group Time
+ * @param {slider<-80, -20>} threshold - Threshold
+ * @param {number} minimumDuration - Longer than
+ * @param {combobox<Truncate,Compress>} action - Action
+ * @param {number} truncateDuration - Truncate to
+ * @param {slider<0, 1>} compress - Compress to
+ * @param {progress} measuring - Measuring
+ * @param {label} removed - Removed
+ * @unit threshold dB
+ * @unit compress %
+ */
+import QtQuick
+import Studio
+
+// A time edit, like Playback Speed: it cuts its target's picture where it
+// cuts its sound, so a talking head stays in sync, and a sound alone is cut
+// the same. Each pause quieter than the threshold for longer than the
+// minimum is shortened from its middle, to a length or, compressing, to the
+// minimum and a share of the rest, as Audacity's Truncate Silence does. The
+// picture jumps; the sound crosses over in 10 ms.
+PassThrough {
+    id: root
+
+    property real threshold: -40
+    // ms, as the time fields hold them.
+    property real minimumDuration: 500
+    property string action: "Truncate"
+    property real truncateDuration: 300
+    // Of what is past the minimum.
+    property real compress: 0.5
+
+    readonly property var unusedSettings: root.action === "Compress" ? ["truncateDuration"] : ["compress"]
+
+    // Bypassed, nothing is cut.
+    bypassable: true
+
+    // Measured on the whole of its target's sound.
+    SilenceAnalysis {
+        id: analysis
+        audioPart: root.target ? root.target.audioPart : null
+        start: root.target ? root.target.t : 0
+        duration: root.target ? root.target.duration : 0
+        threshold: root.threshold
+        minimumDuration: root.minimumDuration
+        truncateDuration: root.truncateDuration
+        compressing: root.action === "Compress"
+        compress: root.compress
+        enabled: !root.bypassed
+    }
+
+    audioPart: MiniAudioNode {
+        effectName: "truncate"
+        silences: analysis
+        targets: root.target && root.target.audioPart ? [root.target.audioPart] : []
+    }
+
+    function mapTimeToElement(t, el) {
+        void analysis.revision
+        return analysis.toTarget(t)
+    }
+
+    function mapTimeFromElement(t, el) {
+        void analysis.revision
+        return analysis.fromTarget(t)
+    }
+
+    readonly property real measuring: analysis.progress
+    readonly property string removed: analysis.ready
+        ? i18np("%1 pause, %2 s", "%1 pauses, %2 s", analysis.count, (analysis.removed / 1000).toFixed(1)) : ""
+}

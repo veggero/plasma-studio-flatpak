@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting number
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+SettingRow {
+    id: root
+
+    property alias from: field.from
+    property alias to: field.to
+    // One axis of a vector drawn over several fields.
+    property alias edgeColor: field.edgeColor
+    // The Canvas it sits on, whose unit and resolution a length reads in.
+    readonly property var page: numberPage.page
+
+    Studio.NodePage {
+        id: numberPage
+        manager: root.manager
+        node: root.sourceItem
+    }
+
+    DraggableValueBox {
+        id: field
+        Layout.fillWidth: true
+        manager: root.manager
+        // Where the element says the number stops: number<1> for a count of rows.
+        from: root.propertyType && !isNaN(root.propertyType.min) ? root.propertyType.min : NaN
+        to: root.propertyType && !isNaN(root.propertyType.max) ? root.propertyType.max : NaN
+        // Lengths follow the page's unit and resolution; a page's own size, too, without a manager.
+        format: root.sourceItem && root.sourceItem.unit !== null && root.sourceItem.dpi !== null
+                && root.page?.unit !== null && root.page?.dpi !== null
+                ? Studio.SettingRows.numberFormat(root.sourceItem, root.propKey, root.page) : ({})
+        animated: root.animated
+        mixed: root.mixed
+        value: Number(root.sourceValue ?? (isNaN(from) ? 0 : from))
+        onValueEdited: (newValue) => root.write(newValue)
+        resettable: !!root.manager
+        // Not for an animated value, on any of the nodes: one stray Delete in the
+        // field would throw all its keys away. The row menu's Reset still does.
+        onResetRequested: if (!root.nodes.some(n => root.manager.isAnimated(n, root.propKey))) root.manager.resetProperties(root.nodes, [root.propKey])
+        Accessible.name: root.visibleName
+        ToolTip.text: root.visibleName
+        ToolTip.visible: hovered && root.inGroup && !dragging
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+}

@@ -1,0 +1,144 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Subtitles languageChoice
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The language a node's cues are in, by name, picked from a list that is searched by
+// typing. Auto Subtitles offers what Whisper can hear and, left to work it out, says
+// what it heard: "Italian (detected)". Subtitles offers every language, and with none
+// said takes the one its file's name gives: "Italian (from file)".
+SettingRow {
+    id: root
+
+    readonly property var node: root.sourceItem
+    readonly property bool detects: !!root.node && root.node.detectedLanguage !== undefined
+    readonly property string code: root.node ? root.node.language : ""
+    readonly property string detected: root.detects ? root.node.detectedLanguage : ""
+    readonly property string fromFile: root.node && root.node.fileLanguage !== undefined ? root.node.fileLanguage : ""
+
+    // What is offered: leaving it unsaid (or to Whisper), then the languages by name.
+    readonly property var options: [root.detects
+            ? { code: "auto", name: i18nc("@item the language is worked out from the sound", "Detect"), native: "" }
+            : { code: "", name: i18nc("@item no language given", "Not set"), native: "" }]
+        .concat(Studio.SubtitleHelper.languages(root.detects ? Studio.WhisperHelper.languages() : []))
+    function nameOf(c) {
+        const o = root.options.find(o => o.code === c)
+        return o ? o.name : Studio.SubtitleHelper.languageName(c)
+    }
+    function muted(text) { return " <font color=\"" + Kirigami.Theme.disabledTextColor + "\">" + text + "</font>" }
+
+    // Those matching what is typed, by their name in English or their own, or by their code.
+    property string query: ""
+    readonly property var shown: {
+        const q = root.query.trim().toLowerCase()
+        return q === "" ? root.options : root.options.filter(o => o.name.toLowerCase().includes(q)
+                                                              || o.native.toLowerCase().includes(q) || o.code === q)
+    }
+
+    Studio.OutputCombo {
+        id: combo
+        objectName: "spokenLanguage"
+        model: root.options.map(o => o.name)
+        currentIndex: Math.max(0, root.options.findIndex(o => o.code === root.code))
+        richText: root.code === "auto" && root.detected !== ""
+            ? root.nameOf(root.detected) + root.muted(i18nc("@info the language was worked out", "(detected)"))
+            : root.code === "" && root.fromFile !== ""
+            ? root.nameOf(root.fromFile) + root.muted(i18nc("@info the language was read from the file's name", "(from file)"))
+            : root.nameOf(root.code)
+        onActivated: (index) => root.pick(root.options[index].code)
+
+        // A search over the list once it is too long to look through.
+        popup: Popup {
+            id: popup
+            objectName: "languagePopup"
+            y: combo.height
+            height: search.visible ? Kirigami.Units.gridUnit * 20 : list.contentHeight + 2 * padding
+            padding: Kirigami.Units.smallSpacing
+            // Kept inside the window, moved up when the field is near its bottom.
+            margins: Kirigami.Units.smallSpacing
+
+            onAboutToShow: {
+                search.text = ""
+                list.currentIndex = combo.currentIndex
+                list.positionViewAtIndex(Math.max(0, list.currentIndex), ListView.Center)
+                if (search.visible) search.forceActiveFocus()
+                else list.forceActiveFocus()
+            }
+            onClosed: root.query = ""
+
+            contentItem: ColumnLayout {
+                spacing: Kirigami.Units.smallSpacing
+
+                Kirigami.SearchField {
+                    id: search
+                    objectName: "languageSearch"
+                    Layout.fillWidth: true
+                    visible: root.options.length > 12
+                    placeholderText: i18nc("@info:placeholder", "Search languages")
+                    // Picked on Return or a click, not when typing pauses.
+                    autoAccept: false
+                    onTextChanged: {
+                        root.query = text
+                        list.currentIndex = text === "" ? combo.currentIndex : 0
+                        list.positionViewAtIndex(Math.max(0, list.currentIndex), ListView.Center)
+                    }
+                    onAccepted: root.choose(list.currentIndex)
+                    Keys.onDownPressed: list.incrementCurrentIndex()
+                    Keys.onUpPressed: list.decrementCurrentIndex()
+                    Keys.onEscapePressed: popup.close()
+                }
+
+                ListView {
+                    id: list
+                    objectName: "languageList"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    highlightMoveDuration: 0
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: root.shown
+                    ScrollBar.vertical: ScrollBar {}
+                    Kirigami.WheelHandler { target: list }
+                    Keys.onReturnPressed: root.choose(list.currentIndex)
+                    Keys.onEscapePressed: popup.close()
+
+                    delegate: ItemDelegate {
+                        required property var modelData
+                        required property int index
+                        width: ListView.view.width
+                        text: modelData.name
+                        highlighted: ListView.isCurrentItem
+                        onClicked: root.choose(index)
+                    }
+
+                    Kirigami.PlaceholderMessage {
+                        anchors.centerIn: parent
+                        width: parent.width - Kirigami.Units.gridUnit * 2
+                        visible: list.count === 0
+                        text: i18nc("@info", "No matching languages")
+                    }
+                }
+            }
+        }
+    }
+
+    // The row `index` of what is shown, picked.
+    function choose(index) {
+        if (index >= 0 && index < root.shown.length) root.pick(root.shown[index].code)
+        combo.popup.close()
+    }
+
+    // Written through the node's `language`, not this widget's own key.
+    function pick(value) {
+        if (root.manager) root.manager.setNodesProperty(root.nodes, "language", value)
+        else if (root.node) root.node.language = value
+    }
+}

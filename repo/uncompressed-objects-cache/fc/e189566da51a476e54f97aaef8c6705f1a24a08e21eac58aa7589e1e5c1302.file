@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Look At
+ * @description Turns a 3D object to keep facing another one, or the camera.
+ * @keywords aim track orient face
+ * @typedef {Object3D} LookAt3D
+ * @category 3D
+ * @icon find-location
+ * @weight 31
+ * @param {Object3D} target - Object
+ * @param {Object3D} at - Faces
+ * @param {bool} facesCamera - Face the camera
+ * @param {number} offsetX - Aim offset X
+ * @param {number} offsetY - Aim offset Y, up
+ * @param {number} offsetZ - Aim offset Z
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Modifier3D {
+    id: root
+
+    property Item at
+    sources: [root.target, root.at].filter(s => s !== null)
+
+    // Keeps showing the camera the side it shows from the front, whichever
+    // camera films it and wherever that camera goes.
+    property bool facesCamera: false
+    readonly property var unusedSettings: root.facesCamera ? ["at", "offsetX", "offsetY", "offsetZ"] : []
+
+    // Where to aim relative to the middle of what is being faced.
+    property real offsetX: 0
+    property real offsetY: 0
+    property real offsetZ: 0
+
+    // The middle of everything the faced object holds, lights included.
+    readonly property vector3d aim: !root.at ? Qt.vector3d(0, 0, 0)
+        : Studio.Placement3D.middle(root.at.shapes.concat(root.at.lights))
+            .plus(Qt.vector3d(offsetX, offsetY, offsetZ))
+
+    function turned(items) {
+        return root.facesCamera ? Studio.Placement3D.facingCamera(items)
+             : root.at ? Studio.Placement3D.aimed(items, root.aim) : items
+    }
+
+    shapes: root.target ? root.turned(root.target.shapes) : []
+    lights: root.target ? root.turned(root.target.lights) : []
+}

@@ -1,0 +1,319 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// The templates the welcome screen offers. A template is a starting point,
+// not a mode: a Canvas with good defaults, and every document ends up in the
+// same node graph.
+QtObject {
+    id: root
+
+    // [{ id, label, art, line, icon, blurb, pageColor, fixedPageColor?,
+    // newElements?, guides?, fps, nodes, renderPreset?, scene?, views: { global, left, bottom,
+    // right }, groups: [{ label, presets: [{ label, w, h, hint, unit?, dpi?, fps? }] }] }].
+    // `art` names the illustration TemplateArt draws, `line` is the card's
+    // short hint, or empty. `nodes` are the outputs and meters a document
+    // starts with, on its page or on the file it was made around; its Render
+    // starts on the ExportFormats preset `renderPreset` names. A `pageless` type is made around a
+    // file and carries `opens: { verb, button, filter, kind }` instead. A `ready`
+    // type is a set of finished documents: each preset names the sample in
+    // samples/ it opens a copy of, says what is in it, and may name the `color` of its page.
+    // A type that `takesNewSize` starts at the video size Settings asks of new projects.
+    readonly property var types: [
+        {
+            id: "empty",
+            label: i18n("Empty canvas"),
+            art: "empty",
+            line: "",
+            icon: "document-new",
+            blurb: i18n("A blank page."),
+            pageColor: "#ffffff",
+            fps: 0,
+            nodes: [],
+            views: { global: 1, left: 2, bottom: -1, right: true },
+            groups: [
+                { label: i18n("Screen"), presets: [
+                    { label: "1080p", w: 1920, h: 1080, hint: i18n("Full HD") },
+                    { label: "4K UHD", w: 3840, h: 2160, hint: "" },
+                    { label: i18n("Square"), w: 1080, h: 1080, hint: i18n("Social posts") },
+                    { label: i18n("Vertical"), w: 1080, h: 1920, hint: i18n("Phones") },
+                ]},
+                { label: i18n("Paper"), presets: [
+                    { label: "A4", w: 210, h: 297, unit: "mm", dpi: 300, hint: "" },
+                    { label: i18n("Letter"), w: 8.5, h: 11, unit: "in", dpi: 300, hint: "" },
+                ]},
+            ]
+        },
+        {
+            id: "video",
+            label: i18n("Video"),
+            art: "video",
+            line: i18n("4K"),
+            takesNewSize: true,
+            icon: "video-x-generic",
+            blurb: i18n("Cut footage and render it."),
+            pageColor: "#000000",
+            fixedPageColor: true,
+            newElements: "Fit",
+            fps: 25,
+            nodes: ["Render", "AudioLevels"],
+            views: { global: 1, left: 0, bottom: 0, right: true },
+            groups: [
+                { label: i18n("Broadcast"), presets: [
+                    { label: "4K UHD", w: 3840, h: 2160, hint: "" },
+                    { label: "1080p", w: 1920, h: 1080, hint: i18n("Full HD") },
+                    { label: "1440p", w: 2560, h: 1440, hint: i18n("Quad HD") },
+                    { label: "720p", w: 1280, h: 720, hint: i18n("Quick to render") },
+                ]},
+                { label: i18n("Cinema"), presets: [
+                    { label: "2K DCI", w: 2048, h: 1080, fps: 24, hint: i18n("Digital cinema") },
+                    { label: "4K DCI", w: 4096, h: 2160, fps: 24, hint: i18n("Digital cinema") },
+                ]},
+            ]
+        },
+        {
+            id: "reel",
+            label: i18n("Vertical video"),
+            art: "reel",
+            line: i18n("9:16"),
+            icon: "smartphone",
+            blurb: i18n("Phone-shaped video with safe-zone guides."),
+            pageColor: "#000000",
+            fixedPageColor: true,
+            newElements: "Fill",
+            guides: "safe",
+            fps: 30,
+            nodes: ["Render", "AudioLevels"],
+            views: { global: 1, left: 0, bottom: 0, right: true },
+            groups: [
+                { label: i18n("Social"), presets: [
+                    { label: i18n("Vertical"), w: 1080, h: 1920, hint: i18n("Reels and Shorts") },
+                    { label: i18n("Vertical 720p"), w: 720, h: 1280, hint: i18n("Quick to render") },
+                    { label: i18n("Portrait 4:5"), w: 1080, h: 1350, hint: i18n("Feed posts") },
+                    { label: i18n("Square"), w: 1080, h: 1080, hint: i18n("Social posts") },
+                ]},
+            ]
+        },
+        {
+            id: "photo",
+            label: i18n("Photo"),
+            art: "photo",
+            line: i18n("Raw photo"),
+            icon: "image-x-generic",
+            blurb: i18n("Develop and grade a photo."),
+            pageColor: "#ffffff",
+            fps: 0,
+            pageless: true,
+            nodes: ["Export"],
+            views: { global: 1, left: 0, bottom: -1, right: true },
+            groups: [],
+            opens: {
+                verb: i18n("Drop a photo here to develop it"),
+                button: i18n("Choose a photo…"),
+                filter: Studio.MediaResolver.openFilters(["Image", "RawImage"]),
+                kind: "photo"
+            }
+        },
+        {
+            id: "poster",
+            label: i18n("Print & poster"),
+            art: "poster",
+            line: i18n("A3"),
+            icon: "document-print",
+            blurb: i18n("Print layouts with bleed guides."),
+            pageColor: "#ffffff",
+            guides: "bleed",
+            fps: 0,
+            nodes: ["Export"],
+            views: { global: 1, left: 2, bottom: -1, right: true },
+            groups: [
+                { label: i18n("Print at 300 DPI"), presets: [
+                    { label: "A3", w: 297, h: 420, unit: "mm", dpi: 300, hint: "" },
+                    { label: "A4", w: 210, h: 297, unit: "mm", dpi: 300, hint: "" },
+                    { label: "A5", w: 148, h: 210, unit: "mm", dpi: 300, hint: i18n("Flyers") },
+                    { label: i18n("A2 poster"), w: 420, h: 594, unit: "mm", dpi: 300, hint: "" },
+                    { label: i18n("Letter"), w: 8.5, h: 11, unit: "in", dpi: 300, hint: "" },
+                    { label: i18n("Business card"), w: 85, h: 55, unit: "mm", dpi: 300, hint: "" },
+                ]},
+                { label: i18n("Screen"), presets: [
+                    { label: "1080p", w: 1920, h: 1080, hint: i18n("Slides") },
+                    { label: "1500 × 500", w: 1500, h: 500, hint: i18n("Header image") },
+                    { label: "512 × 512", w: 512, h: 512, hint: i18n("App icon") },
+                ]},
+            ]
+        },
+        {
+            id: "motion",
+            label: i18n("Motion graphics"),
+            art: "motion",
+            line: i18n("Keyframes"),
+            icon: "keyframe",
+            blurb: i18n("Animate with keyframes."),
+            pageColor: "#ffffff",
+            fps: 60,
+            nodes: ["Render", "AudioLevels"],
+            views: { global: 1, left: 2, bottom: 1, right: true },
+            groups: [
+                { label: i18n("Motion"), presets: [
+                    { label: "1080p", w: 1920, h: 1080, hint: i18n("Full HD") },
+                    { label: "4K UHD", w: 3840, h: 2160, hint: "" },
+                    { label: i18n("Vertical"), w: 1080, h: 1920, hint: i18n("Phones") },
+                    { label: i18n("Square"), w: 1080, h: 1080, hint: i18n("Social posts") },
+                ]},
+                { label: i18n("Small"), presets: [
+                    { label: i18n("Sticker"), w: 512, h: 512, fps: 30, hint: i18n("Small loop") },
+                    { label: i18n("Banner"), w: 1500, h: 500, fps: 30, hint: i18n("Animated header") },
+                ]},
+            ]
+        },
+        {
+            id: "audio",
+            label: i18n("Podcast & audio"),
+            art: "audio",
+            line: "",
+            icon: "audio-x-generic",
+            blurb: i18n("Cut, clean up and mix recorded sound."),
+            pageColor: "#ffffff",
+            fps: 0,
+            pageless: true,
+            nodes: ["Render"],
+            renderPreset: "podcast",
+            views: { global: 1, left: 0, bottom: -1, right: true },
+            groups: [],
+            opens: {
+                verb: i18n("Drop a recording here to edit it"),
+                button: i18n("Choose a recording…"),
+                filter: Studio.MediaResolver.openFilters(["Audio", "Video"]),
+                kind: "audio"
+            }
+        },
+        {
+            id: "stream",
+            label: i18n("Record & stream"),
+            art: "live",
+            line: "",
+            icon: "media-record",
+            blurb: i18n("Record or stream cameras and screens."),
+            pageColor: "#000000",
+            fixedPageColor: true,
+            fps: 60,
+            nodes: ["Record", "AudioLevels"],
+            views: { global: 1, left: 2, bottom: -1, right: true },
+            groups: [
+                { label: i18n("Live"), presets: [
+                    { label: "1080p", w: 1920, h: 1080, hint: i18n("Most services") },
+                    { label: "1440p", w: 2560, h: 1440, hint: i18n("Quad HD") },
+                    { label: "4K UHD", w: 3840, h: 2160, hint: "" },
+                    { label: "720p", w: 1280, h: 720, fps: 30, hint: i18n("Slow connections") },
+                    { label: i18n("Vertical"), w: 1080, h: 1920, hint: i18n("Phones") },
+                ]},
+            ]
+        },
+        {
+            id: "three",
+            label: i18n("3D scene"),
+            art: "d3",
+            line: "",
+            icon: "shape-cuboid",
+            blurb: i18n("Solids, lights and models seen through a camera."),
+            pageColor: "#ffffff",
+            // No output node to carry a frame rate: an Export added later brings its own.
+            fps: 0,
+            nodes: [],
+            scene: true,
+            views: { global: 1, left: 2, bottom: -1, right: true },
+            groups: [
+                { label: i18n("Motion"), presets: [
+                    { label: "1080p", w: 1920, h: 1080, hint: i18n("Full HD") },
+                    { label: "4K UHD", w: 3840, h: 2160, hint: "" },
+                    { label: "720p", w: 1280, h: 720, hint: i18n("Quick drafts") },
+                ]},
+                { label: i18n("Social"), presets: [
+                    { label: i18n("Square"), w: 1080, h: 1080, hint: i18n("Social posts") },
+                    { label: i18n("Vertical"), w: 1080, h: 1920, hint: i18n("Phones") },
+                ]},
+            ]
+        },
+        {
+            id: "interactive",
+            label: i18n("Interactive"),
+            art: "interactive",
+            line: i18n("Apps and games"),
+            icon: "input-gamepad",
+            blurb: i18n("Screens and controls that answer clicks and keys."),
+            pageColor: "#ffffff",
+            fps: 0,
+            ready: true,
+            nodes: [],
+            views: { global: 1, left: 2, bottom: 3, right: true },
+            groups: [
+                { label: i18n("Start from"), presets: [
+                    { label: i18n("Blank app"), w: 390, h: 844, file: "BlankApp.qml",
+                      hint: i18n("One empty screen"),
+                      about: i18n("A phone-size page with one empty screen.") },
+                    { label: i18n("App with screens"), w: 390, h: 844, file: "AppWithScreens.qml",
+                      hint: i18n("Three linked screens"),
+                      about: i18n("Home, Details and Settings screens linked by buttons, and a Like counter.") },
+                    { label: i18n("Paddle game"), w: 640, h: 480, file: "PaddleGame.qml", color: "#141a2b",
+                      hint: i18n("A small game"),
+                      about: i18n("A ball, a paddle, a score and lives. Play it with the arrow keys.") },
+                ]},
+            ]
+        },
+    ]
+
+    // The fractional ones are the NTSC rates, exactly: shown as 23.98 and 29.97,
+    // a frame of them is 1001/24000 and 1001/30000 of a second.
+    readonly property var frameRates: Studio.ExportFormats.frameRates()
+    readonly property var units: ["px", "mm", "cm", "in"]
+
+    readonly property var unitsPerInch: ({ "cm": 2.54, "mm": 25.4, "in": 1 })
+    function pxPerUnit(unit, dpi) { return unit === "px" ? 1 : dpi / (root.unitsPerInch[unit] ?? dpi) }
+
+    function toPx(value, unit, dpi) { return Math.max(1, Math.round(value * root.pxPerUnit(unit, dpi))) }
+    function fromPx(px, unit, dpi) { return px / root.pxPerUnit(unit, dpi) }
+
+    function sizeLabel(preset) {
+        if (!(preset.w > 0)) return ""
+        let unit = preset.unit || "px"
+        if (unit === "px") return i18n("%1 × %2 px", String(preset.w), String(preset.h))
+        return i18n("%1 × %2 %3", root.trim(preset.w), root.trim(preset.h), unit)
+    }
+
+    // The pixels a physical preset comes to, or "" for one already in pixels.
+    function pixelLabel(preset) {
+        let unit = preset.unit || "px"
+        if (unit === "px") return ""
+        let dpi = preset.dpi || 300
+        return i18n("%1 × %2 px", String(root.toPx(preset.w, unit, dpi)), String(root.toPx(preset.h, unit, dpi)))
+    }
+
+    // The Canvas guides a type starts with, for a page of w × h pixels at dpi:
+    // "safe" keeps clear of the buttons phone apps draw over a vertical video,
+    // "bleed" marks the 3 mm a printer trims off.
+    function guidesFor(kind, w, h, dpi) {
+        if (kind === "safe")
+            return [`H${Math.round(h * 0.11)}`, `H${Math.round(h * 0.8)}`, `V${Math.round(w * 0.06)}`, `V${Math.round(w * 0.86)}`].join(", ")
+        if (kind === "bleed") {
+            let b = Math.round(3 / 25.4 * dpi)
+            return [`V${b}`, `V${w - b}`, `H${b}`, `H${h - b}`].join(", ")
+        }
+        return ""
+    }
+
+    // 8.5 rather than 8.50, and 210 rather than 210.0.
+    function trim(value) { return String(Math.round(value * 100) / 100) }
+
+    function typeIndexOf(id) { return root.types.findIndex(t => t.id === id) }
+
+    // Presets retain their flat selection index when displayed in groups.
+    function presetGroups(type) {
+        let index = 0
+        return type.groups.map(group => ({
+            label: group.label,
+            items: group.presets.map(preset => ({ preset: preset, index: index++ }))
+        }))
+    }
+}

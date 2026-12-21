@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting ObjectRange objectModel
+ */
+import QtQuick
+import Studio as Studio
+
+// Where an Object Range's matte comes from; nothing is kept until the model is here.
+NetworkModelSetting {
+    map: node ? node.matte : null
+    models: Studio.ObjectModels
+    probingText: i18n("Looking for an engine…")
+    cannotRunText: i18n("No matte. Finding objects needs ONNX Runtime.")
+    missingText: i18n("No matte.")
+    sandboxedText: i18n("No matte. Nothing is downloaded in a sandbox.")
+    downloadText: (name, plan) => i18n("No matte yet. Finding objects needs %1, a download: %2.", name, plan)
+    readingText: i18n("Finding the object…")
+    idleText: node && node.written.length === 0 ? i18n("Ready for the points.") : ""
+    fasterText: (gpuKind, plan) => i18n("The matte is worked out on the CPU. The GPU engine for %1 is faster: %2.", gpuKind, plan)
+}

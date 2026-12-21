@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Mask Exclusion
+ * @description Keeps where exactly one of two mattes covers.
+ * @keywords xor matte
+ * @typedef {MaskOp} MaskExclusion
+ * @category Color Grading
+ * @icon path-exclusion
+ * @weight -1
+ * @group Mask Ops
+ */
+import QtQuick
+import Studio
+
+MaskOp { op: 3 }

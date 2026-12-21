@@ -1,0 +1,112 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The outputs drawn from the page on show - a Render, an Export Image, a
+// Stream - pinned at the foot of the sidebar, one row each: a click opens its
+// settings, and its button renders or saves as it is set.
+Rectangle {
+    id: root
+
+    required property var manager
+    required property var nodes
+    readonly property string projectName: Studio.WindowContext.session?.name ?? ""
+    // Asks where an Export Image with no file yet saves.
+    readonly property alias saveDialog: saveDialog
+
+    implicitHeight: column.implicitHeight + Kirigami.Units.smallSpacing * 3
+    color: Kirigami.Theme.alternateBackgroundColor
+
+    Rectangle {
+        width: parent.width
+        height: 1
+        color: Studio.SettingStyle.separator(Kirigami.Theme)
+    }
+
+    ColumnLayout {
+        id: column
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.leftMargin: Kirigami.Units.smallSpacing * 2.5
+        anchors.rightMargin: Kirigami.Units.smallSpacing * 2
+        spacing: Kirigami.Units.smallSpacing
+
+        Repeater {
+            model: root.nodes
+            delegate: RowLayout {
+                id: row
+                required property var modelData
+                readonly property bool renders: row.modelData.renderRange !== undefined
+                readonly property bool saves: row.modelData.saveImage !== undefined
+                // The range a render keeps, named as the Export node's range picker names it.
+                readonly property string rangeName: row.renders && row.modelData.ranged
+                    ? ({ "In → Out": i18n("In → Out"), "Markers": i18n("Markers") })[row.modelData.renderRange] ?? "" : ""
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing * 2
+
+                Item {
+                    Layout.fillWidth: true
+                    implicitHeight: Math.max(name.implicitHeight, Studio.SettingStyle.fieldHeight)
+                    Studio.KindBadge {
+                        id: icon
+                        anchors.verticalCenter: parent.verticalCenter
+                        node: row.modelData
+                        implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 1.1)
+                    }
+                    Label {
+                        id: name
+                        anchors.left: icon.right
+                        anchors.leftMargin: Kirigami.Units.smallSpacing * 1.5
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, parent.width - x)
+                        text: row.modelData.name
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+                    Label {
+                        anchors.left: name.right
+                        anchors.leftMargin: Kirigami.Units.smallSpacing * 1.5
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: [row.modelData.summary ?? "", row.rangeName].filter(s => s !== "").join(" · ")
+                        font: Studio.SettingStyle.smallFont
+                        color: Studio.SettingStyle.muted(Kirigami.Theme)
+                        elide: Text.ElideRight
+                    }
+                    HoverHandler { id: rowHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: root.manager.clickSelect(row.modelData, Qt.NoModifier) }
+                    ToolTip.text: i18n("Select %1", row.modelData.name)
+                    ToolTip.visible: rowHover.hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+                Button {
+                    objectName: "pinnedOutputAction"
+                    visible: row.renders || row.saves
+                    enabled: !!row.modelData.target
+                    icon.name: row.saves ? "document-save" : "media-playback-start"
+                    text: row.saves ? (row.modelData.saveImageText || i18n("Save image")) : row.modelData.fileFormat === "app" ? i18n("Export app") : i18n("Render")
+                    onClicked: {
+                        // With no file picked yet, it asks for one, as its File row would.
+                        if (row.saves && !row.modelData.exportPath) return saveDialog.openFor(row.modelData, i18n("Save image"), n => n.saveImage())
+                        if (row.saves) return row.modelData.saveImage()
+                        Studio.RenderQueue.render(row.modelData, root.manager, root.projectName, true)
+                    }
+                }
+            }
+        }
+    }
+
+    // Where an Export Image with no file yet saves.
+    Studio.ExportFileDialog {
+        id: saveDialog
+        manager: root.manager
+        projectName: root.projectName
+    }
+}

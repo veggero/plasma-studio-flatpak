@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One node offered in the header: click to add it (or arm it, for a node drawn
+// on the canvas), drag it onto the canvas, the graph or the timeline to place
+// it there. Its icon wears the colour of the node's kind.
+Item {
+    id: root
+    property string actionText: ""
+    property string actionIcon: ""
+    property string actionComponent: ""
+    property bool iconOnly: false
+    property bool buttonEnabled: true
+    // The component armed for draw-to-create, or "".
+    property string activeTool: ""
+    // Offered to combine what is picked: a click makes it whatever it is.
+    property bool combines: false
+    // A click arms it to be drawn on the preview rather than adding it.
+    readonly property bool draws: !root.combines && root.actionComponent !== ""
+                                  && Studio.EditorFiles.getEditorComponentUrl(root.actionComponent, "create") !== ""
+    readonly property bool checked: root.activeTool !== "" && root.activeTool === root.actionComponent
+    readonly property bool dragging: dragArea.drag.active
+    // While its node is off being dragged, or flying back.
+    readonly property bool away: dragArea.away
+
+    readonly property string nodeDescription: root.actionComponent === "" ? "" : Studio.JSDocParser.getNodeDescription(root.actionComponent)
+    readonly property color kindColor: Studio.NodeStyle.color(root.actionComponent)
+
+    signal activated(string component)
+    // Its node was dragged out and dropped somewhere that took it.
+    signal dropped(string component)
+
+    implicitWidth: layoutBtn.implicitWidth
+    // How wide it is with its label, whether it shows the label now or not.
+    readonly property real labelledWidth: labelled.implicitWidth
+    implicitHeight: layoutBtn.implicitHeight
+    opacity: root.buttonEnabled ? 1 : 0.45
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+    ToolButton {
+        id: layoutBtn
+        anchors.fill: parent
+        text: root.actionText
+        icon.name: root.actionIcon
+        icon.color: root.kindColor
+        display: root.iconOnly ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+        checkable: true
+        checked: root.checked
+        enabled: root.buttonEnabled
+        opacity: dragArea.away ? 0.35 : 1.0
+        focusPolicy: Qt.TabFocus
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    // Never shown: measures the labelled button, for a header deciding whether labels fit.
+    ToolButton {
+        id: labelled
+        visible: false
+        text: root.actionText
+        icon.name: root.actionIcon
+        display: AbstractButton.TextBesideIcon
+    }
+
+    // On this always-enabled wrapper, so the tip still shows while the button is disabled.
+    HoverHandler {
+        id: hover
+        onHoveredChanged: if (hovered) tip.active = true
+    }
+    // Made at the first hover: the suggestions are made again each time the selection moves.
+    Loader {
+        id: tip
+        objectName: "suggestionTip"
+        active: false
+        sourceComponent: ToolTip {
+            objectName: "toolTip"
+            parent: layoutBtn
+            delay: Kirigami.Units.toolTipDelay
+            // Bound once made, so the first showing waits for the delay too.
+            Component.onCompleted: visible = Qt.binding(() => hover.hovered && !dragArea.away)
+            y: layoutBtn.height + Kirigami.Units.smallSpacing
+            contentWidth: Math.min(Kirigami.Units.gridUnit * 20, tipColumn.implicitWidth)
+            contentItem: ColumnLayout {
+                id: tipColumn
+                spacing: Kirigami.Units.smallSpacing
+                Label { text: root.actionText; font.bold: true; color: palette.toolTipText }
+                Label {
+                    text: root.nodeDescription
+                    visible: text !== ""
+                    wrapMode: Text.WordWrap
+                    color: palette.toolTipText
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 20
+                }
+                Label {
+                    objectName: "suggestionHow"
+                    text: !root.buttonEnabled ? i18n("Select what to combine first.")
+                        : root.draws && root.checked ? i18n("Draw it on the preview; click again to stop.")
+                        : root.draws ? i18n("Click, then draw it on the preview, or drag to place.")
+                        : i18n("Click to add, or drag to place.")
+                    opacity: 0.7
+                    color: palette.toolTipText
+                    wrapMode: Text.WordWrap
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 20
+                }
+            }
+        }
+    }
+
+    Studio.NodeDragSource {
+        id: dragArea
+        anchors.fill: parent
+        enabled: root.buttonEnabled
+        component: root.actionComponent
+        text: root.actionText
+        onClicked: root.activated(root.actionComponent)
+        onDropped: (accepted) => { if (accepted) root.dropped(root.actionComponent) }
+    }
+}

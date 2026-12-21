@@ -1,0 +1,330 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// Where to learn the application: a sample project to take apart, the four
+// steps to an interactive page, the documentation, and how projects that are
+// programs are kept safe.
+WelcomePageFrame {
+    id: root
+
+    signal sampleRequested()
+    signal gameRequested()
+    signal settingsRequested(string category)
+
+    readonly property string home: "https://invent.kde.org/niccolove/plasma-studio"
+
+    maximumContentWidth: Kirigami.Units.gridUnit * 60
+
+    component LinkCard: WelcomeCard {
+        id: link
+        property string iconName
+        property string title
+        property string body
+        property string url
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.fillHeight: true
+        padding: Kirigami.Units.largeSpacing * 1.5
+        onClicked: if (link.url !== "") Qt.openUrlExternally(link.url)
+        ToolTip.visible: hovered && link.url !== ""
+        ToolTip.text: link.url
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+            Kirigami.Icon {
+                source: link.iconName
+                Layout.preferredWidth: Kirigami.Units.iconSizes.medium
+                Layout.preferredHeight: Kirigami.Units.iconSizes.medium
+            }
+            Label { text: link.title; font.weight: Font.DemiBold }
+            Label {
+                Layout.fillWidth: true
+                text: link.body
+                color: Kirigami.Theme.disabledTextColor
+                wrapMode: Text.Wrap
+            }
+            Item { Layout.fillHeight: true }
+        }
+    }
+
+    // A small piece of a picture of a rule, a variable or a formula.
+    component Chip: Rectangle {
+        id: chip
+        property alias text: chipLabel.text
+        property bool strong: true
+        implicitWidth: chipLabel.implicitWidth + 12
+        implicitHeight: chipLabel.implicitHeight + 4
+        radius: Kirigami.Units.cornerRadius
+        color: Qt.alpha(chip.strong ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor, chip.strong ? 0.18 : 0.08)
+        border.width: 1
+        border.color: chip.strong ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, 0.28)
+        Label {
+            id: chipLabel
+            anchors.centerIn: parent
+            font: Kirigami.Theme.smallFont
+        }
+    }
+
+    // One of the four steps: its number, a tiny picture, what it is and does.
+    component Step: ColumnLayout {
+        id: step
+        property int number
+        property string title
+        property string body
+        default property alias picture: pictureBox.data
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.alignment: Qt.AlignTop
+        spacing: Kirigami.Units.smallSpacing
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: Kirigami.Units.gridUnit * 3.4
+            radius: Kirigami.Units.cornerRadius
+            color: Kirigami.Theme.alternateBackgroundColor
+            border.width: 1
+            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.12)
+            Item {
+                id: pictureBox
+                anchors.centerIn: parent
+                width: childrenRect.width
+                height: childrenRect.height
+            }
+        }
+        Label {
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            text: i18nc("@title a numbered step", "%1. %2", step.number, step.title)
+            font.weight: Font.DemiBold
+        }
+        Label {
+            Layout.fillWidth: true
+            text: step.body
+            color: Kirigami.Theme.disabledTextColor
+            wrapMode: Text.Wrap
+        }
+    }
+
+    Label {
+        Layout.bottomMargin: 22
+        text: i18n("Learn")
+        font.pixelSize: 24
+        font.weight: Font.DemiBold
+    }
+
+    Kirigami.AbstractCard {
+        Layout.fillWidth: true
+        padding: 0
+        contentItem: RowLayout {
+            spacing: 0
+            Rectangle {
+                Layout.preferredWidth: 240
+                Layout.fillHeight: true
+                Layout.minimumHeight: 140
+                topLeftRadius: Kirigami.Units.cornerRadius
+                bottomLeftRadius: Kirigami.Units.cornerRadius
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: "#12161c" }
+                    GradientStop { position: 1; color: "#243b5e" }
+                }
+                TemplateArt { anchors.centerIn: parent; width: 176; height: 104; kind: "motion" }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing * 1.5
+                spacing: Kirigami.Units.smallSpacing
+                Label { text: i18n("Sample project"); font.pixelSize: 16; font.weight: Font.DemiBold }
+                Label {
+                    Layout.fillWidth: true
+                    text: i18n("A title card with animated text, noise and a gradient.")
+                    wrapMode: Text.Wrap
+                }
+                Button {
+                    Layout.topMargin: Kirigami.Units.smallSpacing
+                    text: i18n("Open the Sample Project")
+                    icon.name: "folder-templates"
+                    highlighted: true
+                    onClicked: root.sampleRequested()
+                }
+            }
+        }
+    }
+
+    Kirigami.AbstractCard {
+        Layout.fillWidth: true
+        Layout.topMargin: 16
+        padding: Kirigami.Units.largeSpacing * 1.5
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.largeSpacing * 1.5
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Label { text: i18n("Make it interactive"); font.pixelSize: 16; font.weight: Font.DemiBold }
+                    Label {
+                        Layout.fillWidth: true
+                        text: i18n("Four steps from a still page to a game.")
+                        wrapMode: Text.Wrap
+                    }
+                }
+                Button {
+                    Layout.alignment: Qt.AlignTop
+                    text: i18n("Open the Paddle Game")
+                    icon.name: "media-playback-start"
+                    highlighted: true
+                    onClicked: root.gameRequested()
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.gridUnit
+
+                Step {
+                    number: 1
+                    title: i18n("Add an interaction")
+                    body: i18n("Press + under Interactions to say what a click or a key does.")
+                    Row {
+                        spacing: 4
+                        Chip { text: i18n("Clicked"); anchors.verticalCenter: parent.verticalCenter }
+                        Label { text: "→"; anchors.verticalCenter: parent.verticalCenter; color: Kirigami.Theme.disabledTextColor }
+                        Chip { text: i18n("Go to screen"); anchors.verticalCenter: parent.verticalCenter }
+                    }
+                }
+                Step {
+                    number: 2
+                    title: i18n("Use a variable")
+                    body: i18n("A variable on the Canvas holds a score or a switch.")
+                    Column {
+                        spacing: 3
+                        Row {
+                            spacing: 4
+                            Chip { text: "score"; strong: false; width: 56 }
+                            Chip { text: "0"; width: 30 }
+                        }
+                        Row {
+                            spacing: 4
+                            Chip { text: "lives"; strong: false; width: 56 }
+                            Chip { text: "3"; width: 30 }
+                        }
+                    }
+                }
+                Step {
+                    number: 3
+                    title: i18n("Make a formula")
+                    body: i18n("Press = on a setting to compute it from variables.")
+                    Row {
+                        spacing: 4
+                        Chip { text: "="; anchors.verticalCenter: parent.verticalCenter }
+                        Chip { text: "\"Score \" + score"; strong: false; anchors.verticalCenter: parent.verticalCenter }
+                    }
+                }
+                Step {
+                    number: 4
+                    title: i18n("Try it")
+                    body: i18n("Press Try over the preview. Stop resets everything.")
+                    Rectangle {
+                        implicitWidth: tryRow.implicitWidth + 20
+                        implicitHeight: tryRow.implicitHeight + 10
+                        radius: Kirigami.Units.cornerRadius
+                        color: Qt.alpha(Kirigami.Theme.highlightColor, 0.18)
+                        border.width: 1
+                        border.color: Kirigami.Theme.highlightColor
+                        Row {
+                            id: tryRow
+                            anchors.centerIn: parent
+                            spacing: 4
+                            Kirigami.Icon {
+                                source: "media-playback-start"
+                                width: Kirigami.Units.iconSizes.small
+                                height: width
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Label { text: i18n("Try"); anchors.verticalCenter: parent.verticalCenter }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Label {
+        Layout.topMargin: 30
+        Layout.bottomMargin: 10
+        text: i18n("Documentation")
+        font.pixelSize: 17
+        font.weight: Font.DemiBold
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 16
+        LinkCard {
+            iconName: "plugins"
+            title: i18n("Writing your own nodes")
+            body: i18n("Turn a QML element into a node.")
+            url: root.home + "/-/blob/master/libstudio/README.md"
+        }
+        LinkCard {
+            iconName: "code-context"
+            title: i18n("Source code")
+            body: i18n("Plasma Studio on KDE's GitLab.")
+            url: root.home
+        }
+        LinkCard {
+            iconName: "tools-report-bug"
+            title: i18n("Report a problem")
+            body: i18n("On KDE's GitLab.")
+            url: root.home + "/-/issues"
+        }
+        LinkCard {
+            iconName: "configure-shortcuts"
+            title: i18n("Keyboard shortcuts")
+            body: i18n("In Settings.")
+            url: ""
+            onClicked: root.settingsRequested("shortcuts")
+        }
+    }
+
+    Label {
+        Layout.topMargin: 30
+        Layout.bottomMargin: 10
+        text: i18n("Projects are code")
+        font.pixelSize: 17
+        font.weight: Font.DemiBold
+    }
+
+    Kirigami.AbstractCard {
+        Layout.fillWidth: true
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.largeSpacing
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.StyledText
+                text: i18n("A project is a QML file, and QML can run scripts. Treat a project from someone else like a program.")
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.StyledText
+                text: i18n("Projects saved on this computer or kept in a trusted folder open normally. Others open in <b>Safe Mode</b>, with their scripts off until you trust them.")
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.StyledText
+                text: i18n("Trusted folders are in Settings › Safety.")
+                color: Kirigami.Theme.disabledTextColor
+            }
+        }
+    }
+}

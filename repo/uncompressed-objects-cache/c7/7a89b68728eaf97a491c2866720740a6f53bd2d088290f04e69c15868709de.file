@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a FormulaEditor's formula comes to, with a green dot: right-aligned
+// on the label line over the field. A problem takes its place, in words,
+// with a red dot; while typing goes on a broken formula keeps its last value.
+RowLayout {
+    id: root
+
+    required property var editor
+    // The value is a colour, shown as a swatch before its code.
+    property bool swatch: false
+
+    readonly property string shown: root.editor.problem !== "" ? root.editor.problem : root.editor.readout
+    readonly property bool failing: root.editor.problem !== ""
+
+    spacing: Math.round(Kirigami.Units.smallSpacing * 1.5)
+    Layout.fillWidth: true
+
+    Item { Layout.fillWidth: true }
+    Rectangle {
+        implicitWidth: Math.round(Kirigami.Units.smallSpacing * 1.5)
+        implicitHeight: implicitWidth
+        radius: width / 2
+        color: root.failing ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor
+        opacity: root.editor.stale ? 0.4 : 1
+    }
+    Rectangle {
+        visible: root.swatch && !root.failing && root.editor.result.ok
+        implicitWidth: Math.round(Kirigami.Units.gridUnit * 0.8)
+        implicitHeight: implicitWidth
+        radius: 3
+        color: root.editor.result.ok ? root.editor.result.value : "transparent"
+        border.width: 1
+        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+    }
+    TextMetrics {
+        id: metrics
+        font: Studio.SettingStyle.font
+        text: root.shown
+    }
+    Label {
+        id: shownLabel
+        Layout.fillWidth: true
+        Layout.maximumWidth: Math.ceil(metrics.advanceWidth) + 1
+        text: root.shown
+        font: Studio.SettingStyle.font
+        color: root.failing ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+        opacity: root.editor.stale ? 0.55 : 1
+        elide: Text.ElideRight
+        HoverHandler { id: hover }
+        ToolTip.text: root.shown
+        ToolTip.visible: hover.hovered && shownLabel.truncated
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+}

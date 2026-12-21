@@ -1,0 +1,206 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One scene of a Scenes node: a picture of it, its name and what it is made
+// of, its number key, and a ring saying whether it is live (red) or next
+// (blue, in studio mode).
+Item {
+    id: card
+
+    required property var manager
+    required property var scene
+    required property int index
+    property bool live: false
+    property bool next: false
+    // A switch is crossing over between two scenes.
+    property bool crossing: false
+    // Held while the card is dragged along the row.
+    property bool lifted: false
+
+    readonly property int thumbWidth: 156
+    readonly property int thumbHeight: 88
+    // What the scene is made of, worded again as what feeds it is rewired.
+    readonly property string sources: upstream.nodes.length >= 0 && card.scene ? Studio.SceneSources.describe(card.scene) : ""
+
+    Studio.NodeUpstream {
+        id: upstream
+        manager: card.manager
+        node: card.scene
+    }
+
+    implicitWidth: card.thumbWidth
+    implicitHeight: column.implicitHeight
+
+    // Under the pointer: the picture's frame in the hover colour, as a Breeze frame is.
+    HoverHandler { id: cardHover }
+
+    scale: card.lifted ? 1.04 : 1
+    z: card.lifted ? 2 : 0
+    Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+
+    // While dragged the card carries its own backdrop, so the captions it passes over do not show through its own.
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -Kirigami.Units.smallSpacing
+        radius: Kirigami.Units.cornerRadius + 2
+        color: Kirigami.Theme.backgroundColor
+        opacity: card.lifted ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    ColumnLayout {
+        id: column
+        width: parent.width
+        spacing: 0
+
+        Item {
+            Layout.preferredWidth: card.thumbWidth
+            Layout.preferredHeight: card.thumbHeight
+
+            // Reached from the keyboard: a focus outline around the picture.
+            Studio.FocusFrame {
+                inset: 4
+                radius: 10
+                z: 3
+                shown: card.activeFocus && Studio.ModifierWatcher.keyboardNavigating
+            }
+
+            // The lift's shadow.
+            Rectangle {
+                anchors.fill: parent
+                anchors.topMargin: 3
+                anchors.bottomMargin: -3
+                radius: 6
+                color: Qt.rgba(0, 0, 0, 0.25)
+                opacity: card.lifted ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            }
+
+            Studio.SceneThumbnail {
+                id: thumbnail
+                anchors.fill: parent
+                visible: false
+                scene: card.scene
+                following: card.live || card.next
+                holding: card.crossing && !card.live
+            }
+            Kirigami.ShadowedTexture {
+                anchors.fill: parent
+                radius: 6
+                color: "black"
+                source: thumbnail
+            }
+
+            // Rings: the live one outside the picture, the next one a hair inside it,
+            // and a plain frame for the rest. Each fades as a switch moves it.
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -2.5
+                radius: 8
+                color: "transparent"
+                border.width: 2.5
+                border.color: Kirigami.Theme.negativeTextColor
+                opacity: card.live ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+            }
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -2
+                radius: 8
+                color: "transparent"
+                border.width: 2
+                border.color: Kirigami.Theme.highlightColor
+                opacity: card.next && !card.live ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: 6
+                color: "transparent"
+                border.width: 1
+                border.color: cardHover.hovered ? Kirigami.Theme.hoverColor : Qt.alpha(Kirigami.Theme.textColor, 0.16)
+                opacity: card.live || card.next ? 0 : 1
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+            }
+
+            Rectangle {
+                x: 6
+                y: 6
+                width: liveLabel.implicitWidth + 10
+                height: liveLabel.implicitHeight + 2
+                radius: height / 2
+                color: Kirigami.Theme.negativeTextColor
+                opacity: card.live ? 1 : 0
+                scale: card.live ? 1 : 0.6
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+                Behavior on scale { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutBack } }
+                Label {
+                    id: liveLabel
+                    anchors.centerIn: parent
+                    text: i18nc("a scene on air", "LIVE")
+                    color: "white"
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize * 0.92
+                    font.weight: Font.DemiBold
+                }
+                // A slow glow while on air.
+                Rectangle {
+                    anchors.fill: parent
+                    radius: parent.radius
+                    color: "white"
+                    SequentialAnimation on opacity {
+                        running: card.live && card.visible
+                        loops: Animation.Infinite
+                        NumberAnimation { from: 0; to: 0.22; duration: Kirigami.Units.veryLongDuration * 2; easing.type: Easing.InOutSine }
+                        NumberAnimation { from: 0.22; to: 0; duration: Kirigami.Units.veryLongDuration * 2; easing.type: Easing.InOutSine }
+                    }
+                    opacity: 0
+                }
+            }
+
+            Rectangle {
+                visible: card.index < 9
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 5
+                width: Math.max(height, keyLabel.implicitWidth + 8)
+                height: keyLabel.implicitHeight + 2
+                radius: 3
+                color: Qt.rgba(0, 0, 0, 0.55)
+                Label {
+                    id: keyLabel
+                    anchors.centerIn: parent
+                    text: card.index + 1
+                    color: "white"
+                    font: Kirigami.Theme.smallFont
+                }
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            text: card.scene ? card.scene.name : ""
+            elide: Text.ElideRight
+            font.weight: card.live ? Font.DemiBold : Font.Normal
+        }
+        Label {
+            Layout.fillWidth: true
+            text: card.sources
+            elide: Text.ElideRight
+            font: Kirigami.Theme.smallFont
+            color: Kirigami.Theme.disabledTextColor
+        }
+    }
+
+    ToolTip.text: card.live ? i18n("On air") : i18n("Go live (%1)", card.index + 1)
+    ToolTip.visible: cardHover.hovered && !card.lifted
+    ToolTip.delay: Kirigami.Units.toolTipDelay * 2
+}

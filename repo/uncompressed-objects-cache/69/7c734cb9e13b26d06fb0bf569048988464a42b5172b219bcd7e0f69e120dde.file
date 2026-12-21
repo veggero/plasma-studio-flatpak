@@ -1,0 +1,436 @@
+/**
+ * @edit Subtitles verticalPosition
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The subtitles on the picture, edited where they are drawn: the caption under
+// the playhead framed, its words typed over it in place - a double-click on it,
+// or Edit - and a new one typed where captions go when none is on show. Over a
+// picture, the line the captions stand on is dragged up and down the frame.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var picked: editTarget
+    // Captions styled by a Subtitles node above them are edited through that
+    // node's own tool, which draws where they are: this one stands aside.
+    readonly property bool styled: !!picked && pickedReaders.nodes.some(c => c && c.cueSource === picked)
+    Studio.NodeConsumers {
+        id: pickedReaders
+        manager: tool.manager
+        node: tool.picked
+    }
+    readonly property var subNode: styled ? null : picked
+    readonly property Studio.CueEdits edits: Studio.CueEdits { manager: tool.manager; node: tool.subNode }
+    // Over a picture the cues sit on a line that is dragged up and down it;
+    // a caption box of its own is moved as a whole by its placement.
+    readonly property bool framed: !!subNode && !!subNode.frame
+    readonly property real lineFraction: tool.framed ? subNode.verticalPosition : 1
+    // The cue on show the tool works on: the one picked, while it is on show, else the latest on show.
+    readonly property var shown: subNode ? subNode.shownIndexes : []
+    readonly property int cueIndex: tool.shown.includes(tool.edits.selected) ? tool.edits.selected : subNode ? subNode.currentIndex : -1
+    readonly property bool onCue: tool.cueIndex >= 0
+    readonly property var snapFractions: [1 / 3, 2 / 3, 0.9]
+    readonly property real snapPx: 7
+    readonly property real snapTolerance: {
+        let h = subNode ? subNode.height : 0, s = space ? space.scaleY : 0
+        return h > 0 && s > 0 ? snapPx / (h * s) : 0
+    }
+    property bool dragging: false
+
+    // What is being typed: "" for nothing, "cue" over the cue `typedStart` names, "new" for a cue to add.
+    property string typing: ""
+    property real typedStart: -1
+    // Where a cue typed anew goes: the slot at the playhead when Add was pressed, wherever it is since.
+    property real addAt: -1
+    // Where the cue typed into is now, a cue added or deleted meanwhile moving it.
+    function typedIndex() {
+        const cues = tool.edits.cues
+        return cues.findIndex(c => c.start === tool.typedStart)
+    }
+    function editCue() {
+        if (!tool.onCue || tool.edits.busy) return
+        const cue = tool.edits.cues[tool.cueIndex]
+        tool.edits.select(tool.cueIndex)
+        tool.typedStart = cue.start
+        tool.typing = "cue"
+        field.text = cue.text
+        field.cursorPosition = field.text.length
+        field.forceActiveFocus()
+    }
+    function addCue() {
+        if (!tool.edits.slot) return
+        tool.addAt = tool.edits.slot.start
+        tool.typing = "new"
+        field.text = ""
+        field.forceActiveFocus()
+    }
+    // Writes what was typed, once: Enter, or the keys going elsewhere.
+    function finishTyping(write) {
+        if (tool.typing === "") return
+        const what = tool.typing, text = field.text
+        tool.typing = ""
+        if (write && what === "cue") tool.edits.setText(tool.typedIndex(), text)
+        else if (write && what === "new") tool.edits.add(text, tool.addAt)
+        if (field.activeFocus) field.focus = false
+    }
+    // The cue on show picked as it is styled, so the settings' list opens on it, with its colour and size.
+    function styleCue(key, on) {
+        if (!tool.onCue) return
+        tool.edits.select(tool.cueIndex)
+        tool.edits.restyle(tool.cueIndex, key, on)
+    }
+    // The style of the cue typed over, which its words are typed in.
+    readonly property var typedStyle: tool.typing === "cue" ? tool.edits.cues[tool.typedIndex()]?.style ?? {} : {}
+    function deleteCue() {
+        if (!tool.onCue) return
+        tool.finishTyping(false)
+        tool.edits.remove(tool.cueIndex)
+    }
+
+    // Opened by a double-click on a caption: its words take the keyboard, the caret after them.
+    function grabIfTapped() { if (tool.openedByTap && tool.typing === "") tool.editCue() }
+    onOpenedByTapChanged: Qt.callLater(tool.grabIfTapped)
+
+    function clamp01(v) { return Math.max(0, Math.min(1, v)) }
+
+    // The nearest offered fraction within the pull, or the raw value.
+    function snapFraction(v) {
+        let best = v, bestD = snapTolerance
+        for (let c of snapFractions) {
+            let d = Math.abs(c - v)
+            if (d <= bestD) { best = c; bestD = d }
+        }
+        return best
+    }
+
+    function positionAt(sx, sy) {
+        if (!subNode || !(subNode.height > 0)) return 0
+        let p = editToLocal(sx, sy)
+        return clamp01(snapFraction((p.y - subNode.y) / subNode.height))
+    }
+
+    function fractionToScreen(f, fx) {
+        return subNode ? editToScreen(subNode.x + subNode.width * (fx === undefined ? 0.5 : fx), subNode.y + subNode.height * f) : Qt.point(0, 0)
+    }
+    // A rectangle of the node's own, on screen.
+    function rectToScreen(r) {
+        const a = editToScreen(subNode.x + r.x, subNode.y + r.y), b = editToScreen(subNode.x + r.x + r.width, subNode.y + r.y + r.height)
+        return Qt.rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y))
+    }
+
+    // Where the cue worked on is drawn, on screen; with none, a line's room where a new one would go.
+    readonly property rect cueBox: {
+        if (!subNode) return Qt.rect(0, 0, 0, 0)
+        void subNode.sourceTime
+        const index = tool.typing === "cue" ? tool.typedIndex() : tool.cueIndex
+        const r = index >= 0 ? subNode.cueRect(index) : null
+        if (r) return tool.rectToScreen(r)
+        const w = tool.framed ? subNode.width * subNode.wrapFraction : subNode.width
+        const h = subNode.fontSize * 1.4
+        const foot = tool.framed ? subNode.height * subNode.verticalPosition : subNode.height
+        return tool.rectToScreen({ x: (subNode.width - w) / 2, y: foot - h, width: w, height: h })
+    }
+    // Every cue on show at once, on screen: what the chips keep clear of, so a cue stacked under the
+    // one worked on is not hidden by them.
+    readonly property rect shownBox: {
+        let box = tool.cueBox
+        if (!subNode) return box
+        void subNode.sourceTime
+        for (const index of tool.shown) {
+            const r = subNode.cueRect(index)
+            if (!r) continue
+            const s = tool.rectToScreen(r)
+            const left = Math.min(box.x, s.x), top = Math.min(box.y, s.y)
+            box = Qt.rect(left, top, Math.max(box.x + box.width, s.x + s.width) - left, Math.max(box.y + box.height, s.y + s.height) - top)
+        }
+        return box
+    }
+    // How much bigger than the node's own pixels the picture is shown.
+    readonly property real zoom: subNode && subNode.height > 0 ? Math.abs(editToScreen(0, subNode.height).y - editToScreen(0, 0).y) / subNode.height : 1
+
+    // Guides for the fractions on offer, only while dragging.
+    Repeater {
+        model: tool.dragging ? tool.snapFractions : []
+        delegate: Rectangle {
+            required property real modelData
+            color: palette.link
+            opacity: 0.7
+            height: 1
+            width: tool.width
+            y: tool.subNode ? Math.round(tool.fractionToScreen(modelData).y) : 0
+        }
+    }
+
+    // The baseline, across the frame's own width.
+    Rectangle {
+        visible: tool.framed
+        color: palette.highlight
+        height: 2
+        z: 4
+        readonly property point lineStart: tool.subNode ? tool.fractionToScreen(tool.subNode.verticalPosition, 0) : Qt.point(0, 0)
+        readonly property point lineEnd: tool.subNode ? tool.fractionToScreen(tool.subNode.verticalPosition, 1) : Qt.point(0, 0)
+        x: Math.round(Math.min(lineStart.x, lineEnd.x))
+        y: Math.round((lineStart.y + lineEnd.y) / 2 - height / 2)
+        width: Math.round(Math.abs(lineEnd.x - lineStart.x))
+    }
+
+    DragHandle {
+        tool: tool
+        visible: tool.framed && tool.typing === ""
+        width: 90
+        height: 24
+        pos: tool.subNode ? tool.fractionToScreen(tool.subNode.verticalPosition) : Qt.point(0, 0)
+        editText: i18n("Move Subtitles")
+        verticalOnly: true
+        began: () => tool.dragging = true
+        ended: () => tool.dragging = false
+        dragged: p => tool.setProp(tool.subNode, "verticalPosition", tool.positionAt(p.x, p.y))
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 60
+            height: 18
+            radius: height / 2
+            color: palette.base
+            border.color: palette.highlight
+            border.width: 2
+            Column {
+                anchors.centerIn: parent
+                spacing: 3
+                Repeater { model: 2; delegate: Rectangle { width: 24; height: 2; color: palette.highlight } }
+            }
+        }
+    }
+
+    // The caption worked on, framed. A double-click on it opens this tool by a tap, which types over it.
+    Rectangle {
+        objectName: "cueFrame"
+        visible: tool.onCue && tool.typing === "" && !tool.dragging
+        x: Math.round(tool.cueBox.x) - 4
+        y: Math.round(tool.cueBox.y) - 3
+        width: Math.round(tool.cueBox.width) + 8
+        height: Math.round(tool.cueBox.height) + 6
+        z: 5
+        color: "transparent"
+        radius: Kirigami.Units.cornerRadius
+        border.color: palette.highlight
+        border.width: 1
+    }
+
+    // The cue on show drawn at (x, y) on screen, or -1.
+    function cueAt(x, y) {
+        if (!subNode) return -1
+        for (const index of tool.shown) {
+            const r = subNode.cueRect(index)
+            if (!r) continue
+            const s = tool.rectToScreen(r)
+            if (x >= s.x - 4 && x <= s.x + s.width + 4 && y >= s.y - 3 && y <= s.y + s.height + 3) return index
+        }
+        return -1
+    }
+    // Another cue on show with the one worked on is picked by a click on it, and typed over by a double-click.
+    function pickAt(x, y) {
+        const index = tool.cueAt(x, y)
+        if (index >= 0 && index !== tool.cueIndex) tool.edits.select(index)
+    }
+    function typeAt(x, y) {
+        const index = tool.cueAt(x, y)
+        if (index < 0) return
+        tool.edits.select(index)
+        tool.editCue()
+    }
+    // Only watching: a drag from a caption still moves the node, as the canvas's own handlers do.
+    TapHandler {
+        enabled: !!tool.subNode && tool.typing === "" && !tool.dragging
+        acceptedButtons: Qt.LeftButton
+        acceptedModifiers: Qt.NoModifier
+        onTapped: (eventPoint) => tool.pickAt(eventPoint.position.x, eventPoint.position.y)
+        onDoubleTapped: (eventPoint) => tool.typeAt(eventPoint.position.x, eventPoint.position.y)
+    }
+
+    // The words typed over the caption, in its place and at its size, growing up from its foot:
+    // Enter writes them, Shift+Enter starts a new line, Escape puts them back. Above the view's
+    // own chips at its foot, a caption down there being typed over from above.
+    Rectangle {
+        id: typingBox
+        objectName: "subtitleEntry"
+        visible: tool.typing !== ""
+        readonly property real wide: Math.max(tool.cueBox.width + 16, 220)
+        readonly property real lowest: tool.height - Math.max(tool.bottomInset, Kirigami.Units.smallSpacing) - height
+        x: Math.round(Math.max(Kirigami.Units.smallSpacing, Math.min(tool.cueBox.x + tool.cueBox.width / 2 - wide / 2, tool.width - wide - Kirigami.Units.smallSpacing)))
+        y: Math.round(Math.max(Kirigami.Units.smallSpacing, Math.min(tool.cueBox.y + tool.cueBox.height + 4 - height, lowest)))
+        width: wide
+        height: field.implicitHeight
+        z: 12
+        color: Qt.alpha(palette.window, 0.92)
+        radius: Kirigami.Units.cornerRadius
+        border.color: palette.highlight
+        border.width: 1
+
+        TextArea {
+            id: field
+            objectName: "subtitleField"
+            anchors.fill: parent
+            background: null
+            placeholderText: i18n("Type a subtitle")
+            wrapMode: TextEdit.Wrap
+            horizontalAlignment: TextEdit.AlignHCenter
+            font.family: tool.subNode ? Studio.SvgHelper.drawnFamily(tool.subNode.fontFamily) : ""
+            font.bold: !!tool.subNode && tool.subNode.bold || !!tool.typedStyle.bold
+            font.italic: !!tool.typedStyle.italic
+            font.pixelSize: Math.max(Kirigami.Theme.defaultFont.pixelSize, Math.round((tool.typedStyle.size ?? (tool.subNode ? tool.subNode.fontSize : 16)) * tool.zoom))
+            onActiveFocusChanged: {
+                tool.setInteracting(activeFocus)
+                if (!activeFocus) tool.finishTyping(true)
+            }
+            Keys.onReturnPressed: (event) => field.finishLine(event)
+            Keys.onEnterPressed: (event) => field.finishLine(event)
+            function finishLine(event) {
+                if (event.modifiers & Qt.ShiftModifier) field.insert(field.cursorPosition, "\n")
+                else tool.finishTyping(true)
+            }
+            // Escape is the box's while it is typed into, not the window's, which would close the edit too.
+            Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape
+            Keys.onEscapePressed: tool.finishTyping(false)
+        }
+    }
+
+    // What can be done here, under the caption: type over it, delete it, or add one where none is on show.
+    Rectangle {
+        id: chips
+        objectName: "subtitleChips"
+        visible: !!tool.subNode && tool.typing === "" && !tool.dragging && (tool.onCue || !!tool.edits.slot)
+        readonly property real below: tool.shownBox.y + tool.shownBox.height + Kirigami.Units.largeSpacing
+        readonly property real lowest: tool.height - Math.max(tool.bottomInset, Kirigami.Units.smallSpacing) - height
+        x: Math.round(Math.max(Kirigami.Units.smallSpacing, Math.min(tool.cueBox.x + tool.cueBox.width / 2 - width / 2, tool.width - width - Kirigami.Units.smallSpacing)))
+        // Under the captions; with no room left there, over them rather than on them, and never under the view's own chips.
+        y: Math.round(Math.max(Kirigami.Units.smallSpacing, Math.min(below <= lowest ? below : tool.shownBox.y - Kirigami.Units.largeSpacing - height, lowest)))
+        width: chipRow.implicitWidth + 2 * Kirigami.Units.smallSpacing
+        height: chipRow.implicitHeight + 2 * Kirigami.Units.smallSpacing
+        z: 12
+        color: Qt.alpha(palette.window, 0.92)
+        radius: Kirigami.Units.cornerRadius
+        border.color: palette.mid
+
+        RowLayout {
+            id: chipRow
+            anchors.centerIn: parent
+            spacing: Kirigami.Units.smallSpacing
+            ToolButton {
+                objectName: "editCue"
+                visible: tool.onCue
+                enabled: !tool.edits.busy
+                icon.name: "edit-entry"
+                text: i18nc("@action:button type over the subtitle on show", "Edit")
+                onClicked: tool.editCue()
+                ToolTip.text: i18n("Type over this subtitle (or double-click it)")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            ToolButton {
+                objectName: "addCue"
+                visible: !tool.onCue && !!tool.edits.slot
+                icon.name: "list-add"
+                text: i18n("Add a subtitle here")
+                onClicked: tool.addCue()
+            }
+            // The cue's own colour, bold or italic over its track's style; its size is in its row in the settings.
+            ToolButton {
+                id: colorCue
+                objectName: "colorCue"
+                visible: tool.onCue
+                enabled: !tool.edits.busy
+                readonly property var style: tool.edits.cues[tool.cueIndex]?.style ?? {}
+                readonly property color shown: colorCue.style.color ?? (tool.subNode ? tool.subNode.textColor : "white")
+                Accessible.name: ToolTip.text
+                onClicked: {
+                    tool.edits.select(tool.cueIndex)
+                    cuePicker.openOn(colorCue.shown)
+                }
+                ToolTip.text: colorCue.style.color ? i18n("Text color of this subtitle") : i18n("Text color of this subtitle (the track's now)")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                contentItem: Item {
+                    implicitWidth: Kirigami.Units.iconSizes.small
+                    implicitHeight: Kirigami.Units.iconSizes.small
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: Math.round(Kirigami.Units.gridUnit * 0.9)
+                        height: width
+                        radius: 3
+                        color: colorCue.shown
+                        border.width: 1
+                        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+                    }
+                }
+                Studio.ColorPickerPopup {
+                    id: cuePicker
+                    y: colorCue.height + Kirigami.Units.smallSpacing
+                    manager: tool.manager
+                    showAlpha: false
+                    onPicked: (newColor) => tool.styleCue("color", newColor.toString())
+                }
+            }
+            ToolButton {
+                objectName: "boldCue"
+                visible: tool.onCue
+                enabled: !tool.edits.busy && !tool.subNode?.bold
+                icon.name: "format-text-bold"
+                checkable: true
+                checked: !!tool.subNode && (tool.subNode.bold || !!tool.edits.cues[tool.cueIndex]?.style?.bold)
+                Accessible.name: ToolTip.text
+                onToggled: tool.styleCue("bold", checked)
+                ToolTip.text: i18n("Bold")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            ToolButton {
+                objectName: "italicCue"
+                visible: tool.onCue
+                enabled: !tool.edits.busy
+                icon.name: "format-text-italic"
+                checkable: true
+                checked: !!tool.edits.cues[tool.cueIndex]?.style?.italic
+                Accessible.name: ToolTip.text
+                onToggled: tool.styleCue("italic", checked)
+                ToolTip.text: i18n("Italic")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            ToolButton {
+                objectName: "resetCueStyle"
+                visible: tool.onCue && !!tool.edits.cues[tool.cueIndex]?.style
+                enabled: !tool.edits.busy
+                icon.name: "edit-reset"
+                Accessible.name: ToolTip.text
+                onClicked: {
+                    tool.edits.select(tool.cueIndex)
+                    tool.edits.resetStyle(tool.cueIndex)
+                }
+                ToolTip.text: i18n("Back to the track's own style")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            ToolButton {
+                objectName: "deleteCue"
+                visible: tool.onCue
+                enabled: !tool.edits.busy
+                icon.name: "edit-delete"
+                Accessible.name: ToolTip.text
+                onClicked: tool.deleteCue()
+                ToolTip.text: i18n("Delete this subtitle")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+    }
+}

@@ -1,0 +1,281 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+  SPDX-License-Identifier: CC0-1.0
+-->
+<component type="desktop-application">
+  <id>love.nicco.plasmastudio</id>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-or-later</project_license>
+
+  <name>Plasma Studio</name>
+  <summary>Node-based editor for video, images and vector graphics</summary>
+
+  <developer id="com.venerandi">
+    <name>Niccolò Venerandi</name>
+  </developer>
+
+  <description>
+    <p>
+      Plasma Studio is a node-based editor for video, images and vector
+      graphics. Instead of a fixed stack of effects, every source, filter and
+      output is a node in a graph that you wire together, and the result is
+      previewed on the GPU while you edit.
+    </p>
+    <p>A single document can mix several kinds of work:</p>
+    <ul>
+      <li>Video editing on a timeline, with audio waveforms and trimming</li>
+      <li>Raw and bitmap image adjustment, with colour grading nodes such as curves, LUTs, white balance and a tone equalizer</li>
+      <li>Vector shapes, text and boolean path operations, with keyframe animation</li>
+      <li>Live sources — screen, camera and audio capture — composited alongside files on disk</li>
+      <li>Video and audio scopes: histogram, waveform, RGB parade, vectorscope and spectrogram</li>
+    </ul>
+    <p>
+      Projects are saved as QML documents that reference your media files by
+      path on disk.
+    </p>
+    <p>
+      Plasma Studio is in early development and is not ready for production
+      work. Parts of it still assume specific hardware — VAAPI video
+      acceleration in particular — several features are incomplete, and the
+      project format may change between versions.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">love.nicco.plasmastudio.desktop</launchable>
+
+  <provides>
+    <binary>plasmastudio</binary>
+    <!-- Mirrors MimeType= in love.nicco.plasmastudio.desktop. Defined by
+         love.nicco.plasmastudio.xml, which is what keeps this off every other
+         QML file on the system. -->
+    <mediatype>application/x-plasmastudio-project</mediatype>
+  </provides>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+  </categories>
+
+  <keywords>
+    <keyword>video</keyword>
+    <keyword>editor</keyword>
+    <keyword>node</keyword>
+    <keyword>compositing</keyword>
+    <keyword>vector</keyword>
+    <keyword>animation</keyword>
+    <keyword>screencast</keyword>
+    <keyword>colour grading</keyword>
+  </keywords>
+
+  <url type="homepage">https://invent.kde.org/niccolove/plasma-studio</url>
+  <url type="vcs-browser">https://invent.kde.org/niccolove/plasma-studio</url>
+  <!-- The project's GitLab issue tracker, which has to be enabled in the
+       project settings before this answers. -->
+  <url type="bugtracker">https://invent.kde.org/niccolove/plasma-studio/-/issues</url>
+  <url type="donation">https://thelibre.news/#/portal/signup</url>
+
+  <!-- The files in packaging/screenshots, served from the repository. -->
+  <screenshots>
+    <screenshot type="default">
+      <image>https://invent.kde.org/niccolove/plasma-studio/-/raw/master/packaging/screenshots/node-editor.png</image>
+      <caption>Editing a composition in the node graph</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://invent.kde.org/niccolove/plasma-studio/-/raw/master/packaging/screenshots/launch-dialog.png</image>
+      <caption>Starting a new document and picking a page size</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://invent.kde.org/niccolove/plasma-studio/-/raw/master/packaging/screenshots/timeline.png</image>
+      <caption>Arranging clips on the timeline with audio waveforms</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://invent.kde.org/niccolove/plasma-studio/-/raw/master/packaging/screenshots/scopes.png</image>
+      <caption>Checking a grade against the video scopes</caption>
+    </screenshot>
+  </screenshots>
+
+  <requires>
+    <display_length compare="ge">1024</display_length>
+  </requires>
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </recommends>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <!-- Kept in step with project(... VERSION) in the top-level CMakeLists.txt,
+         which is where the version lives. -->
+    <release version="0.0.11" date="2026-12-10" type="development">
+      <description>
+        <ul>
+          <li>Transitions can be removed from the clip menu, leaving both clips in place, and adding one no longer shifts the second clip's keyframes</li>
+          <li>Animated clips show a diamond on the timeline at each keyframe, and Rotate mode shows the point an element turns about</li>
+          <li>Object Range follows the clicked object as it moves through a video</li>
+          <li>Export Image saves HDR PNGs in Rec. 2100 PQ or HLG, and HDR PNGs are recognised on import, with Convert to SDR</li>
+          <li>Solo only changes what you hear, and is shared between the timeline and the audio editor</li>
+          <li>The preview at 100% shows a picture's own pixels, as in the export, and paused slowed footage and 3D video textures show the right frame</li>
+          <li>Fixes to timeline editing: slowed clips, splitting, cutting and pasting linked clips, dragging while zooming, and keyboard shortcuts</li>
+          <li>Fixed a crash at the end of an export, radial and texture fills at any zoom, and dashed circles in SVG exports</li>
+          <li>New documents and settings panels open faster, and the welcome screen fits a laptop's window</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.0.10b" date="2026-12-10" type="development">
+      <description>
+        <ul>
+          <li>New application icon</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.0.10" date="2026-12-09" type="development">
+      <description>
+        <ul>
+          <li>New Object Range node: click an object in the preview and a neural network (SAM 2, downloaded once on request) finds its matte, so a correction applies only to it</li>
+          <li>Raw photos from Sony, Fujifilm, OM System/Olympus, Panasonic and DNG files can apply the lens corrections the camera stores, straightening distortion, brightening dark corners and removing colour fringes</li>
+          <li>Dragging a corner of text, pictures or videos keeps their proportions (Ctrl stretches freely), and the motion path's keyframe diamonds can be dragged in the preview</li>
+          <li>Changing a clip's speed from its menu, its settings or Ctrl+K keeps its first frame and its keyframes in place</li>
+          <li>A Shader loop that never ends no longer freezes the application, and Undo while still typing takes back only the typing</li>
+          <li>A whole path typed as a project's or a render's file name saves there, names with a dot are saved as projects, and saving onto a project open in another tab is refused at once</li>
+          <li>Retry renders the project as it is now, and a clip whose file becomes readable again plays without reopening the project</li>
+          <li>Documents open faster, arrow keys in menus skip hidden entries, and the window no longer reopens with its bottom bar off screen</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.0.9" date="2026-12-08" type="development">
+      <description>
+        <ul>
+          <li>A Shader's code can declare its own named sliders and colours, and run passes kept as pictures the rest of the code reads, for effects like fast blurs</li>
+          <li>The Flatpak opens clips dropped from SD cards and external drives, and finds them again when the project is reopened</li>
+          <li>Footage that goes missing while a project is open keeps its length, a renamed folder is noticed and offers Relink, and files that cannot be read are marked in Files instead of being added as empty clips</li>
+          <li>A canceled render stays in the queue to retry, a render cut short by a crash is reported at the next start, and renders too large to encode or save are refused with the reason</li>
+          <li>Effects added to a trimmed clip follow the clip's time, and changing a clip's speed or resizing an animated element keeps its keyframes in place</li>
+          <li>Keys pasted in the Keyframes panel go onto the selected element, and rotating a cropped photo turns it in place</li>
+          <li>Save As asks before replacing a project, a broken earlier version says why it cannot be restored, and the window never reopens larger than the screen</li>
+          <li>Tab moves through the welcome screen and Settings without leaving them, scrolling to the focused control, and the left panel reopens as it was left</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.0.8" date="2026-12-07" type="development">
+      <description>
+        <ul>
+          <li>A new Shader effect runs GLSL typed in its settings, with the picture, time, four animatable sliders and a colour, and names each mistake on its line</li>
+          <li>CinemaDNG runs from cinema cameras play as one clip developed as shot, and a damaged or deleted frame of an image sequence shows the one before it instead of stopping the render</li>
+          <li>Document tabs are part of the header, show unsaved changes with a dot, and follow the pointer when dragged</li>
+          <li>A render stops and names missing footage instead of coming out black, a missing file put back on disk is found by itself, and a project that no longer opens says why and offers its earlier versions</li>
+          <li>Turns made in Files are kept across restarts, turning a cropped photo keeps its crop, and Ctrl+Z and the Undo button take back turns and ratings made in Files</li>
+          <li>A middle-button drag on a timeline clip slips what it shows, and picking a cue or key in the sidebar moves the playhead there</li>
+          <li>Settings › Shortcuts says plainly when a key does nothing, Settings names what needs a restart and can restart, and each Settings page can be reset</li>
+          <li>Names with “&amp;” show whole in menus and buttons, notifications past the third fold into one line, and narrow panels stay readable</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.0.7" date="2026-12-06" type="development">
+      <description>
+        <ul>
+          <li>Several projects open side by side in one window, a tab each, with their own undo; tabs come back at start and move when dragged</li>
+          <li>The new Audio Plugin node runs the VST3 effects installed on the computer, with their settings in the sidebar, heard in the preview and in exports</li>
+          <li>The audio editor works like the timeline: the same keys, menu and selection, a scroll bar, cuts on whole frames when a picture goes with the sound, and one volume and fade line shared with the timeline</li>
+          <li>Settings › Shortcuts asks before taking a key another action uses, lets an action have several keys, can reset them all, and Settings search finds shortcuts by key</li>
+          <li>The Undo button names each step as the menus do, for example “Undo Add Opening.mp4” or “Move 3 Clips”</li>
+          <li>Subtitles: a bigger line no longer moves the other captions, lines a trim took away come back when the clip is lengthened, and a line's colour can be picked over the preview</li>
+          <li>Photos in Files show their names, raws without an embedded preview show the photo, and Backslash switches Before / after</li>
+          <li>Image sequences keep the frame rate they came in at, a paused video no longer keeps the CPU busy, and a project opened through a symbolic link is recognised as the same project</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.0.6" date="2026-12-05" type="development">
+      <description>
+        <ul>
+          <li>Files can cull photos and videos: colour labels and pick or reject flags shared with Lightroom and digiKam, a filter by mark, and a full-window review (F) marked from the keyboard, with 100 % zoom and auto advance</li>
+          <li>From Files, the clips of the selected files can be selected, removed, rendered each to its own file, or given the same effects at once</li>
+          <li>Photos and clips shot sideways or upside down are put right with Rotate Left, Rotate Right and Flip</li>
+          <li>Several selected clips show the effects they share in the sidebar and edit them together, with keyframes at the same moment of each; Add effect adds one to each</li>
+          <li>A single subtitle line can have its own colour, bold, italic and size, kept in exports and subtitle files</li>
+          <li>Auto Subtitles on a page or a lane makes one caption track, and its captions follow their clips as they are moved, cut or deleted</li>
+          <li>Crop's ratio swaps with one button and offers 4:3, and a double-click on a changed setting's name resets it</li>
+          <li>Node cards keep their size when picked, Split A/V keeps sound effects on the sound alone, and the first save of a photo edit offers the photo's name</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.0.5" date="2026-11-30" type="development">
+      <description>
+        <ul>
+          <li>Project versions: every save keeps the previous one, and Save › Versions… restores any of them</li>
+          <li>Photos in Files can be rated with stars and rejected, filtered and sorted by rating; ratings are shared with darktable, digiKam and Lightroom through XMP sidecars</li>
+          <li>New Person Range node: a neural network finds the people in a picture, so an effect can change only them or only the background</li>
+          <li>Numbered image sequences, such as Blender renders, play as one video clip</li>
+          <li>Any animated value can wiggle: a smooth random drift over its keyframes</li>
+          <li>Color Space reads Canon, DJI, Nikon, Leica, Apple, ARRI LogC4, RED and Blackmagic log footage</li>
+          <li>Groups and Linked Copies take wires into their Group Settings, so a meter can drive a setting inside them</li>
+          <li>Subtitle and LUT files can be dropped onto clips, and a Help menu is one click away with F1</li>
+          <li>Emoji are drawn in texts, long texts no longer freeze the window, and wide blurs are much faster</li>
+          <li>Clearer Add effect palette, Export panel and empty Timeline and Keyframes panels; a new video asks for its size in pixels</li>
+          <li>Exports with an effect on top are no longer one frame late, Linked Copies and meter-driven settings show in exports, and H.265 files play on Apple devices</li>
+          <li>Trimming a clip stops at the next one, and fixes to Transform copy and paste, Ctrl+G, Ctrl+A, undo of ratings and many timeline and Files details</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.0.4" date="2026-11-29" type="development">
+      <description>
+        <ul>
+          <li>HDR export: Rec.2100 PQ and HLG at 10 bits, with the right HDR metadata; HDR clips are recognised and can be converted to SDR in one click</li>
+          <li>Presets: save a clip's effects or a group of nodes and add them again anywhere from Add effect or Add node</li>
+          <li>New Pixelate effect, for pixel art or to hide a face or a number plate</li>
+          <li>Export can write every timeline clip to its own file, with its effects</li>
+          <li>A group can show the settings of what it contains, and a Linked Copy can give them its own values</li>
+          <li>Files edited in another application update by themselves, and Open With opens them in the one you choose</li>
+          <li>Recording can save subtitles, including live ones, as .srt or .vtt or inside the file</li>
+          <li>Photos use much less memory: ten 24 megapixel raws on a timeline go from 3.1 GB to 1.2 GB</li>
+          <li>Unreadable videos, pictures and sounds, and projects that cannot be opened or saved, now say why</li>
+          <li>Shapes, texts and pictures can be extended from their start, and dragging the end of a clip against the next one trims it</li>
+          <li>Context menus show the matching keyboard shortcuts; Ctrl+D duplicates and Ctrl+Q quits</li>
+          <li>Keyframes land exactly on their frame, and undo and redo keep the whole selection</li>
+          <li>Fixes to photo masks on cropped photos, Relight when saving, raw white balance, 3D rotation past 180°, fades cut in two, Safe mode saving and one- or two-frame H.265 renders</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.0.3" date="2026-11-28" type="development">
+      <description>
+        <ul>
+          <li>New transitions: fade to black or white, iris, clock and zoom, with any direction and soft edges; the kind can be picked from the transition's menu in the timeline</li>
+          <li>Color Space converts HDR video (PQ, HLG) and camera log footage (V-Log, S-Log3, F-Log, F-Log2, ARRI LogC3), with a Highlights option that rolls them off gently</li>
+          <li>Smooth slow motion: Playback Speed and Time Remapping can create the missing frames by blending or with optical flow</li>
+          <li>Preview proxies: a video finds its proxy by itself (Proxy folder, GoPro and DJI .LRV, Sony SUB) or makes one; exports always use the original</li>
+          <li>Live subtitles: Auto Subtitles on a microphone, camera or screen listens while it plays and shows the words a few seconds after they are said</li>
+          <li>Linked Copy plays a group in several places, each copy with its own timing, and every change to the group shows in all of them</li>
+          <li>Chroma Key can shrink and soften the edge, show the matte, and remove green or blue spill without dulling the subject</li>
+          <li>Export Image can save the same edit on other photos or a whole folder, and save the color correction as a .cube LUT</li>
+          <li>Exported GIFs keep the image's colors and are smaller</li>
+          <li>Sidebar sections have Show in Nodes, and effects can be dropped onto a node's card</li>
+          <li>Adding a time effect to a timeline clip no longer moves it or puts audio and video out of sync</li>
+          <li>Recording with one track per source keeps every source in place and audible in its own file</li>
+          <li>Plasma Studio opens again when the desktop sets a widget style together with a Qt Quick Controls style</li>
+          <li>A huge shape size no longer freezes the application, and many fixes to undo, keyframes, saving, exports and error messages</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.0.2" date="2026-11-27" type="development">
+      <description>
+        <ul>
+          <li>A new setting chooses whether ripple edits close gaps on every lane or only on the lanes of the edited clips; linked video and audio always stay together</li>
+          <li>Live recordings and resized exports use the graphics card (VA-API) again with FFmpeg 8, instead of silently falling back to the CPU</li>
+          <li>Saving an image in a format the system cannot write now names the missing format and suggests PNG or JPEG</li>
+          <li>Effects with their own handles, such as Relight, show them on a photo opened directly as the document</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.0.1" date="2026-08-31" type="development">
+      <description>
+        <p>
+          First development snapshot. The node graph, timeline, vector tools,
+          colour grading nodes, scopes and capture sources are all present but
+          still changing; expect rough edges and project-format churn.
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>

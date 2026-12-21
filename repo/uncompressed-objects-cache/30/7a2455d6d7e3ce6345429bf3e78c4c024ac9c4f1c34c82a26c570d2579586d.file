@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One row of a card: a socket on the card's edge, its name, and for a number
+// or a colour what it currently holds, muted on the far side.
+Item {
+    id: row
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.WireDrag wireDrag
+    required property Studio.GraphWireEdits edits
+    required property Studio.GraphLook look
+    required property var node
+    // A NodePorts row: { key, index, label, flow, connected, spare, param, linked, linkLabel, error, measured }.
+    required property var port
+    // "in" or "out".
+    required property string side
+    readonly property alias socket: socket
+    // An output beside the card's other stream.
+    property bool paired: false
+
+    readonly property bool input: row.side === "in"
+    readonly property bool showsValue: !!row.port.param || !!row.port.measured
+    // The node and the setting it reads: on a group's card, one of what it holds.
+    readonly property var valueNode: row.port.drivesNode ?? row.node
+    readonly property string valueKey: row.port.drivesNode ? row.port.drivesKey : row.port.key
+    readonly property var value: row.showsValue && row.valueNode ? row.valueNode[row.valueKey] : undefined
+    readonly property bool isNumber: !!row.port.param && !!row.valueNode && row.port.flow === "number"
+    // The Canvas it sits on, whose unit and resolution a length reads in.
+    readonly property var page: row.isNumber ? rowPage.page : null
+    // A setting reads as the sidebar writes it: "2.0 s", not the 2000 it is stored as.
+    readonly property var format: row.isNumber && row.page?.unit !== null && row.page?.dpi !== null
+                                  ? Studio.SettingRows.numberFormat(row.valueNode, row.valueKey, row.page) : null
+    function written(v) {
+        if (!row.format || typeof v !== "number" || isNaN(v)) return row.look.formatNumber(v)
+        let unit = row.format.unit || ""
+        let text = Studio.SettingRows.formatNumber(v, row.format)
+        return unit === "" ? text : ["°", "%", "×"].includes(unit) ? text + unit : text + " " + unit
+    }
+
+    // The file of the card wired into an input, which the row is named after.
+    function wiredFile() {
+        let feed = row.input && row.port.connected ? row.edits.feedOf(socket) : null
+        return feed && feed.drawnFrom ? Studio.NodeStyle.fileOf(feed.drawnFrom) : ""
+    }
+
+    implicitHeight: 22
+    width: parent ? parent.width : 0
+
+    Studio.NodePage {
+        id: rowPage
+        manager: row.manager
+        node: row.isNumber ? row.valueNode : null
+    }
+
+    // A spare row reads as a hint: the list's name, fainter, to connect one more.
+    // A name cut short, often a file's as a page names what it shows, keeps its
+    // start and its end, the suffix among them, and is whole on hover.
+    Studio.GraphLabel {
+        id: nameLabel
+        objectName: "socketName"
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: 12
+        anchors.rightMargin: 12
+        horizontalAlignment: row.input || row.showsValue ? Text.AlignLeft : Text.AlignRight
+        text: row.port.label
+        elide: Text.ElideMiddle
+        rightPadding: row.showsValue ? valueLabel.implicitWidth + Kirigami.Units.smallSpacing : 0
+        opacity: row.port.spare ? 0.55 : 1
+        color: Kirigami.Theme.textColor
+
+        HoverHandler { id: nameHover }
+        Controls.ToolTip.text: nameHover.hovered ? [row.port.label, row.wiredFile()].filter(s => s !== "").join("\n") : row.port.label
+        Controls.ToolTip.visible: nameLabel.truncated && nameHover.hovered
+        Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    Studio.GraphLabel {
+        id: valueLabel
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.right: parent.right
+        anchors.rightMargin: 12
+        visible: row.showsValue && row.port.flow === "number"
+        text: row.port.linked ? row.port.linkLabel
+            : row.port.measured ? (typeof row.value === "number" ? row.value.toFixed(2) : "–") : row.written(row.value)
+        color: Kirigami.Theme.disabledTextColor
+        font.features: { "tnum": 1 }
+    }
+
+    Rectangle {
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.right: parent.right
+        anchors.rightMargin: 12
+        visible: row.showsValue && row.port.flow === "color" && !row.port.linked
+        width: 14
+        height: 10
+        radius: 3
+        color: row.value !== undefined ? row.value : "transparent"
+        border.width: 1
+        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+    }
+
+    Studio.GraphSocket {
+        id: socket
+        cards: row.cards
+        wireDrag: row.wireDrag
+        edits: row.edits
+        look: row.look
+        node: row.node
+        key: row.port.key
+        index: row.port.index || 0
+        side: row.side
+        flow: row.port.flow
+        connected: !!row.port.connected
+        error: !!row.port.error
+        spare: !!row.port.spare
+        paired: row.paired
+        drivesNode: row.port.drivesNode ?? null
+        drivesKey: row.port.drivesKey ?? ""
+        x: row.input ? 1 - width / 2 : row.width - 1 - width / 2
+        y: 13 - height / 2
+    }
+}

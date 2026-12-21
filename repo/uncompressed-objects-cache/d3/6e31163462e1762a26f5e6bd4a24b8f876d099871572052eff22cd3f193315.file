@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting AutoSubtitles charactersPerCaption
+ */
+import QtQuick
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+
+// Auto Subtitles' characters per caption: the cues written so far are cut to fit in the same undo step.
+SettingRow {
+    id: root
+
+    readonly property var node: root.sourceItem
+    readonly property var range: root.node ? Studio.JSDocParser.propertyType(root.node, "maxChars") : null
+    // Each node's cues as the drag found them, so dragging back up puts their lines together again.
+    property var dragStart: []
+
+    function setLimit(value) {
+        const nodes = [root.node].concat(root.peers)
+        if (!field.dragging || root.dragStart.length !== nodes.length) root.dragStart = nodes.map(n => n.cueText)
+        // While it listens, what it writes next is cut with the rest.
+        root.manager.setEach(nodes, nodes.map((n, i) => n.job < 0 ? { maxChars: value, cueText: Studio.SubtitleHelper.splitLongCues(root.dragStart[i], value) }
+                                                                  : { maxChars: value }), root.manager.changeText(root.sourceItem, root.propKey))
+    }
+
+    DraggableValueBox {
+        id: field
+        objectName: "charactersPerCaption"
+        Layout.fillWidth: true
+        manager: root.manager
+        from: root.range ? root.range.min : NaN
+        to: root.range ? root.range.max : NaN
+        format: root.node ? Studio.SettingRows.numberFormat(root.node, "maxChars", null) : ({})
+        mixed: Studio.SettingRows.mixed(root.nodes.filter(n => !!n).map(n => n.maxChars))
+        value: root.node ? root.node.maxChars : 0
+        onValueEdited: (newValue) => { if (root.manager && root.node) root.setLimit(Math.round(newValue)) }
+        onDraggingChanged: root.dragStart = []
+        Accessible.name: root.visibleName
+    }
+}

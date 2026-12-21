@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A menu entry that names the key doing the same, where the style shows an
+// Action's shortcut, without binding it: the view's own keys (TimelineKeys,
+// WindowKeys) answer it, under their own conditions, and read the
+// same Keymap, so a key changed in Settings shows here too.
+MenuItem {
+    id: item
+
+    // The Keymap action whose first key is named.
+    property string keyAction: ""
+    readonly property string keyText: item.keyAction ? Studio.Keymap.hint(item.keyAction) : ""
+    // An Action with a shortcut of its own already has it shown.
+    readonly property bool namesKey: item.keyText !== "" && !(item.action && item.action.shortcut)
+
+    readonly property real keySpace: item.namesKey ? keyLabel.implicitWidth + Kirigami.Units.gridUnit : 0
+    leftPadding: item.padding + (item.mirrored ? item.keySpace : 0)
+    rightPadding: item.padding + (item.mirrored ? 0 : item.keySpace)
+
+    Label {
+        id: keyLabel
+        objectName: "menuItemKey"
+        visible: item.namesKey
+        text: item.keyText
+        // Where the style ends an Action's shortcut: a small space and its row's spacing in from the padding.
+        readonly property real inset: item.padding + Kirigami.Units.smallSpacing + (item.contentItem?.spacing ?? 0)
+        x: item.mirrored ? keyLabel.inset : item.width - width - keyLabel.inset
+        y: item.topPadding + (item.availableHeight - height) / 2
+        font: item.font
+        color: Kirigami.Theme.textColor
+    }
+}

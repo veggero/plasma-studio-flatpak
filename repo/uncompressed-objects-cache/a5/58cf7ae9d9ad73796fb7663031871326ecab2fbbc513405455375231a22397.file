@@ -1,0 +1,189 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Where a node's network map comes from (Relight's depth, Person Range's
+// matte), as one status line: the model at work and how long a map takes, or
+// what stands in for it with the offer to fetch what makes it - the model
+// and, where the GPU has no runtime, the one for it - their sizes and
+// licences said up front, or the download under way. What each says is the
+// node's own row's.
+SettingRow {
+    id: root
+    showLabel: false
+
+    readonly property var node: root.sourceItem
+    // The node's DepthMap, and the DepthModels it runs on.
+    property var map: null
+    property var models: null
+    // What the line says: looking for an engine, none can run the model,
+    // nothing to fetch, nothing fetched in a sandbox, the model to fetch
+    // (its name and the plan), and the first map on its way.
+    property string probingText
+    property string cannotRunText
+    property string missingText
+    property string sandboxedText
+    property var downloadText: (name, plan) => ""
+    property string readingText
+    // What it says once the model is here but has not been asked anything yet, if anything.
+    property string idleText
+    // Under it, where the GPU engine would do it faster (its GPUs, the plan).
+    property var fasterText: (gpuKind, plan) => ""
+    readonly property bool downloading: root.models.downloadProgress >= 0
+    readonly property bool usesModel: root.models.installed
+    readonly property var plan: root.models.plan
+    readonly property var offer: root.models.gpuOffer
+    readonly property bool warn: (root.models.probed && !root.models.canRun) || root.models.downloadError !== ""
+
+    function megabytes(bytes) { return i18nc("@item megabytes", "%1 MB", Math.round(bytes / 1e6)) }
+    // "Depth Anything V2 Small (half precision), 50 MB and OpenVINO 2026.4 for Intel GPUs, 59 MB".
+    readonly property string planText: root.plan.map(p => i18nc("@item what, size", "%1, %2", p.name, root.megabytes(p.bytes)))
+                                                .join(i18nc("@item list separator", " and "))
+
+    readonly property string message: {
+        if (!root.models.probed) return root.probingText
+        if (!root.models.canRun) return root.cannotRunText
+        if (root.models.downloadError !== "") return root.models.downloadError
+        if (!root.usesModel) {
+            if (root.plan.length === 0)
+                return root.models.restartNeeded ? root.missingText + " " + root.models.gpuMissing : root.missingText
+            return root.models.sandboxed ? root.sandboxedText : root.downloadText(root.models.modelName, root.planText)
+        }
+        if (root.idleText !== "") return root.idleText
+        if (!root.map || !root.map.hasDepth || root.map.approximate) return root.readingText
+        const res = root.map.resolution
+        return i18nc("@info engine, map size, time", "%1 · %2×%3 · %4 ms", root.map.engine,
+                     res.width, res.height, Math.round(root.map.milliseconds))
+    }
+
+    // Under it: the GPU getting ready for a size, or what would put the network on one.
+    readonly property string detail: {
+        if (!root.usesModel) return ""
+        const preparing = root.models.preparing
+        const onGpu = !!root.map && root.map.engine === root.models.gpuEngine
+        if (preparing.width > 0)
+            return onGpu ? i18n("Preparing the GPU for %1×%2…", preparing.width, preparing.height)
+                         : i18n("Preparing %1 for %2×%3…",
+                                root.models.gpuEngine, preparing.width, preparing.height)
+        if (root.offer.name && root.plan.length > 0)
+            return root.fasterText(root.offer.gpuKind, root.planText)
+        return root.models.gpuMissing
+    }
+
+    SettingLabel {
+        text: root.visibleName
+        Layout.alignment: Qt.AlignTop
+        Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+        verticalAlignment: Text.AlignVCenter
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.minimumHeight: Studio.SettingStyle.fieldHeight
+            visible: !root.downloading
+            spacing: Kirigami.Units.smallSpacing
+
+            Kirigami.Icon {
+                Layout.alignment: Qt.AlignTop
+                Layout.topMargin: 2
+                Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                Layout.preferredHeight: Layout.preferredWidth
+                source: root.warn ? "dialog-warning-symbolic"
+                      : root.usesModel ? (root.map && root.map.busy ? "view-refresh-symbolic" : "emblem-ok-symbolic")
+                      : "download"
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                isMask: true
+            }
+            Label {
+                objectName: "modelStatus"
+                Layout.fillWidth: true
+                // A failed download names a file or a web address, one long
+                // word that would run past the inspector's edge.
+                wrapMode: Text.Wrap
+                font: Kirigami.Theme.smallFont
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                text: root.message
+            }
+        }
+
+        Label {
+            objectName: "modelEngineDetail"
+            Layout.fillWidth: true
+            Layout.leftMargin: Math.round(Kirigami.Units.iconSizes.small * 0.75) + Kirigami.Units.smallSpacing
+            visible: root.detail !== "" && !root.downloading
+            wrapMode: Text.WordWrap
+            font: Kirigami.Theme.smallFont
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+            text: root.detail
+        }
+
+        // The model, the GPU engine or both; each licence a link.
+        Flow {
+            Layout.fillWidth: true
+            visible: !root.downloading && root.models.canRun && root.plan.length > 0
+            spacing: Kirigami.Units.smallSpacing
+            Button {
+                objectName: "modelDownload"
+                text: root.usesModel ? i18nc("@action:button fetch the GPU runtime", "Get GPU Engine")
+                                     : i18nc("@action:button fetch the model", "Download")
+                icon.name: "download"
+                enabled: !root.models.sandboxed
+                onClicked: root.models.download()
+                ToolTip.text: i18n("Download %1", root.planText)
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            Repeater {
+                // A licence once, though two files of a model come under it.
+                model: root.plan.filter((p, i, all) => all.findIndex(q => q.licenceUrl === p.licenceUrl && q.engine === p.engine) === i)
+                Kirigami.UrlButton {
+                    required property var modelData
+                    height: parent.children[0].height
+                    verticalAlignment: Text.AlignVCenter
+                    url: modelData.licenceUrl
+                    text: modelData.engine ? i18nc("@info runtime licence", "Engine: %1", modelData.licence)
+                                           : i18nc("@info model licence", "Model: %1", modelData.licence)
+                    font: Kirigami.Theme.smallFont
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: root.downloading
+            spacing: Kirigami.Units.smallSpacing
+            ProgressBar {
+                Layout.fillWidth: true
+                from: 0
+                to: 1
+                value: Math.max(0, root.models.downloadProgress)
+            }
+            Label {
+                font: Kirigami.Theme.smallFont
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                text: i18n("%1% of %2", Math.round(root.models.downloadProgress * 100), root.megabytes(root.models.downloadSize))
+            }
+            ToolButton {
+                icon.name: "dialog-cancel"
+                display: AbstractButton.IconOnly
+                text: i18nc("@action:button stop the download", "Cancel Download")
+                onClicked: root.models.cancelDownload()
+                ToolTip.text: text
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+    }
+
+    Item { Layout.preferredWidth: Studio.SettingStyle.keyColumnWidth }
+}

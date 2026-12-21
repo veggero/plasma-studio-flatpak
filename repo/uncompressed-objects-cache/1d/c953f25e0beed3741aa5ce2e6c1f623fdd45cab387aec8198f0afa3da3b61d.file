@@ -1,0 +1,84 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// "ease 150 ms": how long a Set or Change takes to arrive, and along which
+// curve; the curve opens the same easing tiles as the Keyframes panel.
+Rectangle {
+    id: chip
+
+    required property var manager
+    // Milliseconds, and the Easing.Type.
+    property real duration: 0
+    property int curve: Easing.InOutQuad
+    signal durationEdited(real ms)
+    signal curveEdited(int curve)
+
+    implicitWidth: row.implicitWidth + Kirigami.Units.smallSpacing * 2
+    implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.5)
+    radius: Kirigami.Units.cornerRadius - 1
+    color: Kirigami.Theme.backgroundColor
+    border.width: 1
+    border.color: Studio.SettingStyle.border(Kirigami.Theme)
+
+    RowLayout {
+        id: row
+        anchors.centerIn: parent
+        spacing: Kirigami.Units.smallSpacing
+
+        AbstractButton {
+            id: curveButton
+            hoverEnabled: true
+            implicitWidth: Math.round(Kirigami.Units.gridUnit * 1.3)
+            implicitHeight: implicitWidth
+            Accessible.name: i18n("Easing curve")
+            ToolTip.text: i18n("Easing curve")
+            ToolTip.visible: hovered && !tiles.visible
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            onClicked: tiles.open()
+            background: Rectangle {
+                radius: 3
+                color: curveButton.hovered || curveButton.visualFocus || tiles.visible ? Qt.alpha(Kirigami.Theme.highlightColor, 0.16) : "transparent"
+            }
+            contentItem: EasingCurve {
+                easing: chip.curve
+                lineWidth: 1.3
+                lineColor: Studio.SettingStyle.muted(Kirigami.Theme)
+            }
+            EasingPopup {
+                id: tiles
+                y: curveButton.height + Kirigami.Units.smallSpacing
+                current: chip.curve
+                span: i18n("%1 ms", Math.round(chip.duration))
+                jumps: false
+                onPicked: (e) => chip.curveEdited(e)
+            }
+        }
+        Label {
+            text: i18nc("@label how a change eases in", "ease")
+            font: Studio.SettingStyle.smallFont
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+        }
+        DraggableValueBox {
+            flat: true
+            implicitWidth: Kirigami.Units.gridUnit * 3.4
+            manager: chip.manager
+            from: 0
+            to: 5000
+            dragSensitivity: 5
+            value: chip.duration
+            format: ({ unit: "ms", decimals: 0 })
+            onValueEdited: (v) => chip.durationEdited(Math.round(v))
+            Accessible.name: i18n("Ease duration")
+            ToolTip.text: i18n("Duration in milliseconds")
+            ToolTip.visible: hovered && !dragging
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+}

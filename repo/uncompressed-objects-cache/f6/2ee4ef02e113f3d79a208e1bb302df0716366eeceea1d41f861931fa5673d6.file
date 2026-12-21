@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Row
+ * @description Lines elements up left to right.
+ * @keywords horizontal line
+ * @typedef {LayoutGrid} LayoutRow
+ * @category Position and Geometry
+ * @icon labplot-edithlayout
+ * @weight 24
+ * @group Layout
+ * @hide columns
+ * @hide rows
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.LayoutGrid {
+    name: "Row"
+    rows: 1
+}

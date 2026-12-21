@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// What the buffer is doing: applied, being typed, or where it fails; what
+// Safe Mode holds back; and where the caret is and how the file is written.
+Rectangle {
+    id: root
+
+    // The first problem, { line, message, script? }, or null.
+    property var error: null
+    property string errorText: ""
+    property bool pending: false
+    // Typed code that compiles, held back over edits made elsewhere.
+    property bool conflicted: false
+    property int disabledCount: 0
+    property bool safeMode: false
+    property int line: 1
+    property int column: 1
+
+    signal errorClicked()
+
+    implicitHeight: 30
+    color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.alternateBackgroundColor, 0.6)
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    readonly property color muted: Qt.alpha(Kirigami.Theme.textColor, 0.66)
+
+    Rectangle {
+        width: parent.width
+        height: 1
+        color: Qt.alpha(Kirigami.Theme.textColor, 0.10)
+    }
+
+    // An item cut short says the whole of it when hovered: a compile error
+    // is often longer than the bar.
+    component StatusItem: RowLayout {
+        property alias icon: glyph.source
+        property alias text: label.text
+        property color tint: Kirigami.Theme.textColor
+        spacing: 5
+        HoverHandler { id: statusHover }
+        ToolTip.visible: statusHover.hovered && label.truncated
+        ToolTip.text: label.text
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        Kirigami.Icon {
+            id: glyph
+            Layout.preferredWidth: 12
+            Layout.preferredHeight: 12
+            visible: source !== ""
+            isMask: true
+            color: parent.tint
+        }
+        Label {
+            id: label
+            font.pointSize: 9
+            color: parent.tint
+            elide: Text.ElideRight
+            Layout.fillWidth: parent.Layout.fillWidth
+        }
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 12
+        anchors.rightMargin: 12
+        spacing: 14
+
+        StatusItem {
+            objectName: "codeStatus"
+            Layout.fillWidth: root.error !== null || root.conflicted
+            icon: root.error ? "dialog-error" : root.conflicted ? "dialog-warning" : root.pending ? "document-edit" : "dialog-ok-apply"
+            tint: root.error ? Kirigami.Theme.negativeTextColor : root.conflicted ? Kirigami.Theme.neutralTextColor
+                : root.pending ? root.muted : Kirigami.Theme.positiveTextColor
+            // A compile error while typing: the document stays as it was until the code compiles.
+            text: root.error ? (root.error.script ? i18n("Script error at line %1: %2", String(root.error.line), root.error.message)
+                                : root.pending ? i18n("Not applied, error at line %1: %2", String(root.error.line), root.error.message || root.errorText)
+                                : i18n("Error at line %1: %2", String(root.error.line), root.error.message || root.errorText))
+                : root.conflicted ? i18n("Not applied, the project changed elsewhere")
+                : root.pending ? i18n("Editing…") : i18n("Applied")
+            TapHandler { onTapped: root.errorClicked() }
+            HoverHandler { cursorShape: root.error || root.conflicted ? Qt.PointingHandCursor : Qt.ArrowCursor }
+        }
+
+        StatusItem {
+            visible: root.disabledCount > 0
+            icon: "security-medium"
+            tint: Kirigami.Theme.neutralTextColor
+            // Scripts, foreign imports and nodes it does not know: not all of them scripts.
+            text: i18np("Safe Mode: %1 part off", "Safe Mode: %1 parts off", root.disabledCount)
+        }
+
+        Item { Layout.fillWidth: root.error === null }
+
+        StatusItem { tint: root.muted; text: i18nc("caret position", "Ln %1, Col %2", root.line, root.column) }
+        StatusItem { tint: root.muted; text: root.safeMode ? i18n("Studio QML (safe subset)") : i18n("Studio QML") }
+        StatusItem { tint: root.muted; text: i18nc("indentation", "Spaces: %1", 4) }
+    }
+}

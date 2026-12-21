@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio
+
+/**
+ * @name Concatenate
+ * @description Plays elements one after another.
+ * @keywords sequence join append
+ * @typedef {Group} Concatenate
+ * @category Video Elements
+ * @icon edit-link
+ * @weight 95
+ * @hide sortByY
+ * @hide passThrough
+ */
+Group {
+    name: "Concatenate"
+
+    t: targets.length > 0 && targets[0] ? targets[0].t : 0
+    contentDuration: Array.from(targets).reduce((sum, el) => sum + (el ? el.duration : 0), 0)
+
+    // Its clock is its parent's, as its `t` is: each target starts where the
+    // ones before it end, counted from `t`.
+    function getOffset(el) {
+        let offset = t
+        for (let target of targets) {
+            if (target === el) return offset
+            offset += target.duration
+        }
+    }
+
+    function mapTimeToElement(time, el) {
+        return time - getOffset(el) + el.t
+    }
+
+    function mapTimeFromElement(time, el) {
+        return time + getOffset(el) - el.t
+    }
+}

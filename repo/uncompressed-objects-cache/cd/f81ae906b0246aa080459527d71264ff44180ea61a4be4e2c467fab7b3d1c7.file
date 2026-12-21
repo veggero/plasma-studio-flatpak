@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One preset in the easing popover: its curve, drawn from the easing itself, and its name.
+AbstractButton {
+    id: tile
+
+    required property Studio.Dopesheet sheet
+    required property int type
+    required property string name
+    required property bool current
+
+    signal chosen()
+
+    implicitHeight: 54
+    hoverEnabled: true
+    onClicked: tile.chosen()
+
+    background: Rectangle {
+        radius: 5
+        color: tile.current ? Qt.alpha(Kirigami.Theme.highlightColor, 0.16)
+             : tile.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : Kirigami.Theme.alternateBackgroundColor
+        border.width: tile.current || tile.hovered ? 1 : 0
+        border.color: tile.current ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.highlightColor, 0.5)
+        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    contentItem: Item {
+        Canvas {
+            width: 40
+            height: 34
+            y: 4
+            anchors.horizontalCenter: parent.horizontalCenter
+            readonly property color ink: tile.current ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+            onInkChanged: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.reset()
+                const pts = tile.sheet.easingSample(tile.type, [], 48)
+                ctx.strokeStyle = ink
+                ctx.lineWidth = 1.6
+                ctx.lineJoin = "round"
+                ctx.beginPath()
+                let last = null
+                for (let i = 0; i < pts.length; i += 2) {
+                    const x = 2 + pts[i] * 36, y = 30 - pts[i + 1] * 26
+                    // Steps rise straight up rather than slanting across a sample.
+                    if (last !== null && Math.abs(y - last) > 3 && tile.type === Studio.Interpolate.Steps) ctx.lineTo(x, last)
+                    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)
+                    last = y
+                }
+                ctx.stroke()
+            }
+        }
+
+        Label {
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 3
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: tile.name
+            font.pointSize: 7.88
+        }
+    }
+}

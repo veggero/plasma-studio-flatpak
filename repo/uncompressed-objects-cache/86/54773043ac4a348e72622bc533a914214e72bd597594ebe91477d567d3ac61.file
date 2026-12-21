@@ -1,0 +1,128 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Text
+ * @description Text as crisp vector outlines.
+ * @keywords title type font caption lettering typewriter
+ * @typedef {Path} Text
+ * @category Vector Graphics
+ * @icon draw-text
+ * @weight 100
+ * @param {string<lines>} text - Text
+ * @param {font} fontFamily - Font
+ * @param {widget} fontStyle - Style
+ * @param {number} fontSize - Font size
+ * @param {number} wrapWidth - Wrap width
+ * @param {combobox<Left,Center,Right,Justify>} textAlign - Alignment
+ * @param {number} letterSpacing - Letter spacing
+ * @param {number} lineHeight - Line height
+ * @param {combobox<None,Typewriter,Fade,Pop,Rise,Blur,Custom>} letterAnimation - Animation
+ * @param {combobox<Letters,Words,Lines>} letterUnit - By
+ * @param {combobox<First to last,Last to first,From the center,Random>} letterOrder - Order
+ * @param {number} shuffleSeed - Seed
+ * @param {number} letterDuration - Duration
+ * @param {slider<0,1>} stagger - Stagger
+ * @param {slider<0,1>} reveal - Reveal
+ * @param {bool} letterCursor - Cursor
+ * @param {slider<0,1>} opacityFrom - Opacity
+ * @param {number} offsetFromX - Offset X
+ * @param {number} offsetFromY - Offset Y
+ * @param {number} scaleFrom - Scale
+ * @param {number} rotationFrom - Rotation
+ * @param {number} blurFrom - Blur
+ * @unit letterSpacing %
+ * @unit lineHeight ×
+ * @unit stagger %
+ * @unit reveal %
+ * @unit blurFrom px
+ * @internal {number} fontWeight - Weight
+ * @internal {bool} italic - Italic
+ * @hide path
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Path {
+    id: root
+
+    property string text: "Text"
+    property string fontFamily: "Sans Serif"
+    // CSS's weight, 100 to 900, and the slant: which of the family's faces is drawn.
+    property int fontWeight: 400
+    property bool italic: false
+    property real fontSize: 32
+    property real wrapWidth: 0
+    property string textAlign: "Left"
+    // Extra space between letters as a share of the size, negative to tighten.
+    property real letterSpacing: 0
+    // The font's own line advance, scaled.
+    property real lineHeight: 1
+
+    // The letters coming in one after another: how, by which unit and in what order,
+    // over how many milliseconds from the text's start, and how far apart they start (0..1).
+    property string letterAnimation: "None"
+    property string letterUnit: "Letters"
+    property string letterOrder: "First to last"
+    property int shuffleSeed: 1
+    property real letterDuration: 1000
+    property real stagger: 0.6
+    // How much of the text is in, 0..1; the lesser of this and the time played decides.
+    property real reveal: 1
+    // A typewriter's cursor, typing and then blinking.
+    property bool letterCursor: true
+    // Where each part of a custom animation comes in from: its opacity, offset in
+    // pixels, scale, rotation in degrees and blur radius.
+    property real opacityFrom: 0
+    property real offsetFromX: 0
+    property real offsetFromY: 0
+    property real scaleFrom: 1
+    property real rotationFrom: 0
+    property real blurFrom: 0
+
+    readonly property var unusedSettings: root.letterAnimation === "None"
+        ? ["letterUnit", "letterOrder", "shuffleSeed", "letterDuration", "stagger", "reveal", "letterCursor",
+           "opacityFrom", "offsetFromX", "offsetFromY", "scaleFrom", "rotationFrom", "blurFrom"]
+        : (root.letterOrder === "Random" ? [] : ["shuffleSeed"])
+            .concat(root.letterAnimation === "Typewriter" ? ["stagger"] : [])
+            .concat(root.letterAnimation === "Typewriter" && root.letterOrder === "First to last" ? [] : ["letterCursor"])
+            .concat(root.letterAnimation === "Custom" ? [] : ["opacityFrom", "offsetFromX", "offsetFromY", "scaleFrom", "rotationFrom", "blurFrom"])
+
+    Studio.LetterAnimation {
+        id: letters
+        text: root.text
+        fontFamily: root.fontFamily
+        fontSize: root.fontSize
+        wrapWidth: root.wrapWidth
+        alignment: root.textAlign
+        letterSpacing: root.letterSpacing
+        lineHeight: root.lineHeight
+        fontWeight: root.fontWeight
+        italic: root.italic
+        style: root.letterAnimation
+        unit: root.letterUnit
+        order: root.letterOrder
+        seed: root.shuffleSeed
+        cursor: root.letterCursor
+        stagger: root.stagger
+        time: root.timestamp - root.t
+        progress: Math.min(root.reveal, root.letterDuration > 0 ? (root.timestamp - root.t) / root.letterDuration : 1)
+        fromOpacity: root.opacityFrom
+        fromX: root.offsetFromX
+        fromY: root.offsetFromY
+        fromScale: root.scaleFrom
+        fromRotation: root.rotationFrom
+        fromBlur: root.blurFrom
+    }
+    parts: letters.parts
+    partStates: letters.states
+
+    path: Studio.SvgHelper.textToPath(text, fontFamily, fontSize, wrapWidth, textAlign, letterSpacing, lineHeight, fontWeight, italic)
+    // Emoji have no outline to come in by: they show once the letters are in.
+    picturesShown: root.letterAnimation === "None" || letters.progress >= 1
+    pictures: Studio.SvgHelper.textPictures(text, fontFamily, fontSize, wrapWidth, textAlign, letterSpacing, lineHeight, fontWeight, italic)
+
+    // Each line's baseline as { x0, x1, y }, in the text's own coordinates.
+    readonly property var baselines: Studio.SvgHelper.textBaselines(text, fontFamily, fontSize, wrapWidth, textAlign,
+                                                                    letterSpacing, lineHeight, fontWeight, italic)
+}

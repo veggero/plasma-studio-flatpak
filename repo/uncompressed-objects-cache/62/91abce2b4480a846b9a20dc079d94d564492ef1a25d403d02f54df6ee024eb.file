@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One socket on a card's edge: a dot in the colour of what flows through it,
+// ringed in the card's own colour. It registers with the canvas so wires can
+// find it, and a press on it starts or picks up a wire.
+Item {
+    id: socket
+
+    required property Studio.GraphCardIndex cards
+    required property Studio.WireDrag wireDrag
+    required property Studio.GraphWireEdits edits
+    required property Studio.GraphLook look
+    required property var node
+    required property string key
+    required property int index
+    // "in" or "out".
+    required property string side
+    required property string flow
+    property bool connected: false
+    property bool error: false
+    // A row that only exists to take a new connection.
+    property bool spare: false
+    // An output beside the card's other stream: its Video and Audio sockets.
+    property bool paired: false
+    // On a group's card, a socket for a setting shown in its Group Settings:
+    // the node and the setting a wire into it drives.
+    property var drivesNode: null
+    property string drivesKey: ""
+    // What a wire into it links: the setting it drives, else its own.
+    readonly property var linksNode: socket.drivesNode ?? socket.node
+    readonly property string linksKey: socket.drivesNode ? socket.drivesKey : socket.key
+
+    readonly property color color: socket.error ? Studio.NodeStyle.errorWire : Studio.NodeStyle.wireColor(socket.flow)
+    readonly property string handle: socket.side + ":" + socket.key + ":" + socket.index
+
+    // While a wire is being dragged: whether this socket would take it, and
+    // whether the wire is snapped to it.
+    readonly property bool candidate: socket.wireDrag.active && socket.wireDrag.accepts(socket)
+    readonly property bool snapped: socket.wireDrag.active && socket.wireDrag.snapTarget === socket
+    readonly property bool refused: socket.wireDrag.active && socket.wireDrag.refused === socket
+    readonly property bool dimmed: socket.wireDrag.active && !socket.candidate && !socket.refused && !socket.wireDrag.isOrigin(socket)
+
+    width: 16
+    height: 16
+
+    // What it takes or gives, as the legend names it: "Visual input".
+    function typeText() {
+        if (socket.side === "out" && socket.paired) return socket.key === "audio" ? i18n("Sound only") : i18n("Picture only")
+        let name = Studio.NodeStyle.flowName(socket.flow)
+        if (socket.side === "in") return name !== "" ? i18n("%1 input", name) : i18n("Input")
+        return name !== "" ? i18n("%1 output", name) : i18n("Output")
+    }
+
+    Component.onCompleted: socket.cards.addSocket(socket)
+    Component.onDestruction: socket.cards.removeSocket(socket)
+    onHandleChanged: socket.cards.addSocket(socket)
+
+    // The halo a candidate wears, grown when the wire snaps in; red on one refusing the wire.
+    Rectangle {
+        anchors.centerIn: parent
+        width: socket.snapped || socket.refused ? 30 : 24
+        height: width
+        radius: width / 2
+        color: socket.refused ? Qt.alpha(Studio.NodeStyle.errorWire, 0.4) : Qt.alpha(socket.color, socket.snapped ? 0.35 : 0.2)
+        opacity: socket.candidate || socket.refused ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        Behavior on width { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutBack } }
+    }
+
+    Rectangle {
+        anchors.centerIn: parent
+        width: 16
+        height: 16
+        radius: 8
+        color: socket.color
+        opacity: socket.dimmed ? 0.25 : 1
+        scale: socket.snapped ? 1.3 : hover.hovered && !socket.wireDrag.active ? 1.2 : 1
+        Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 14
+            height: 14
+            radius: 7
+            color: socket.spare ? socket.look.cardColor : socket.color
+            border.width: 2
+            border.color: socket.look.cardColor
+        }
+    }
+
+    // A generous target: the dot alone is too small to hit.
+    Item {
+        anchors.centerIn: parent
+        width: 22
+        height: 22
+
+        HoverHandler {
+            id: hover
+            cursorShape: Qt.CrossCursor
+        }
+        Controls.ToolTip.visible: hover.hovered && !socket.wireDrag.active
+        Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+        Controls.ToolTip.text: socket.typeText()
+
+        DragHandler {
+            id: pull
+            target: null
+            dragThreshold: 2
+            grabPermissions: PointerHandler.CanTakeOverFromAnything
+            onActiveChanged: {
+                if (pull.active) socket.wireDrag.begin(socket, pull.centroid.scenePosition)
+                else socket.wireDrag.finish()
+            }
+            onCentroidChanged: if (pull.active) socket.wireDrag.move(pull.centroid.scenePosition)
+        }
+
+        // A double-click takes a wire out.
+        TapHandler {
+            onDoubleTapped: socket.edits.disconnectSocket(socket)
+        }
+    }
+}

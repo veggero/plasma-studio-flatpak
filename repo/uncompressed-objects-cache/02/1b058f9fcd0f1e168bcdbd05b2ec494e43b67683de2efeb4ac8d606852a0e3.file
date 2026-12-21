@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Bass and Treble
+ * @description Lifts or cuts the lows and the highs.
+ * @keywords tone shelf eq lows highs
+ * @typedef {AudioEffect} AudioBassTreble
+ * @category Audio Effects
+ * @icon view-media-equalizer
+ * @weight 54
+ * @group Filter
+ * @param {slider<-24, 24>} bass - Bass
+ * @param {slider<-24, 24>} treble - Treble
+ */
+import Studio
+
+AudioEffect {
+    effectName: "basstreble"
+
+    property real bass: 0
+    property real treble: 0
+}

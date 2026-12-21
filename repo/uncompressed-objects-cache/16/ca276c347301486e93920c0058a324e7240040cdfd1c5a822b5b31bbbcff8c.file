@@ -1,0 +1,225 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The Scenes panel's row of cards, and the card that adds one. A card
+// dragged sideways lifts, the others make room, and it settles where it is
+// dropped - which reorders the Scenes node's list.
+Flickable {
+    id: root
+
+    required property var manager
+    required property var scenes
+    required property var sceneList
+    signal picked(int index)
+
+    readonly property int margin: 14
+    readonly property int gap: 12
+    readonly property int step: 156 + root.gap
+
+    // While a card is dragged: which, and the slot it would land in.
+    property int dragFrom: -1
+    property int dropSlot: -1
+
+    contentWidth: root.margin * 2 + root.sceneList.length * root.step + 112
+    contentHeight: height
+    clip: true
+    boundsBehavior: Flickable.StopAtBounds
+    interactive: root.dragFrom < 0
+    ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+
+    // A vertical wheel pans the row sideways, and a touchpad scroll glides on.
+    Studio.ScrollGestures { flickable: root }
+
+    // Where card `index` sits while `dragFrom` is on its way to `dropSlot`.
+    function slotOf(index) {
+        if (root.dragFrom < 0 || index === root.dragFrom) return index
+        if (root.dragFrom < index && index <= root.dropSlot) return index - 1
+        if (root.dropSlot <= index && index < root.dragFrom) return index + 1
+        return index
+    }
+
+    function commitMove() {
+        const from = root.dragFrom, to = root.dropSlot
+        root.dragFrom = root.dropSlot = -1
+        if (from < 0 || to < 0 || from === to || !root.scenes) return
+        let order = Array.from(root.sceneList)
+        order.splice(to, 0, order.splice(from, 1)[0])
+        root.manager.setPortOrder(root.scenes, "targets", order)
+    }
+
+    // A new empty scene the size of the others, named after its place.
+    function addScene() {
+        if (!root.scenes) return
+        const first = root.sceneList[0]
+        root.manager.journal.beginGesture(i18n("Add Scene"))
+        const at = root.manager.layout.nodePosition(root.scenes)
+        const canvas = root.manager.createNode("Canvas", at.x - 360, at.y + 160 * root.sceneList.length)
+        if (canvas) {
+            if (first) {
+                root.manager.setNodeProperty(canvas, "width", first.width)
+                root.manager.setNodeProperty(canvas, "height", first.height)
+            }
+            root.manager.renameNode(canvas, i18n("Scene %1", root.sceneList.length + 1))
+            root.manager.connect(canvas, root.scenes, "targets", root.sceneList.length)
+        }
+        root.manager.journal.endGesture()
+    }
+
+    Repeater {
+        model: root.sceneList.length
+        delegate: Studio.SceneCard {
+            id: card
+            manager: root.manager
+            scene: root.sceneList[index] ?? null
+            live: !!root.scenes && root.scenes.activeScene === index
+            next: !!root.scenes && root.scenes.studioMode && root.scenes.previewScene === index
+            crossing: !!root.scenes && root.scenes.transitioning && root.scenes.outgoing !== card.scene
+            lifted: dragArea.drag.active
+            y: root.margin
+            // Tab reaches each card: Space or Return picks it, as a click does,
+            // and the menu key opens its menu.
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: card.scene ? card.scene.name ?? i18n("Scene %1", card.index + 1) : ""
+            Accessible.description: card.live ? i18n("Live") : card.next ? i18n("Next") : ""
+            Accessible.onPressAction: root.picked(card.index)
+            Keys.onShortcutOverride: (event) => event.accepted = event.modifiers === Qt.NoModifier
+                                                                 && [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter].includes(event.key)
+            Keys.onPressed: (event) => {
+                if (event.modifiers === Qt.NoModifier && [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter].includes(event.key)) root.picked(card.index)
+                else if (Studio.Keymap.matches(event, "menu")) { const menu = sceneMenuLoader.load(); menu.index = card.index; menu.popup(card, 0, card.thumbHeight) }
+                else return
+                event.accepted = true
+            }
+            // The drag moves x itself; the drop hands it back to the slot, and the Behavior settles it there.
+            readonly property real restX: root.margin + root.slotOf(index) * root.step
+            x: restX
+            Behavior on x {
+                enabled: !dragArea.drag.active
+                NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+            }
+
+            MouseArea {
+                id: dragArea
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                drag.target: card
+                // The row must not take a card's drag for a scroll.
+                preventStealing: true
+                drag.axis: Drag.XAxis
+                drag.threshold: Kirigami.Units.gridUnit * 0.5
+                drag.minimumX: root.margin
+                drag.maximumX: root.margin + (root.sceneList.length - 1) * root.step
+                cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                drag.onActiveChanged: {
+                    if (drag.active) { root.dragFrom = card.index; root.dropSlot = card.index }
+                    else {
+                        root.commitMove()
+                        card.x = Qt.binding(() => card.restX)
+                    }
+                }
+                onPositionChanged: if (drag.active) root.dropSlot = Math.max(0, Math.min(root.sceneList.length - 1, Math.round((card.x - root.margin) / root.step)))
+                onClicked: (mouse) => {
+                    if (mouse.button === Qt.RightButton) { const menu = sceneMenuLoader.load(); menu.index = card.index; menu.popup(); return }
+                    root.picked(card.index)
+                }
+                onDoubleClicked: if (root.scenes && root.scenes.studioMode) { root.scenes.previewScene = card.index; root.scenes.take() }
+            }
+        }
+    }
+
+    // Adds a scene: a dashed outline, filled in on hover.
+    AbstractButton {
+        id: addCard
+        x: root.margin + root.sceneList.length * root.step
+        y: root.margin
+        width: 112
+        height: 88
+        hoverEnabled: true
+        visible: !!root.scenes
+        onClicked: root.addScene()
+        Behavior on x { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+        background: Canvas {
+            id: dashes
+            readonly property color stroke: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, addCard.hovered ? 0.5 : 0.28)
+            onStrokeChanged: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.reset()
+                ctx.fillStyle = addCard.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : "transparent"
+                ctx.strokeStyle = stroke
+                ctx.lineWidth = 1.5
+                ctx.setLineDash([4, 3])
+                ctx.beginPath()
+                ctx.roundedRect(0.75, 0.75, width - 1.5, height - 1.5, 6, 6)
+                ctx.fill()
+                ctx.stroke()
+            }
+            Connections { target: addCard; function onHoveredChanged() { dashes.requestPaint() } }
+        }
+        contentItem: RowLayout {
+            spacing: Kirigami.Units.smallSpacing
+            Item { Layout.fillWidth: true }
+            Kirigami.Icon {
+                source: "list-add"
+                color: Kirigami.Theme.disabledTextColor
+                Layout.preferredWidth: Kirigami.Units.iconSizes.small * 0.75
+                Layout.preferredHeight: Layout.preferredWidth
+            }
+            Label {
+                text: i18n("Scene")
+                color: Kirigami.Theme.disabledTextColor
+            }
+            Item { Layout.fillWidth: true }
+        }
+        ToolTip.text: i18n("Add a scene")
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    Studio.MenuLoader {
+        id: sceneMenuLoader
+        sourceComponent: Menu {
+            id: sceneMenu
+            property int index: -1
+            MenuItem {
+                text: i18n("Go Live")
+                icon.name: "media-record"
+                enabled: !!root.scenes && sceneMenu.index !== root.scenes.activeScene
+                onTriggered: root.scenes.switchTo(sceneMenu.index, true)
+            }
+            MenuItem {
+                text: i18n("Cut to It")
+                icon.name: "edit-cut"
+                enabled: !!root.scenes && sceneMenu.index !== root.scenes.activeScene
+                onTriggered: root.scenes.switchTo(sceneMenu.index, false)
+            }
+            MenuItem {
+                text: i18n("Line Up as Next")
+                icon.name: "go-next"
+                enabled: !!root.scenes && root.scenes.studioMode
+                onTriggered: root.scenes.previewScene = sceneMenu.index
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: i18n("Edit Scene")
+                icon.name: "document-edit"
+                onTriggered: { root.manager.activeNode = root.sceneList[sceneMenu.index]; root.manager.selectedNode = root.sceneList[sceneMenu.index] }
+            }
+            MenuItem {
+                text: i18n("Remove from Scenes")
+                icon.name: "list-remove"
+                enabled: root.sceneList.length > 1
+                onTriggered: root.manager.disconnect(root.scenes, "targets", sceneMenu.index)
+            }
+        }
+    }
+}

@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+
+// A small switch at the end of a tree row - the eye, the lock - that fades in
+// when `shown` and keeps its place otherwise, so names never shift under it.
+MouseArea {
+    id: toggle
+
+    property bool shown: false
+    property string iconName
+    property color color: Kirigami.Theme.disabledTextColor
+    property color hoverColor: Kirigami.Theme.highlightColor
+    property string toolTip
+    signal toggled()
+
+    implicitWidth: 16
+    implicitHeight: 16
+    hoverEnabled: true
+    cursorShape: Qt.PointingHandCursor
+    onClicked: toggle.toggled()
+
+    ToolTip.visible: toggle.containsMouse && toggle.toolTip !== ""
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+    ToolTip.text: toggle.toolTip
+
+    Kirigami.Icon {
+        anchors.centerIn: parent
+        width: 14
+        height: 14
+        source: toggle.iconName
+        color: toggle.containsMouse ? toggle.hoverColor : toggle.color
+        isMask: true
+        opacity: toggle.shown || toggle.containsMouse ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+}

@@ -1,0 +1,109 @@
+/**
+ * @edit DropShadow
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// Grab the shadow and throw it: a dashed leader from the centre of what the
+// node decorates to that centre plus (offsetX, offsetY), with the handle at the end.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var shadowNode: editTarget
+    readonly property rect anchorBox: shadowNode ? Qt.rect(shadowNode.x, shadowNode.y, shadowNode.width, shadowNode.height) : Qt.rect(0, 0, 0, 0)
+    readonly property point anchor: Qt.point(anchorBox.x + anchorBox.width / 2, anchorBox.y + anchorBox.height / 2)
+    // The mapping snapshotted for the drag.
+    property var dragFrame: null
+
+    function beginFrame() {
+        dragFrame = { ox: shadowNode ? shadowNode.x : 0, oy: shadowNode ? shadowNode.y : 0, inv: xform.inverted() }
+    }
+
+    function frameToLocal(sx, sy) {
+        if (!dragFrame) return placementToLocal(shadowNode, sx, sy)
+        let e = space.toElement(sx, sy)
+        let l = dragFrame.inv.times(Qt.vector4d(e.x - dragFrame.ox, e.y - dragFrame.oy, 0, 1))
+        return Qt.point(l.x / l.w + dragFrame.ox, l.y / l.w + dragFrame.oy)
+    }
+
+    // The throw, onto the nearest 45-degree direction when `on`.
+    function constrainOffset(dx, dy, on) {
+        if (!on) return Qt.point(dx, dy)
+        let p = Studio.DragConstraints.projectToAxis(dx, dy, Math.PI / 4)
+        return Qt.point(p.x, p.y)
+    }
+
+    function offsetAt(sx, sy, shift) {
+        if (!shadowNode) return Qt.point(0, 0)
+        let p = frameToLocal(sx, sy)
+        return constrainOffset(p.x - anchor.x, p.y - anchor.y, shift === true)
+    }
+
+    readonly property point anchorScreen: shadowNode ? editToScreen(anchor.x, anchor.y) : Qt.point(0, 0)
+    readonly property point handleScreen: shadowNode ? editToScreen(anchor.x + shadowNode.offsetX, anchor.y + shadowNode.offsetY) : Qt.point(0, 0)
+
+    Studio.OverlayShape {
+        visible: tool.shadowNode !== null
+        z: 4
+        ShapePath {
+            strokeColor: palette.highlight
+            strokeWidth: 2
+            strokeStyle: ShapePath.DashLine
+            fillColor: "transparent"
+            startX: tool.anchorScreen.x
+            startY: tool.anchorScreen.y
+            PathLine { x: tool.handleScreen.x; y: tool.handleScreen.y }
+        }
+    }
+
+    Rectangle {
+        visible: tool.shadowNode !== null
+        width: 9
+        height: 9
+        radius: width / 2
+        z: 4
+        x: Math.round(tool.anchorScreen.x - width / 2)
+        y: Math.round(tool.anchorScreen.y - height / 2)
+        color: "transparent"
+        border.color: palette.highlight
+        border.width: 2
+    }
+
+    // Filled with the shadow's own colour at its opacity over a base disc.
+    DragHandle {
+        tool: tool
+        visible: tool.shadowNode !== null
+        pos: tool.handleScreen
+        editText: i18n("Move Shadow")
+        began: () => tool.beginFrame()
+        ended: () => tool.dragFrame = null
+        dragged: (p, mods) => {
+            let o = tool.offsetAt(p.x, p.y, (mods & Qt.ShiftModifier) !== 0)
+            tool.setProp(tool.shadowNode, "offsetX", o.x)
+            tool.setProp(tool.shadowNode, "offsetY", o.y)
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 16
+            height: 16
+            radius: width / 2
+            color: palette.base
+            border.color: palette.highlight
+            border.width: 2
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 3
+                radius: width / 2
+                color: tool.shadowNode ? tool.shadowNode.shadowColor : palette.text
+                opacity: tool.shadowNode ? tool.shadowNode.shadowOpacity : 1
+            }
+        }
+    }
+}

@@ -1,0 +1,83 @@
+/**
+ * @edit Vignette
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// A Vignette on the picture: its centre, and two rings, where the darkening
+// starts and where it is full. The rings take the frame's shape, as the shader does.
+CenterEditTool {
+    id: editor
+
+    centerEditText: i18n("Move Vignette Center")
+    readonly property var vignette: editTarget
+
+    // The point `v` across the frame from the centre, along x (u) or y.
+    function along(v, onY) {
+        let c = centerPoint()
+        return onY ? editToScreen(c.x, c.y + v * frame.height) : editToScreen(c.x + v * frame.width, c.y)
+    }
+
+    // The ring at distance `v`, through 64 points of the frame-shaped ellipse.
+    function ringPath(v) {
+        if (!vignette || !(v > 0)) return ""
+        let c = centerScreen, a = along(v, false), b = along(v, true), out = ""
+        for (let i = 0; i <= 64; ++i) {
+            let t = i / 64 * 2 * Math.PI, ct = Math.cos(t), st = Math.sin(t)
+            out += (i ? " L " : "M ") + (c.x + (a.x - c.x) * ct + (b.x - c.x) * st) + " " + (c.y + (a.y - c.y) * ct + (b.y - c.y) * st)
+        }
+        return out + " Z"
+    }
+
+    // How far a screen point is from the centre, in the shader's frame-relative units.
+    function distanceAt(sx, sy) {
+        let p = editToLocal(sx, sy), c = centerPoint()
+        return Math.hypot((p.x - c.x) / Math.max(1e-9, frame.width), (p.y - c.y) / Math.max(1e-9, frame.height))
+    }
+
+    readonly property real innerRing: vignette ? vignette.radius : 0
+    readonly property real outerRing: vignette ? vignette.radius + vignette.falloff : 0
+
+    Studio.OverlayShape {
+        visible: editor.vignette !== null
+        z: 4
+        ShapePath {
+            strokeColor: palette.highlight
+            strokeWidth: 1
+            fillColor: "transparent"
+            PathSvg { path: editor.ringPath(editor.innerRing) }
+        }
+        ShapePath {
+            strokeColor: palette.highlight
+            strokeWidth: 1.5
+            fillColor: "transparent"
+            PathSvg { path: editor.ringPath(editor.outerRing) }
+        }
+    }
+
+    DragHandle {
+        tool: editor
+        visible: editor.vignette !== null
+        pos: editor.along(editor.innerRing, false)
+        editText: i18n("Change Vignette Radius")
+        dragged: p => editor.setProp(editor.vignette, "radius", editor.clamp01(editor.distanceAt(p.x, p.y)))
+
+        Rectangle { anchors.centerIn: parent; width: 12; height: 12; radius: width / 2; color: palette.base; border.color: palette.highlight; border.width: 2 }
+    }
+
+    DragHandle {
+        tool: editor
+        visible: editor.vignette !== null
+        pos: editor.along(editor.outerRing, false)
+        editText: i18n("Change Vignette Falloff")
+        dragged: p => editor.setProp(editor.vignette, "falloff", editor.clamp01(editor.distanceAt(p.x, p.y) - editor.vignette.radius))
+
+        Rectangle { anchors.centerIn: parent; width: 12; height: 12; radius: width / 2; color: palette.highlight; border.color: palette.base; border.width: 2 }
+    }
+}

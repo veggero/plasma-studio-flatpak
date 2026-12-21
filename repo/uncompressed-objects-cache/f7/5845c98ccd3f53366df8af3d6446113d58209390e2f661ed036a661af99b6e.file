@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Shape
+ * @description Base for the solids a 3D scene is built from - a size in pixels and a color wrapped around a mesh 100 units across.
+ * @typedef {Object3D} Shape3D
+ * @param {color} color - Color
+ * @param {number} sizeX - Width
+ * @param {number} sizeY - Height
+ * @param {number} sizeZ - Depth
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Object3D {
+    id: root
+
+    // Which built-in mesh this is, or the mesh built for it in its place, the
+    // same 100 units across. Set by the concrete node.
+    property string builtin: "#Cube"
+    property var geometry: null
+
+    // A solid with no far face, so it is drawn in the pass that blends.
+    property bool flat: false
+
+    property color color: "#3daee9"
+    property real sizeX: 200
+    property real sizeY: 200
+    property real sizeZ: 200
+
+    // Every built-in mesh is 100 units across. A zero depth would make the
+    // transform singular and take the normals with it.
+    shapes: [root.mesh({
+        mesh: root.geometry ? "" : root.builtin,
+        geometry: root.geometry,
+        meshScale: Qt.vector3d(root.sizeX, root.sizeY, Math.max(1, root.sizeZ)).times(1 / 100),
+        flat: root.flat,
+        color: root.color
+    })]
+}

@@ -1,0 +1,426 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// How the welcome screen makes a document: from a template and one of its
+// presets, around a file, from the sample, or by opening a project. Holds the
+// page being set up while a template's presets are open.
+QtObject {
+    id: root
+
+    required property var manager
+    // The window's document: asked before it is replaced, and told what took its place.
+    property Studio.DocumentSession session: null
+    // A window holding documents side by side: a function (make) that puts
+    // what is made while this one has something in it in a document of its
+    // own beside it, shows that and runs `make` there; and one (file) that
+    // shows the document already open from `file`, false when none is. Null
+    // in a window of one document, which is replaced as asked.
+    property var beside: null
+    property var showOpen: null
+    // Which panels the window should open around this document, { global, left,
+    // bottom, right }, or null for a document that keeps what the window had.
+    property var startupViews: null
+
+    // Emitted once the window has the document asked for, however it got one.
+    signal documentReady()
+
+    readonly property Studio.ProjectTypes catalog: Studio.ProjectTypes {}
+    readonly property var types: root.catalog.types.concat(Studio.UserTemplates.templates.length > 0 ? [root.yourTemplates] : [])
+    // The templates saved from the user's projects, as a type each preset of which opens a copy of one.
+    readonly property var yourTemplates: ({
+        id: "yours", label: i18n("Your templates"), art: "empty", icon: "bookmarks",
+        line: i18np("%1 template", "%1 templates", Studio.UserTemplates.templates.length),
+        blurb: i18n("Saved from your own projects."), pageColor: "#ffffff", fps: 0, ready: true, nodes: [], views: null,
+        groups: [{ label: i18n("Start from"), presets: Studio.UserTemplates.templates }]
+    })
+    property int currentType: 0
+    // A template of the user's removed takes its type with it once it is the
+    // last; a pick past the end of the list goes to its new last.
+    onTypesChanged: if (root.currentType >= root.types.length) root.chooseType(0)
+    onPresetsChanged: if (root.currentPreset >= root.presets.length) root.choosePreset(root.presets.length - 1)
+    readonly property var currentTypeData: root.types[root.currentType]
+    readonly property bool pageless: root.currentTypeData.pageless === true
+    // Whether each preset is a finished document to open a copy of.
+    readonly property bool ready: root.currentTypeData.ready === true
+    // What a pageless type asks for instead of a size, or null.
+    readonly property var opens: root.currentTypeData.opens || null
+    readonly property string samples: "qrc:/samples/"
+
+    // The current type's presets flattened, and grouped with their flat index.
+    readonly property var presets: [].concat(...root.currentTypeData.groups.map(g => g.presets))
+    readonly property var presetGroups: root.catalog.presetGroups(root.currentTypeData)
+
+    // The page in pixels; `unit` and `dpi` are the lens the size fields read it through.
+    property int pageW: 1920
+    property int pageH: 1080
+    property color pageColor: "#000000"
+    // Index into `presets`, or -1 once the size has been typed by hand.
+    property int currentPreset: 0
+    property string unit: "px"
+    property real dpi: 300
+    property real fps: 30
+    readonly property bool physical: root.unit !== "px"
+    // Tenths for the units where a page is not a whole number of them (29.7 cm, 8.5 in).
+    readonly property int sizeFactor: (root.unit === "cm" || root.unit === "in") ? 10 : 1
+    // The size as last chosen or typed, in the unit it was given in. The pixels are what it
+    // comes to, rounded, so read back from them a resolution typed digit by digit (1, 15,
+    // 150 DPI) shrank an A4 page to 203 mm, and 2 mm typed at 10 DPI turned into 3 mm.
+    property real givenW: 1920
+    property real givenH: 1080
+    property string givenUnit: "px"
+    readonly property real displayW: root.shown(root.givenW, root.pageW)
+    readonly property real displayH: root.shown(root.givenH, root.pageH)
+    function shown(given, px) {
+        return root.givenUnit === root.unit && root.catalog.toPx(given, root.unit, root.dpi) === px
+            ? given : root.catalog.fromPx(px, root.unit, root.dpi)
+    }
+    function give(w, h) {
+        root.givenW = w
+        root.givenH = h
+        root.givenUnit = root.unit
+    }
+
+    function chooseType(index) {
+        if (index < 0 || index >= root.types.length) return
+        root.currentType = index
+        let t = root.types[index]
+        root.pageColor = t.pageColor
+        root.fps = t.fps > 0 ? t.fps : root.fps
+        root.choosePreset(0)
+        root.takeDefaults(t)
+    }
+
+    // What the Settings window asks of a new timed project: its frame rate, and a video's size.
+    function takeDefaults(t) {
+        let w = Studio.AppSettings.newWidth, h = Studio.AppSettings.newHeight
+        if (t.takesNewSize && w > 0 && h > 0) {
+            let match = root.presets.findIndex(p => !p.unit && p.w === w && p.h === h && !p.fps)
+            if (match >= 0) root.choosePreset(match)
+            else root.setPageSize(w, h)
+        }
+        // After the size, whose preset brings a rate of its own.
+        if (t.fps > 0 && Studio.AppSettings.newFps > 0) root.fps = Studio.AppSettings.newFps
+    }
+
+    function choosePreset(index) {
+        let p = root.presets[index]
+        if (!p) { root.currentPreset = -1; return }
+        root.currentPreset = index
+        root.unit = p.unit || "px"
+        root.dpi = p.dpi || 300
+        root.pageW = root.catalog.toPx(p.w, root.unit, root.dpi)
+        root.pageH = root.catalog.toPx(p.h, root.unit, root.dpi)
+        // A template of a document with no page has no size of its own.
+        if (p.w > 0 && p.h > 0) root.give(p.w, p.h)
+        // A size without a rate of its own keeps the one Settings asks of new projects:
+        // picking the first size again, as focusing its tile does, must not undo it.
+        let t = root.currentTypeData
+        root.fps = p.fps || (t.fps > 0 ? (Studio.AppSettings.newFps > 0 ? Studio.AppSettings.newFps : t.fps) : root.fps)
+    }
+
+    function setPageSize(w, h) {
+        root.currentPreset = -1
+        root.pageW = w
+        root.pageH = h
+    }
+
+    function setDisplaySize(w, h) {
+        root.setPageSize(root.catalog.toPx(w, root.unit, root.dpi), root.catalog.toPx(h, root.unit, root.dpi))
+        root.give(w, h)
+    }
+
+    // Keeps the page its physical size and moves the pixel count.
+    function setDpi(value) {
+        let w = root.displayW, h = root.displayH
+        root.dpi = value
+        root.currentPreset = -1
+        root.pageW = root.catalog.toPx(w, root.unit, value)
+        root.pageH = root.catalog.toPx(h, root.unit, value)
+        root.give(w, h)
+    }
+
+    function setUnit(value) { root.unit = value }
+
+    function allowedToReplace(proceed) {
+        if (root.beside && root.session && root.session.hasDocument) {
+            root.beside(proceed)
+            return false
+        }
+        return !root.session || root.session.mayReplace(proceed)
+    }
+
+    // The document just made is the window's, with no file of its own yet;
+    // `title` is what it goes by until saved, "Untitled" when not given.
+    function made(title) {
+        if (root.session) root.session.adopt(title ?? "")
+        root.documentReady()
+    }
+
+    // Clears the window's document, so a new one starts from nothing.
+    readonly property string emptyDocument: "import QtQuick as QQ\nimport Studio\nQQ.Item {}\n"
+    function resetDocument() { root.manager.newDocument(root.emptyDocument) }
+
+    // Nothing at all: a page is created around the first thing dropped in.
+    function createEmpty() {
+        if (!root.allowedToReplace(() => root.createEmpty())) return
+        root.resetDocument()
+        root.startupViews = null
+        root.made()
+    }
+
+    // The page first, then the type's nodes on it; the result is the starting
+    // point, not an edit to undo out of.
+    function createDocument(title = "") {
+        let type = root.currentTypeData
+        if (root.ready) return root.openSample(root.presets[Math.max(0, root.currentPreset)].file, type.views, title)
+        if (!root.allowedToReplace(() => root.createDocument())) return
+        root.resetDocument()
+        root.startupViews = type.views
+        if (!type.pageless) {
+            let canvas = root.manager.createNode("Canvas", 100, 100)
+            if (!canvas) return
+            root.manager.setNodeProperty(canvas, "width", root.pageW)
+            root.manager.setNodeProperty(canvas, "height", root.pageH)
+            root.manager.setNodeProperty(canvas, "pageColor", root.pageColor)
+            root.manager.setNodeProperty(canvas, "unit", root.unit)
+            root.manager.setNodeProperty(canvas, "dpi", root.dpi)
+            if (type.newElements) root.manager.setNodeProperty(canvas, "newElements", type.newElements)
+            if (type.guides) root.manager.setNodeProperty(canvas, "guides", root.catalog.guidesFor(type.guides, root.pageW, root.pageH, root.dpi))
+            root.manager.selectedNode = canvas
+            root.manager.activeNode = canvas
+            // Each reads the page: an output added selects itself.
+            for (let comp of type.nodes) {
+                root.manager.selectedNode = canvas
+                let node = root.manager.addEffect(comp)
+                if (node && type.fps > 0 && node.fps !== undefined) root.manager.setNodeProperty(node, "fps", root.fps)
+                // A render starts on what any phone or browser plays, where that keeps the page's size.
+                const share = Studio.ExportFormats.preset("share").values
+                if (node && comp === "Render" && Math.min(root.pageW, root.pageH) <= share.sizeCap)
+                    for (const [key, value] of Object.entries(share)) root.manager.setNodeProperty(node, key, value)
+            }
+            root.manager.selectedNode = canvas
+            if (type.scene === true) root.buildStartingScene(canvas)
+        }
+        root.manager.clearUndoStack()
+        root.made()
+    }
+
+    // A 3D document starts as a cube, an angled light and a sky, wired into one camera.
+    function buildStartingScene(canvas) {
+        let mgr = root.manager
+        let cam = mgr.createNode("Camera3D", 560, 160)
+        if (!cam) return
+        mgr.setNodeProperty(cam, "width", root.pageW)
+        mgr.setNodeProperty(cam, "height", root.pageH)
+        let cube = mgr.createNode("Cube3D", 120, 60)
+        let light = mgr.createNode("DirectionalLight3D", 120, 220)
+        let aim = mgr.createNode("Transform3D", 340, 220)
+        mgr.connect(light, aim, "target", 0)
+        mgr.setNodeProperty(aim, "rotationX", -35)
+        mgr.setNodeProperty(aim, "rotationY", -35)
+        mgr.setNodeProperty(light, "ambient", 0.35)
+        let world = mgr.createNode("Environment3D", 120, 380)
+        mgr.connect(cube, cam, "targets", 0)
+        mgr.connect(aim, cam, "targets", 1)
+        mgr.connect(world, cam, "targets", 2)
+        mgr.connect(cam, canvas, "targets", 0)
+        mgr.selectedNode = cube
+        mgr.activeNode = canvas
+    }
+
+    // An audio document opens anything as a sound, a video in it included.
+    function nodeKindFor(fileUrl) {
+        // Looked into: a sound file holding only a picture is the video it is.
+        let kind = Studio.MediaResolver.nodeTypeFor(String(fileUrl), true)
+        if (kind !== "RawImage" && root.opens && root.opens.kind === "audio") return "Audio"
+        return kind === "Video" || kind === "RawImage" || kind === "Audio" ? kind : "Image"
+    }
+
+    // A project opens as a project; anything else picks the type from the file.
+    function openAnything(fileUrl) { root.openAll([fileUrl]) }
+
+    // Of several files, a project opens alone; the rest start one document.
+    function openAll(fileUrls) {
+        let files = Array.from(fileUrls, String)
+        let project = files.find(f => f.toLowerCase().endsWith(".qml"))
+        if (project) root.openDocument(project)
+        else root.openMediaAsDocument(files)
+    }
+
+    // The type a document made around a file of `kind` is: footage a video, a sound
+    // a podcast, anything else a photo.
+    function typeIdFor(kind) { return kind === "Video" ? "video" : kind === "Audio" ? "audio" : "photo" }
+
+    // What Ctrl+O and a drop do with files that are not a project: the first it can open picks the type.
+    function openMediaAsDocument(fileUrls) {
+        // None it can open: said by startWithFiles, and the type stays as it was.
+        const first = Array.from(fileUrls, String).find(f => Studio.MediaResolver.nodeTypeFor(f) !== "")
+        if (!first) return root.startWithFiles(fileUrls)
+        root.chooseType(root.catalog.typeIndexOf(root.typeIdFor(Studio.MediaResolver.nodeTypeFor(first, true))))
+        root.startWithFiles(fileUrls)
+    }
+
+    function startWithFile(fileUrl) { root.startWithFiles([fileUrl]) }
+
+    // Footage goes into a group, so a cut has somewhere to put its second half,
+    // and the files after it follow it on the lanes: the group is what is shown,
+    // its clips on the timeline. A sound is opened on its own, in the audio
+    // editor. A photo is the document itself, the files after it wait in the
+    // bin, and a page appears around it on the next drop.
+    function startWithFiles(fileUrls) {
+        const named = Array.from(fileUrls, String).filter(f => f !== "")
+        let files = named.filter(f => Studio.MediaResolver.nodeTypeFor(f) !== "")
+        // Said as a drop on the timeline says it, rather than nothing happening.
+        const skipped = named.filter(f => !files.includes(f)).map(f => Studio.MediaResolver.fileName(f))
+        if (skipped.length > 0)
+            Studio.AppNotifier.warning(i18np("%1 file was not added", "%1 files were not added", skipped.length),
+                                       i18np("Plasma Studio cannot open this kind of file: %2", "Plasma Studio cannot open these kinds of files: %2",
+                                             skipped.length, skipped.join(", ")))
+        // Files that are there but cannot be read are said so, and left out:
+        // none left, nothing is made of them.
+        files = files.filter(f => {
+            const why = Studio.MediaResolver.readError(f)
+            if (why !== "") Studio.AppNotifier.unreadableFile(Studio.MediaResolver.localPath(f), why)
+            return why === ""
+        })
+        if (files.length === 0) return
+        if (!root.allowedToReplace(() => root.startWithFiles(files))) return
+        root.resetDocument()
+        root.startupViews = root.currentTypeData.views
+        let kind = root.nodeKindFor(files[0])
+        if (kind === "Image" && root.startWithDrawing(files[0], files.slice(1))) return
+        let node = root.manager.createNode(kind, 100, 100)
+        if (!node) return
+        root.manager.setNodeProperty(node, "source", files[0])
+        let top = node
+        if (kind === "Audio" || kind === "Video") {
+            top = root.manager.createNode("Group", 0, 0)
+            root.manager.connect(node, top, "targets", 0)
+            root.manager.layout.placeAfter(top, node)
+            root.lineUp(top, node, files.slice(1))
+        } else {
+            files.slice(1).forEach(f => root.toBin(f))
+        }
+        // What the document shows, and has picked, as a template's page is.
+        const shown = kind === "Audio" ? node : top
+        root.manager.activeNode = shown
+        // The way out a template of the file's kind starts with, on what it holds:
+        // a render of the cut, at the clips' own frame rate; of a recording, a
+        // podcast of the whole programme; an export of the photo.
+        const type = root.catalog.types[root.catalog.typeIndexOf(root.typeIdFor(kind))]
+        for (const comp of type.nodes) {
+            root.manager.selectedNode = top
+            let out = root.manager.addEffect(comp)
+            if (out && out.matchSourceFps !== undefined) root.manager.setNodeProperty(out, "matchSourceFps", true)
+            if (out && comp === "Render" && type.renderPreset)
+                for (const [key, value] of Object.entries(Studio.ExportFormats.preset(type.renderPreset).values)) root.manager.setNodeProperty(out, key, value)
+        }
+        root.manager.selectedNode = shown
+        root.manager.clearUndoStack()
+        root.made()
+    }
+
+    // An SVG as a page of its own size holding the nodes it draws, `rest` waiting
+    // in the bin; false when it holds no drawing.
+    function startWithDrawing(fileUrl, rest) {
+        let code = Studio.SvgImport.isSvgFile(String(fileUrl)) ? Studio.SvgImport.documentFor(String(fileUrl)) : ""
+        if (code === "" || root.manager.newDocument(code) !== "") return false
+        rest.forEach(f => root.toBin(f))
+        root.manager.clearUndoStack()
+        root.made()
+        return true
+    }
+
+    // The lanes of a document being started, which lineUp() lays its files out on.
+    readonly property Studio.TimelineTracks startTracks: Studio.TimelineTracks {}
+    readonly property Studio.TimelineEdits startEdits: Studio.TimelineEdits {
+        manager: root.manager
+        tracks: root.startTracks
+        frameStep: root.fps > 0 ? 1000 / root.fps : 0
+    }
+
+    // `files` one after another on `group`'s lanes, from the end of `first`.
+    function lineUp(group, first, files) {
+        if (files.length === 0) return
+        root.startTracks.groupItem = group
+        root.startTracks.rebuild()
+        let landed = root.startEdits.landing(first)
+        for (const f of files) {
+            let node = root.manager.createNode(root.nodeKindFor(f), 100, 100)
+            if (!node) continue
+            root.manager.setNodeProperty(node, "source", f)
+            landed = root.startEdits.dropNode(node, landed.end ?? 0, landed.lane ?? 0)
+        }
+        root.startTracks.groupItem = null
+    }
+
+    // A file in the project used nowhere yet, as a bin drop leaves it.
+    function toBin(file) {
+        const at = root.manager.layout.asideSpot()
+        let node = root.manager.createNode(root.nodeKindFor(file), at.x, at.y)
+        if (node) root.manager.setNodeProperty(node, "source", file)
+    }
+
+    // Opened as a copy: with no path of its own, Ctrl+S asks where to save.
+    // `name` is a sample's, or a user template's URL; `title` what the copy
+    // goes by until saved, as the Learn page's sample does.
+    function openSample(name = "SampleProject.qml", views = null, title = "") {
+        if (!root.allowedToReplace(() => root.openSample(name, views, title))) return
+        if (!root.manager.load(String(name).includes("://") ? name : root.samples + name)) return
+        root.startupViews = views
+        root.made(title)
+    }
+
+    // A preset of a ready template, by the sample it opens, going by `title` until saved.
+    function openTemplate(typeId, file, title = "") {
+        root.chooseType(root.catalog.typeIndexOf(typeId))
+        root.choosePreset(root.presets.findIndex(p => p.file === file))
+        root.createDocument(title)
+    }
+
+    function openDocument(fileUrl) {
+        if (root.showOpen && root.showOpen(fileUrl)) {
+            root.startupViews = null
+            root.documentReady()
+            return
+        }
+        // A file that is gone fails to open without first asking to put the open document away.
+        if (Studio.FileSaver.exists(fileUrl) && !root.allowedToReplace(() => root.openDocument(fileUrl))) return
+        if (!root.session.open(fileUrl)) return
+        root.startupViews = null
+        root.documentReady()
+    }
+
+    // An earlier version of the project at `document` (one that would not
+    // open), opened in its place and unsaved; into its own document when it
+    // is open already. Whether it opened, as far as is known now: a question
+    // asked first answers later.
+    function openVersion(version, document) {
+        if (root.showOpen && root.showOpen(document)) {
+            if (!root.session.restoreVersion(version)) return false
+            root.startupViews = null
+            root.documentReady()
+            return true
+        }
+        let opened = false
+        if (!root.allowedToReplace(() => opened = root.openVersion(version, document))) return opened
+        if (!root.session.openVersion(version, document)) return false
+        root.startupViews = null
+        root.documentReady()
+        return true
+    }
+
+    // Work a crash left unsaved, { recovery, document }, in place of the document.
+    function restore(entry) {
+        if (!root.allowedToReplace(() => root.restore(entry))) return
+        if (!root.session.restore(entry.recovery, entry.document)) return
+        root.startupViews = null
+        root.documentReady()
+    }
+
+    Component.onCompleted: root.chooseType(0)
+}

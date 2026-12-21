@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// An input port: the dot a settings row wears for a link; a double-tap takes the link out.
+Rectangle {
+    id: root
+    width: 12; height: 12; radius: 6
+    color: Kirigami.Theme.negativeTextColor
+    border.width: 1
+    border.color: Kirigami.Theme.disabledTextColor
+
+    required property var manager
+    required property var targetNode
+    required property string portKey
+    required property int portIndex
+
+    TapHandler {
+        onTapped: if (tapCount === 2) manager.disconnect(targetNode, portKey, portIndex)
+    }
+}

@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name UV Transform
+ * @description Tiles, slides and turns the pictures on a 3D object.
+ * @keywords tiling offset texture coordinates
+ * @typedef {Object3D} UvTransform3D
+ * @category 3D
+ * @icon transform-crop
+ * @weight 25
+ * @param {Object3D} target - Object
+ * @param {number} tileU - Tiles across
+ * @param {number} tileV - Tiles down
+ * @param {number} offsetU - Offset across
+ * @param {number} offsetV - Offset down
+ * @param {number} turn - Turn
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Modifier3D {
+    id: root
+
+    property real tileU: 1
+    property real tileV: 1
+    property real offsetU: 0
+    property real offsetV: 0
+    property real turn: 0
+
+    shapes: root.target ? Studio.Placement3D.repainted(root.target.shapes, {
+        uv: { scaleU: root.tileU, scaleV: root.tileV,
+              offsetU: root.offsetU, offsetV: root.offsetV, turn: root.turn }
+    }) : []
+}

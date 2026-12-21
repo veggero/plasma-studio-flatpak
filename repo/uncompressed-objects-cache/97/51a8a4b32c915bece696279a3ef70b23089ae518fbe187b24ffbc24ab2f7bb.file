@@ -1,0 +1,189 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// The hardware the application renders and decodes with, and how much
+// memory and disk it may keep.
+SettingsPage {
+    id: root
+
+    // The GPUs as combo entries; with several, the first is "whatever the system picks".
+    readonly property var gpus: Studio.SystemInfo.gpus
+    readonly property var gpuChoices: {
+        let own = root.gpus.map(g => ({ id: g.id, driver: g.driver, text: i18nc("GPU name · graphics API", "%1 · %2", g.name, "OpenGL") }))
+        if (own.length === 1) return [{ id: "", driver: "", text: own[0].text }]
+        return [{ id: "", driver: "", text: i18n("System default · OpenGL") }].concat(own)
+    }
+
+    title: i18n("Performance")
+    defaultsOf: "performance"
+
+    SettingsSection {
+        title: i18n("Rendering")
+
+        SettingsRow {
+            text: i18n("GPU")
+            keywords: i18nc("words the Settings search finds GPU by", "graphics card opengl")
+            ComboBox {
+                Layout.preferredWidth: 280
+                model: root.gpuChoices
+                textRole: "text"
+                currentIndex: Math.max(0, root.gpuChoices.findIndex(g => g.id === Studio.AppSettings.gpu))
+                onActivated: {
+                    let choice = root.gpuChoices[currentIndex]
+                    if (choice.id === Studio.AppSettings.gpu) return
+                    Studio.AppSettings.gpu = choice.id
+                    Studio.AppSettings.gpuDriver = choice.driver
+                }
+                ToolTip.visible: hovered && root.gpuChoices.length > 1
+                ToolTip.text: i18n("Applies after a restart")
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+        SettingsRow {
+            text: i18n("Depth estimation")
+            description: i18n("For Relight, Person Range and Object Range")
+            ComboBox {
+                id: depthBox
+                objectName: "depthEngineBox"
+                Layout.preferredWidth: 280
+                readonly property var choices: Studio.DepthModels.engines
+                model: choices
+                textRole: "text"
+                enabled: choices.length > 0
+                displayText: choices.length ? currentText : i18n("Looking for runtimes…")
+                currentIndex: Math.max(0, choices.findIndex(c => c.id === Studio.AppSettings.depthEngine))
+                onActivated: Studio.AppSettings.depthEngine = choices[currentIndex].id
+                // The models follow it, also as Reset All puts it back.
+                Connections {
+                    target: Studio.AppSettings
+                    function onDepthEngineChanged() {
+                        Studio.DepthModels.preferredEngine = Studio.AppSettings.depthEngine
+                        Studio.PersonModels.preferredEngine = Studio.AppSettings.depthEngine
+                        Studio.ObjectModels.preferredEngine = Studio.AppSettings.depthEngine
+                    }
+                }
+                delegate: ItemDelegate {
+                    required property var modelData
+                    required property int index
+                    width: ListView.view ? ListView.view.width : implicitWidth
+                    enabled: modelData.available
+                    highlighted: depthBox.highlightedIndex === index
+                    contentItem: ColumnLayout {
+                        spacing: 0
+                        Label { text: modelData.text; elide: Text.ElideRight; Layout.fillWidth: true }
+                        Label {
+                            visible: modelData.note !== ""
+                            text: modelData.note
+                            font: Kirigami.Theme.smallFont
+                            opacity: 0.7
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+            }
+        }
+        SettingsRow {
+            id: engineRow
+            objectName: "depthRuntimeRow"
+            readonly property var models: Studio.DepthModels
+            readonly property bool downloading: models.downloadProgress >= 0
+            readonly property var offer: models.gpuOffer
+            visible: models.probed
+            text: i18n("Depth engines")
+            description: models.restartNeeded ? i18n("The GPU engine applies after a restart")
+                       : downloading ? i18n("Downloading %1 MB…", Math.round(models.downloadSize / 1e6))
+                       : offer.name ? i18n("%1 for %2 · %3 MB, %4 license", offer.name, offer.gpuKind, Math.round(models.downloadSize / 1e6), offer.licence)
+                       : models.runtimes !== "" ? models.runtimes : i18n("None found")
+            Button {
+                objectName: "depthRuntimeDownload"
+                visible: !!engineRow.offer.name && !engineRow.downloading
+                text: i18nc("@action:button fetch the GPU runtime", "Get GPU Engine")
+                icon.name: "download"
+                enabled: !engineRow.models.sandboxed
+                onClicked: engineRow.models.download()
+                ToolTip.visible: hovered
+                ToolTip.text: i18n("Download the official build once")
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            ProgressBar {
+                visible: engineRow.downloading
+                Layout.preferredWidth: 180
+                from: 0
+                to: 1
+                value: Math.max(0, engineRow.models.downloadProgress)
+            }
+            ToolButton {
+                visible: engineRow.downloading
+                icon.name: "dialog-cancel"
+                display: AbstractButton.IconOnly
+                text: i18nc("@action:button stop the download", "Cancel Download")
+                onClicked: engineRow.models.cancelDownload()
+                ToolTip.text: text
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+        SettingsRow {
+            text: i18n("Working precision")
+            description: i18n("Higher precision avoids banding")
+            keywords: i18nc("words the Settings search finds Working precision by", "bit depth float")
+            Studio.JoinedButtons {
+                compact: true
+                model: [{ text: i18n("8-bit") }, { text: i18n("16-bit float") }, { text: i18n("32-bit float") }]
+                currentIndex: [8, 16, 32].indexOf(Studio.AppSettings.precision)
+                onActivated: (index) => Studio.AppSettings.precision = [8, 16, 32][index]
+            }
+        }
+    }
+
+    SettingsSection {
+        title: i18n("Decoding")
+
+        SettingsRow {
+            text: i18n("Hardware decoding")
+            objectName: "hardwareDecodingRow"
+            description: Studio.HardwareDecoding.name !== ""
+                         ? i18nc("%1 names the GPU's video decoder", "%1. Applies to clips opened afterwards.", Studio.HardwareDecoding.name)
+                         : i18n("Applies to clips opened afterwards.")
+            keywords: i18nc("words the Settings search finds Hardware decoding by", "vaapi nvdec cuda vulkan gpu video")
+            activatable: true
+            onClicked: hwSwitch.toggle()
+            Switch {
+                id: hwSwitch
+                checked: Studio.AppSettings.hardwareDecoding
+                onCheckedChanged: Studio.AppSettings.hardwareDecoding = checked
+            }
+        }
+    }
+
+    SettingsSection {
+        title: i18n("Cache")
+
+        SettingsRow {
+            objectName: "depthCacheRow"
+            text: i18n("Depth engine cache")
+            description: i18nc("cache folder · size used of budget", "%1 · %2 of %3 used",
+                               Studio.ProjectFiles.folderOf("file://" + Studio.DepthModels.engineCacheDir + "/x"),
+                               Studio.SystemInfo.formatBytes(Studio.DepthModels.engineCacheBytes),
+                               Studio.SystemInfo.formatBytes(Studio.DepthModels.engineCacheBudget))
+            Button {
+                objectName: "depthCacheClear"
+                text: i18n("Clear")
+                icon.name: "edit-clear"
+                enabled: Studio.DepthModels.engineCacheBytes > 0
+                onClicked: Studio.DepthModels.clearEngineCache()
+                ToolTip.visible: hovered
+                ToolTip.text: i18n("Delete the compiled depth models")
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+    }
+}

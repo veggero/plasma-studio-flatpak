@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Work a session that ended badly left behind, one card each, offered back
+// before anything else: documents never saved, and saved ones whose autosave
+// is newer than their file.
+ColumnLayout {
+    id: root
+
+    // [{ recovery, document, name, when }]: `document` is "" for one never saved.
+    required property var entries
+
+    signal restoreRequested(var entry)
+    signal discardRequested(var entry)
+
+    spacing: Kirigami.Units.smallSpacing
+
+    Studio.ConfirmDialog {
+        id: discardDialog
+        // The card being discarded.
+        property var entry: null
+        title: i18n("Discard the recovered work?")
+        subtitle: !discardDialog.entry ? "" : discardDialog.entry.document === ""
+            ? i18n("“%1” was never saved. Discarding deletes it.", discardDialog.entry.name)
+            : i18n("The autosave of “%1” is deleted. The saved project stays as it is.", discardDialog.entry.name)
+        confirmText: i18n("Discard")
+        confirmIcon: "edit-delete"
+        onConfirmed: root.discardRequested(discardDialog.entry)
+    }
+
+    RowLayout {
+        spacing: Kirigami.Units.smallSpacing
+        Kirigami.Icon {
+            source: "document-recover"
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+            Layout.preferredHeight: Kirigami.Units.iconSizes.small
+            color: Kirigami.Theme.neutralTextColor
+        }
+        Label {
+            text: i18n("Recovered work")
+            font.weight: Font.DemiBold
+        }
+        Label {
+            Layout.fillWidth: true
+            text: i18n("Plasma Studio closed before this was saved.")
+            color: Kirigami.Theme.disabledTextColor
+            elide: Text.ElideRight
+        }
+    }
+
+    Flow {
+        Layout.fillWidth: true
+        spacing: 12
+
+        move: Transition { NumberAnimation { properties: "x,y"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+        Repeater {
+            model: root.entries
+
+            Kirigami.ShadowedRectangle {
+                id: card
+                required property var modelData
+                width: Kirigami.Units.gridUnit * 27
+                height: content.implicitHeight + Kirigami.Units.largeSpacing * 2
+                radius: Kirigami.Units.cornerRadius
+                Kirigami.Theme.colorSet: Kirigami.Theme.View
+                Kirigami.Theme.inherit: false
+                color: Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.neutralTextColor, 0.1)
+                border.width: 1
+                border.color: Qt.alpha(Kirigami.Theme.neutralTextColor, 0.55)
+
+                RowLayout {
+                    id: content
+                    anchors.fill: parent
+                    anchors.margins: Kirigami.Units.largeSpacing
+                    spacing: Kirigami.Units.largeSpacing
+
+                    Kirigami.Icon {
+                        source: "document-recover"
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.medium
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.medium
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        Label {
+                            Layout.fillWidth: true
+                            text: card.modelData.name
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideMiddle
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: i18n("Autosaved %1", card.modelData.when)
+                            font: Kirigami.Theme.smallFont
+                            color: Kirigami.Theme.disabledTextColor
+                            elide: Text.ElideRight
+                        }
+                    }
+                    Button {
+                        text: i18n("Discard")
+                        onClicked: { discardDialog.entry = card.modelData; discardDialog.open() }
+                        ToolTip.visible: hovered
+                        ToolTip.text: card.modelData.document === ""
+                            ? i18n("Delete it without opening it")
+                            : i18n("Delete the autosave")
+                        ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                    Button {
+                        text: i18n("Restore")
+                        icon.name: "document-revert"
+                        highlighted: true
+                        onClicked: root.restoreRequested(card.modelData)
+                        ToolTip.visible: hovered
+                        ToolTip.text: i18n("Open the recovered version")
+                        ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                }
+            }
+        }
+    }
+}

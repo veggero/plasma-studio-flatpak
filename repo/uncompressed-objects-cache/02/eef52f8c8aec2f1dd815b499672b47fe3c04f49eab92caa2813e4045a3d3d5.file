@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The audio editor's own strip: waveform or spectrogram, the timeline's tools
+// and snapping, what is selected and how long it is, and the zoom. Short of
+// room, Waveform and Spectrogram keep only their icons, then the selection
+// only its length.
+Rectangle {
+    id: header
+
+    required property Studio.TimeAxis axis
+    property bool spectrogram: false
+    required property Studio.TimelineGesture gesture
+    required property Studio.TimelineClock clock
+    property bool hasSelection: false
+    property real selectionStart: 0
+    property real selectionEnd: 0
+    property var formatTime: (ms) => ""
+
+    signal spectrogramToggled(bool on)
+
+    // The timeline's.
+    readonly property var tools: header.gesture.tools
+
+    implicitHeight: 40
+    Kirigami.Theme.colorSet: Kirigami.Theme.Window
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+
+    component Divider: Rectangle {
+        Layout.preferredWidth: 1
+        Layout.preferredHeight: 20
+        Layout.leftMargin: Kirigami.Units.smallSpacing
+        Layout.rightMargin: Kirigami.Units.smallSpacing
+        color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.16)
+    }
+
+    Studio.WidthFit {
+        id: fit
+        levels: 2
+        needed: row.implicitWidth + row.anchors.leftMargin + row.anchors.rightMargin
+        available: header.width
+    }
+
+    RowLayout {
+        id: row
+        anchors.fill: parent
+        anchors.leftMargin: Kirigami.Units.largeSpacing + 2
+        anchors.rightMargin: Kirigami.Units.largeSpacing + 2
+        spacing: Kirigami.Units.largeSpacing
+
+        Studio.JoinedButtons {
+            compact: true
+            iconsOnly: fit.level > 0
+            model: [
+                { icon: "view-media-visualization", text: i18n("Waveform") },
+                { icon: "view-statistics", text: i18n("Spectrogram") },
+            ]
+            currentIndex: header.spectrogram ? 1 : 0
+            onActivated: (index) => header.spectrogramToggled(index === 1)
+        }
+
+        Divider {}
+
+        Studio.JoinedButtons {
+            objectName: "audioToolButtons"
+            compact: true
+            model: header.tools
+            currentIndex: header.tools.findIndex(t => t.key === header.gesture.activeTool)
+            onActivated: (index) => header.gesture.activeTool = header.tools[index].key
+        }
+
+        ToolButton {
+            objectName: "audioSnapButton"
+            icon.name: "snap-bounding-box"
+            display: AbstractButton.IconOnly
+            checkable: true
+            checked: header.clock.snapping
+            onToggled: Studio.TimePrefs.snapping = checked
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            Accessible.name: ToolTip.text
+            ToolTip.text: i18nc("%1 Snap and its key", "%1. Ctrl drags freely.", Studio.Keymap.tip(i18n("Snap"), "timeline.snap"))
+        }
+
+        Item { Layout.fillWidth: true }
+
+        RowLayout {
+            spacing: Kirigami.Units.smallSpacing * 1.5
+            opacity: header.hasSelection ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+            Label {
+                visible: fit.level < 2
+                text: i18n("Selection")
+                color: Kirigami.Theme.disabledTextColor
+            }
+            Label {
+                visible: fit.level < 2
+                text: header.formatTime(header.selectionStart) + " → " + header.formatTime(header.selectionEnd)
+                font.family: Studio.SettingStyle.monoFamily
+                font.features: { "tnum": 1 }
+            }
+            Studio.Pill {
+                text: i18nc("a duration in seconds", "%1 s", ((header.selectionEnd - header.selectionStart) / 1000).toFixed(1))
+            }
+        }
+
+        Divider { visible: header.hasSelection }
+
+        Studio.ZoomControls {
+            compact: true
+            axis: header.axis
+            playheadTime: header.clock.playheadTime
+        }
+    }
+
+    Kirigami.Separator {
+        anchors.bottom: parent.bottom
+        width: parent.width
+        opacity: 0.6
+    }
+}

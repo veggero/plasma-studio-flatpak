@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Vignette
+ * @description Darkens or lightens the frame toward its corners.
+ * @keywords corners darken edges
+ * @typedef {Effect} Vignette
+ * @category Graphical Effects
+ * @icon antivignetting
+ * @weight 15
+ * @param {slider<-1,1>} amount - Amount
+ * @param {slider<0,1>} radius - Radius
+ * @param {slider<0,1>} falloff - Falloff
+ * @param {slider<0,1>} centerX - Center X
+ * @param {slider<0,1>} centerY - Center Y
+ */
+import QtQuick
+import Studio
+
+Effect {
+    property real amount: 0.5
+    property real radius: 0.2
+    property real falloff: 0.4
+    property real centerX: 0.5
+    property real centerY: 0.5
+
+    property vector2d center: Qt.vector2d(centerX, centerY)
+
+    fragmentShader: "qrc:/shaders/vignette.frag.qsb"
+}

@@ -1,0 +1,203 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// The recent projects under a heading, with a search field and a switch
+// between cards and a list. The home page shows one row of cards; the Recent
+// page shows every one.
+ColumnLayout {
+    id: root
+
+    // [{ url, name, path, found, folder, edited, thumbnail, trusted }], newest first.
+    required property var projects
+    property string title: i18n("Recent projects")
+    // How many at most, or -1 for all of them.
+    property int limit: -1
+    // Cards per row, or 0 for as many as fit.
+    property int columns: 0
+    // "grid" or "list", shared by every place that shows recent projects.
+    property string mode: "grid"
+
+    signal openRequested(url file)
+    signal forgetRequested(url file)
+    signal versionsRequested(url file)
+    signal modeChosen(string mode)
+
+    readonly property var shown: {
+        let q = search.text.trim().toLowerCase()
+        let all = q === "" ? root.projects
+                           : root.projects.filter(p => p.name.toLowerCase().includes(q) || p.folder.toLowerCase().includes(q))
+        return root.limit < 0 ? all : all.slice(0, root.limit)
+    }
+    readonly property int gap: 16
+    readonly property int fittingColumns: root.columns > 0 ? root.columns
+        : Math.max(1, Math.floor((width + root.gap) / (Kirigami.Units.gridUnit * 13 + root.gap)))
+
+    function focusFirst() {
+        let first = root.mode === "grid" ? cards.itemAt(0) : rows.itemAt(0)
+        if (first) first.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    spacing: 14
+
+    // With nothing to list the empty state says it all: no heading over it, no search.
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 10
+        visible: root.projects.length > 0
+
+        Kirigami.Heading {
+            visible: root.title !== ""
+            level: 2
+            text: root.title
+            font.weight: Font.DemiBold
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.3
+        }
+        Item { Layout.fillWidth: true }
+        Kirigami.SearchField {
+            id: search
+            Layout.preferredWidth: 240
+            placeholderText: i18n("Search projects")
+            Keys.onDownPressed: root.focusFirst()
+        }
+        Studio.JoinedButtons {
+            compact: true
+            currentIndex: root.mode === "grid" ? 0 : 1
+            model: [{ icon: "view-list-icons", tip: i18n("Show as cards") },
+                    { icon: "view-list-details", tip: i18n("Show as a list") }]
+            onActivated: (index) => root.modeChosen(index === 0 ? "grid" : "list")
+        }
+    }
+
+    Grid {
+        id: grid
+        Layout.fillWidth: true
+        visible: root.mode === "grid" && root.shown.length > 0
+        columns: root.fittingColumns
+        columnSpacing: root.gap
+        rowSpacing: root.gap
+        readonly property real cardWidth: (width - root.gap * (columns - 1)) / columns
+
+        move: Transition { NumberAnimation { properties: "x,y"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+        Repeater {
+            id: cards
+            model: root.mode === "grid" ? root.shown : []
+            RecentProjectCard {
+                id: card
+                required property var modelData
+                required property int index
+                project: modelData
+                width: grid.cardWidth
+                onClicked: modelData.found ? root.openRequested(modelData.url) : menu.openFor(card, modelData)
+                onMenuRequested: menu.openFor(card, modelData)
+                Keys.onRightPressed: { let n = cards.itemAt(index + 1); if (n) n.forceActiveFocus(Qt.TabFocusReason) }
+                Keys.onLeftPressed: { let n = cards.itemAt(index - 1); if (n) n.forceActiveFocus(Qt.BacktabFocusReason) }
+                Keys.onDownPressed: { let n = cards.itemAt(index + grid.columns); if (n) n.forceActiveFocus(Qt.TabFocusReason) }
+                Keys.onUpPressed: {
+                    let n = cards.itemAt(index - grid.columns)
+                    if (n) n.forceActiveFocus(Qt.BacktabFocusReason)
+                    else search.forceActiveFocus(Qt.BacktabFocusReason)
+                }
+            }
+        }
+    }
+
+    Kirigami.AbstractCard {
+        Layout.fillWidth: true
+        visible: root.mode === "list" && root.shown.length > 0
+        padding: 1
+        contentItem: ColumnLayout {
+            spacing: 0
+            Repeater {
+                id: rows
+                model: root.mode === "list" ? root.shown : []
+                RecentProjectRow {
+                    id: row
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    project: modelData
+                    onClicked: modelData.found ? root.openRequested(modelData.url) : menu.openFor(row, modelData)
+                    onMenuRequested: menu.openFor(row, modelData)
+                    Keys.onDownPressed: { let n = rows.itemAt(index + 1); if (n) n.forceActiveFocus(Qt.TabFocusReason) }
+                    Keys.onUpPressed: {
+                        let n = rows.itemAt(index - 1)
+                        if (n) n.forceActiveFocus(Qt.BacktabFocusReason)
+                        else search.forceActiveFocus(Qt.BacktabFocusReason)
+                    }
+                }
+            }
+        }
+    }
+
+    Kirigami.PlaceholderMessage {
+        Layout.fillWidth: true
+        Layout.topMargin: Kirigami.Units.largeSpacing
+        visible: root.shown.length === 0
+        icon.name: root.projects.length === 0 ? "document-open-recent" : "search"
+        text: root.projects.length === 0 ? i18n("No recent projects")
+                                         : i18n("No project matches “%1”", search.text.trim())
+    }
+
+    // What trusting means, the first time anyone does.
+    Studio.TrustDialog {
+        id: trustDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        onTrusted: Studio.ProjectTrust.trust(menu.project.url)
+    }
+
+    Menu {
+        id: menu
+        property var project: null
+        function openFor(item, project) {
+            menu.project = project
+            menu.popup(item)
+        }
+
+        MenuItem {
+            text: i18n("Open")
+            icon.name: "document-open"
+            enabled: !!menu.project && menu.project.found
+            onTriggered: root.openRequested(menu.project.url)
+        }
+        MenuItem {
+            text: i18n("Open Containing Folder")
+            icon.name: "document-open-folder"
+            enabled: !!menu.project && menu.project.found
+            onTriggered: Qt.openUrlExternally(String(menu.project.url).substring(0, String(menu.project.url).lastIndexOf("/")))
+        }
+        MenuItem {
+            objectName: "recentVersions"
+            text: i18n("Earlier Versions…")
+            icon.name: "view-history"
+            // Also for one that is gone or will not open: its versions are kept apart from it.
+            enabled: !!menu.project && Studio.ProjectVersions.versionsOf(menu.project.url).length > 0
+            onTriggered: root.versionsRequested(menu.project.url)
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: menu.project && menu.project.trusted ? i18n("Stop Trusting This Project") : i18n("Trust This Project")
+            icon.name: menu.project && menu.project.trusted ? "security-medium" : "security-high"
+            // A file that is gone cannot be trusted; one trusted before can still stop being.
+            enabled: !!menu.project && (menu.project.found || menu.project.trusted)
+            onTriggered: {
+                if (menu.project.trusted) Studio.ProjectTrust.untrust(menu.project.url)
+                else if (Studio.ProjectTrust.explained) Studio.ProjectTrust.trust(menu.project.url)
+                else trustDialog.open()
+            }
+        }
+        MenuItem {
+            text: i18n("Remove from Recent Projects")
+            icon.name: "list-remove"
+            onTriggered: root.forgetRequested(menu.project.url)
+        }
+    }
+}

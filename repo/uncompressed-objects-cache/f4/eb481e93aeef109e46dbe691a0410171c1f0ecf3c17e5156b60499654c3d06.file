@@ -1,0 +1,72 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import Studio as Studio
+import StudioEditor as Studio
+
+// What the header's ⋮ offers for everything shown: open or fold every
+// section, bypass every effect at once, delete the element with its chain -
+// or, with several nodes selected, delete them.
+Menu {
+    id: menu
+
+    required property var manager
+    // The timeline's edits, for a transition to be taken off its clips.
+    property var edits: null
+    // The chain, source first, and the nodes shown as sections.
+    property var chain: []
+    property var shown: []
+    property bool several: false
+    signal expandAll(bool open)
+
+    readonly property var element: menu.chain.length ? menu.chain[0] : null
+    readonly property var effects: menu.shown.filter(n => n && n.bypassable === true)
+    readonly property bool anyOn: menu.effects.some(n => !n.bypassed)
+
+    MenuItem {
+        text: i18n("Expand All")
+        icon.name: "expand"
+        onTriggered: menu.expandAll(true)
+    }
+    MenuItem {
+        text: i18n("Collapse All")
+        icon.name: "collapse"
+        onTriggered: menu.expandAll(false)
+    }
+    // Only where there are effects to bypass.
+    MenuSeparator { visible: menu.effects.length > 0; height: visible ? implicitHeight : 0 }
+    MenuItem {
+        visible: menu.effects.length > 0
+        height: visible ? implicitHeight : 0
+        text: menu.anyOn ? i18n("Bypass All Effects") : i18n("Turn All Effects Back On")
+        icon.name: menu.anyOn ? "view-hidden" : "view-visible"
+        onTriggered: {
+            // Read once: each write changes what anyOn says.
+            const bypass = menu.anyOn
+            menu.manager.journal.beginGesture(i18n("Bypass Effects"))
+            for (const n of menu.effects) menu.manager.setNodeProperty(n, "bypassed", bypass)
+            menu.manager.journal.endGesture()
+        }
+    }
+    MenuSeparator {}
+    // A transition taken off leaves its clips; deleting it deletes them with it, and says so.
+    readonly property bool transition: !menu.several && !!menu.element && Studio.JSDocParser.getComponentName(menu.element) === "Transition"
+    MenuItem {
+        objectName: "inspectorRemoveTransition"
+        visible: menu.transition && !!menu.edits
+        height: visible ? implicitHeight : 0
+        text: i18n("Remove Transition")
+        icon.name: "edit-delete-remove"
+        enabled: visible && menu.edits.canRemoveTransition([menu.chain[menu.chain.length - 1]])
+        onTriggered: menu.edits.removeTransitions([menu.chain[menu.chain.length - 1]])
+    }
+    MenuItem {
+        text: menu.several ? i18n("Delete Selected")
+            : menu.transition ? i18n("Delete Transition and Its Clips")
+            : i18n("Delete %1", Studio.NodeStyle.menuText(menu.element ? menu.element.name : ""))
+        icon.name: "edit-delete"
+        onTriggered: menu.several ? menu.manager.deleteSelection(false) : menu.manager.deleteChain(menu.chain[menu.chain.length - 1])
+    }
+}

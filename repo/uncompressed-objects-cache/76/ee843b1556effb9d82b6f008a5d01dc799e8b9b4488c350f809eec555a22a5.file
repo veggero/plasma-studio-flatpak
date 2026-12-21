@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Button
+ * @description A button with a text and an icon.
+ * @keywords click press interactive
+ * @typedef {UIControl} UIButton
+ * @category Interface
+ * @icon insert-button
+ * @weight 100
+ * @param {string} label - Text
+ * @param {combobox<None,Heart,Star,Check,Close,Plus,Minus,Arrow right,Arrow left,Arrow up,Arrow down,Play,Pause,Search,Home,User,Mail,Bell,Send,Bookmark,Trash,Pencil,Camera,Pin,Download,Upload,Menu>} icon - Icon
+ * @param {combobox<Filled,Tonal,Outline,Text>} buttonStyle - Style
+ * @param {bool} enabled - Enabled
+ * @param {number} width - Width
+ * @param {number} height - Height
+ * @param {color} accentColor - Accent
+ * @param {color} textColor - Text color
+ * @param {color} backgroundColor - Background
+ * @param {number} cornerRadius - Corner radius
+ * @param {font} fontFamily - Font
+ * @param {number} fontSize - Font size
+ * @output {bool} down - Pressed
+ */
+import QtQuick
+import QtQuick.Controls.Basic as Controls
+import Studio as Studio
+
+Studio.UIControl {
+    id: root
+    name: "Button"
+    width: 150
+
+    property string label: "Button"
+    property string icon: "None"
+    property string buttonStyle: "Filled"
+    readonly property bool down: button.down
+
+    control: button
+    pressable: true
+    role: "button"
+    accessibleName: label
+
+    readonly property bool isFilled: buttonStyle === "Filled"
+    readonly property bool isTonal: buttonStyle === "Tonal"
+    readonly property bool isOutline: buttonStyle === "Outline"
+    readonly property bool hot: pointerOver && enabled
+
+    // The fill and the text, for the style and the state.
+    readonly property color fill: isFilled ? (down ? Qt.darker(accentColor, 1.18) : hot ? Qt.lighter(accentColor, 1.12) : accentColor)
+        : isTonal ? Qt.alpha(accentColor, (dark ? 0.3 : 0.16) + (down ? 0.16 : hot ? 0.08 : 0))
+        : Qt.alpha(isOutline ? textColor : accentColor, down ? 0.14 : hot ? 0.07 : 0)
+    readonly property color labelInk: isFilled ? accentText : isTonal ? tonalInk : isOutline ? textColor : accentInk
+
+    Controls.Button {
+        id: button
+        anchors.fill: parent
+        text: root.label
+        font.family: root.fontFamily
+        font.pixelSize: root.fontSize
+        font.weight: Font.DemiBold
+        opacity: root.enabled ? 1 : 0.4
+        Accessible.name: root.accessibleName
+
+        background: Rectangle {
+            radius: root.radius
+            color: root.fill
+            border.width: root.isOutline ? 1.5 : 0
+            border.color: root.hot ? root.hairlineHover : root.hairline
+            Behavior on color { ColorAnimation { duration: 90 } }
+
+            // The focus ring: on the edge, or inside the fill where the edge is the fill's own colour.
+            Rectangle {
+                readonly property real inset: root.isFilled ? 3 : 0
+                visible: root.focused
+                anchors.fill: parent
+                anchors.margins: inset
+                radius: Math.max(0, root.radius - inset)
+                color: "transparent"
+                border.width: 2
+                border.color: root.isFilled ? root.accentText : root.accentColor
+            }
+        }
+        contentItem: Item {
+            implicitWidth: row.implicitWidth
+            implicitHeight: row.implicitHeight
+            Row {
+                id: row
+                anchors.centerIn: parent
+                spacing: Math.round(root.fontSize * 0.45)
+                Studio.UIGlyph {
+                    id: glyph
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: root.icon === "None" ? "" : root.icon
+                    size: Math.round(root.fontSize * 1.2)
+                    color: root.labelInk
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: text !== ""
+                    text: button.text
+                    font: button.font
+                    renderType: Text.CurveRendering
+                    color: root.labelInk
+                    elide: Text.ElideRight
+                    width: Math.min(implicitWidth, button.width - 2 * Math.max(8, Math.round(root.fontSize * 0.6))
+                                    - (glyph.visible ? glyph.width + row.spacing : 0))
+                }
+            }
+        }
+    }
+}

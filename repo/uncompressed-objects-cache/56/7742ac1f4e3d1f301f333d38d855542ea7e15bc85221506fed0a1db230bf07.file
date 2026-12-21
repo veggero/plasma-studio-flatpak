@@ -1,0 +1,247 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// A template's presets, opened under its card: the page sizes it offers,
+// the page's measurements, and Create. A template made around a file asks
+// for the file instead.
+Kirigami.ShadowedRectangle {
+    id: root
+
+    required property DocumentStarter starter
+    // Where the pointer on top should point, in this item's coordinates.
+    property real pointAt: width / 2
+
+    signal closeRequested()
+
+    readonly property color frameColor: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.16)
+
+    // Focus the chosen size, so the arrows move between sizes and Enter makes the document.
+    function focusPresets() {
+        let tile = presetFlow.tileAt(root.starter.currentPreset)
+        if (tile) tile.forceActiveFocus(Qt.TabFocusReason)
+        else if (chooseButton.visible) chooseButton.forceActiveFocus(Qt.TabFocusReason)
+        else createButton.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    implicitHeight: body.implicitHeight + Kirigami.Units.largeSpacing * 2
+    radius: Kirigami.Units.cornerRadius
+    color: Kirigami.Theme.backgroundColor
+    border.width: 1
+    border.color: root.frameColor
+    shadow.size: Kirigami.Units.gridUnit
+    shadow.yOffset: 2
+    shadow.color: Qt.rgba(0, 0, 0, 0.10)
+
+    Keys.onEscapePressed: root.closeRequested()
+
+    // The notch joining the panel to its card.
+    Item {
+        x: Math.max(Kirigami.Units.gridUnit, Math.min(root.width - Kirigami.Units.gridUnit, root.pointAt)) - width / 2
+        y: -height
+        width: 18
+        height: 9
+        Behavior on x { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                fillColor: root.color
+                strokeColor: root.frameColor
+                strokeWidth: 1
+                PathSvg { path: "M0 9.5 L9 0.5 L18 9.5" }
+            }
+        }
+        Rectangle { x: 1; y: parent.height; width: parent.width - 2; height: 1; color: root.color }
+    }
+
+    ColumnLayout {
+        id: body
+        anchors.fill: parent
+        anchors.margins: Kirigami.Units.largeSpacing
+        anchors.leftMargin: Kirigami.Units.largeSpacing * 2
+        spacing: Kirigami.Units.largeSpacing
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.largeSpacing * 2
+            visible: !root.starter.pageless
+
+            // Every preset group in one flow, so the arrows cross from one to the next.
+            Flow {
+                id: presetFlow
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignTop
+                spacing: Kirigami.Units.smallSpacing
+
+                function tileAt(index) {
+                    for (let i = 0; i < children.length; ++i) {
+                        let group = children[i]
+                        if (!group.tiles) continue
+                        for (let t of group.tiles.children) if (t.flatIndex === index) return t
+                    }
+                    return null
+                }
+
+                Repeater {
+                    model: root.starter.presetGroups
+
+                    ColumnLayout {
+                        id: group
+                        required property var modelData
+                        property alias tiles: tileRow
+                        spacing: Kirigami.Units.smallSpacing
+
+                        Label {
+                            text: group.modelData.label
+                            font.weight: Font.DemiBold
+                            color: Kirigami.Theme.disabledTextColor
+                            Layout.leftMargin: Kirigami.Units.smallSpacing
+                        }
+                        Row {
+                            id: tileRow
+                            spacing: Kirigami.Units.smallSpacing
+                            Repeater {
+                                model: group.modelData.items
+
+                                Studio.PresetTile {
+                                    required property var modelData
+                                    readonly property int flatIndex: modelData.index
+                                    implicitWidth: Kirigami.Units.gridUnit * (root.starter.ready ? 8 : 6.5)
+                                    preset: modelData.preset
+                                    current: root.starter.currentPreset === modelData.index
+                                    pageColor: modelData.preset.color ?? root.starter.pageColor
+                                    sizeText: root.starter.catalog.sizeLabel(modelData.preset)
+                                    pixelText: root.starter.catalog.pixelLabel(modelData.preset)
+                                    onPicked: root.starter.choosePreset(modelData.index)
+                                    onConfirmed: root.starter.createDocument()
+                                    Keys.onRightPressed: { let t = presetFlow.tileAt(flatIndex + 1); if (t) t.forceActiveFocus(Qt.TabFocusReason) }
+                                    Keys.onLeftPressed: { let t = presetFlow.tileAt(flatIndex - 1); if (t) t.forceActiveFocus(Qt.BacktabFocusReason) }
+                                    Keys.onEscapePressed: root.closeRequested()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillHeight: true
+                Layout.preferredWidth: 1
+                color: root.frameColor
+            }
+
+            // A ready template has no size to set: it says what is in the chosen preset.
+            ColumnLayout {
+                Layout.alignment: Qt.AlignTop
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 20
+                visible: root.starter.ready
+                spacing: 2
+                Label {
+                    text: root.starter.presets[root.starter.currentPreset]?.label ?? ""
+                    font.weight: Font.DemiBold
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: root.starter.presets[root.starter.currentPreset]?.about ?? ""
+                    color: Kirigami.Theme.disabledTextColor
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            Studio.PageSettings {
+                Layout.fillWidth: false
+                Layout.topMargin: 0
+                Layout.alignment: Qt.AlignTop
+                visible: !root.starter.ready
+                setup: root.starter
+                catalog: root.starter.catalog
+                onColorRequested: colorDialog.open()
+            }
+        }
+
+        // A template made around a file asks for the file.
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: Kirigami.Units.gridUnit * 6
+            visible: root.starter.pageless
+            radius: Kirigami.Units.cornerRadius
+            color: fileDrop.containsDrag ? Qt.alpha(Kirigami.Theme.highlightColor, 0.12) : Kirigami.Theme.alternateBackgroundColor
+            border.width: 1
+            border.color: fileDrop.containsDrag ? Kirigami.Theme.highlightColor : root.frameColor
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                spacing: Kirigami.Units.smallSpacing
+                Label {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: root.starter.opens ? root.starter.opens.verb : ""
+                    color: Kirigami.Theme.disabledTextColor
+                }
+                Button {
+                    id: chooseButton
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.starter.pageless
+                    icon.name: "document-open"
+                    text: root.starter.opens ? root.starter.opens.button : ""
+                    onClicked: mediaDialog.open()
+                    Keys.onEscapePressed: root.closeRequested()
+                }
+            }
+
+            DropArea {
+                id: fileDrop
+                anchors.fill: parent
+                keys: ["text/uri-list"]
+                onDropped: (drop) => { if (drop.hasUrls && drop.urls.length > 0) root.starter.startWithFiles(Studio.DroppedFiles.files(drop)) }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+
+            Item { Layout.fillWidth: true }
+            Button {
+                text: i18n("Cancel")
+                onClicked: root.closeRequested()
+            }
+            Button {
+                id: createButton
+                objectName: "createButton"
+                visible: !root.starter.pageless
+                text: i18n("Create")
+                icon.name: "document-new"
+                highlighted: true
+                onClicked: root.starter.createDocument()
+                Keys.onReturnPressed: root.starter.createDocument()
+            }
+        }
+    }
+
+    ColorDialog {
+        id: colorDialog
+        selectedColor: root.starter.pageColor
+        onAccepted: root.starter.pageColor = selectedColor
+    }
+
+    FileDialog {
+        id: mediaDialog
+        objectName: "mediaDialog"
+        fileMode: FileDialog.OpenFiles
+        currentFolder: root.starter.opens?.kind === "photo" ? Studio.LastFolder.photoFolder
+                     : root.starter.opens?.kind === "audio" ? Studio.LastFolder.soundFolder : Studio.LastFolder.folder
+        nameFilters: root.starter.opens ? root.starter.opens.filter : []
+        onAccepted: { Studio.LastFolder.remember(selectedFile); root.starter.startWithFiles(selectedFiles) }
+    }
+}

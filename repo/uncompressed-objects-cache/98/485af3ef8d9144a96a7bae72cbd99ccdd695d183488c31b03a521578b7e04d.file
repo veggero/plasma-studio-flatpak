@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a file in the browser does under the pointer, as a tile or a row: a
+// press picks it (Ctrl and Shift pick several), a double-click adds it, a
+// right-click asks what to do, and a drag carries it - or the stretch picked
+// in the preview, or every file picked with it - out of the panel.
+MouseArea {
+    id: area
+
+    required property var panel
+    required property int index
+    required property Item delegateItem
+    property string title
+    property string detail
+    property string thumbnail
+    property string kind
+    // A file that is not there has nothing to carry.
+    property bool canDrag: true
+    // Picked, and how many files a drag from here carries: a press inside a
+    // pick of several keeps it, so they drag together, and a click narrows it.
+    property bool picked: false
+    property int carried: 1
+    readonly property bool holdsPick: area.picked && area.carried > 1
+    // The stretch picked in the file, which a drag of it alone carries; read as the drag starts.
+    readonly property var trim: area.drag.active && area.carried <= 1 ? area.panel.trimFor(area.index) : null
+
+    hoverEnabled: true
+    acceptedButtons: Qt.LeftButton | Qt.RightButton
+    drag.target: area.canDrag && pressedButtons & Qt.LeftButton ? ghost : null
+    // The card stays centred on the pointer from the press on, so a drop lands under the pointer.
+    drag.smoothed: false
+    cursorShape: drag.active ? Qt.DragMoveCursor : Qt.ArrowCursor
+
+    onPressed: (mouse) => {
+        if (!area.holdsPick || mouse.modifiers !== Qt.NoModifier) area.panel.select(area.index, mouse.modifiers, mouse.button)
+        area.panel.focusList()
+        ghost.aim(mouse.x, mouse.y)
+    }
+    onClicked: (mouse) => {
+        if (mouse.button === Qt.RightButton) area.panel.openFileMenu(area.index)
+        else if (area.holdsPick && mouse.modifiers === Qt.NoModifier) area.panel.select(area.index)
+    }
+    readonly property bool dragging: area.drag.active
+    onDraggingChanged: ghost.carrying = area.dragging ? area.panel.filesFor(area.index).map(f => String(f.file)) : []
+    onDoubleClicked: (mouse) => {
+        if (mouse.button === Qt.LeftButton && Date.now() - area.panel.enteredAt > Qt.styleHints.mouseDoubleClickInterval) area.panel.addFile(area.index)
+    }
+    onReleased: {
+        if (!area.drag.active) return
+        area.panel.dropFile(area.index, ghost)
+        ghost.settle()
+    }
+
+    Studio.MediaDragGhost {
+        id: ghost
+        delegateItem: area.delegateItem
+        dragArea: area
+        title: area.carried > 1 ? i18np("%1 file", "%1 files", area.carried) : area.title
+        kind: area.kind
+        thumbnail: area.thumbnail
+        // A picked stretch travels with the file it was picked in.
+        detail: area.carried > 1 ? "" : area.trim ? Studio.MediaLibrary.formatPrecise(area.trim.inTime) + " – " + Studio.MediaLibrary.formatPrecise(area.trim.outTime) : area.detail
+    }
+}

@@ -1,0 +1,61 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQml
+import Studio as Studio
+import StudioEditor as Studio
+
+// What is wrong with a node, in the same words wherever it is shown - the
+// graph's card, the sidebar's section, the Node Tree's row, the timeline's
+// clip: a file that is not where the project expects it or cannot be read,
+// a device that is not there, or an input fed something it cannot use.
+QtObject {
+    id: root
+
+    required property var manager
+    property var node: null
+    // Every node the answer covers, for a row standing for a whole chain; just `node` when empty.
+    property var chain: []
+    readonly property var subjects: root.chain.length > 0 ? root.chain : root.node ? [root.node] : []
+
+    // The wiring's own account, { title, detail }; a card passes the one its
+    // NodePorts keeps live, anything else the one worked out here.
+    property var wiring: root.wiringWatch.problem
+    readonly property Studio.WiringProblem wiringWatch: Studio.WiringProblem {
+        manager: root.manager
+        nodes: root.subjects
+    }
+
+    // The node whose file is missing, if any.
+    readonly property var missingNode: root.subjects.find(n => !!n && n.sourceMissing === true) ?? null
+    readonly property bool missing: root.missingNode !== null
+    // The node whose file is there but could not be read; its `loadError` says why.
+    readonly property var unreadableNode: root.missing ? null : root.subjects.find(n => !!n && !!n.loadError) ?? null
+    readonly property bool unreadable: root.unreadableNode !== null
+    readonly property var fileNode: root.missingNode ?? root.unreadableNode
+    // What a capture's device says is wrong, { title, detail }, when nothing of the file's is.
+    readonly property var device: root.fileNode ? ({}) : root.subjects.map(n => n?.deviceProblem).find(p => !!p && p.title !== undefined) ?? ({})
+    readonly property bool deviceUnavailable: root.device.title !== undefined
+    readonly property string source: {
+        if (!root.fileNode) return ""
+        const key = root.manager.mediaPathProperty(root.fileNode)
+        return key !== "" ? String(root.fileNode[key] || "") : ""
+    }
+    readonly property string fileName: Studio.MediaResolver.fileName(root.source)
+
+    readonly property bool hasProblem: root.fileNode !== null || root.deviceUnavailable || root.wiring.title !== undefined
+    readonly property string title: root.missing ? i18n("Missing file")
+        : root.unreadable ? i18n("Unreadable file") : root.deviceUnavailable ? root.device.title : root.wiring.title || ""
+    readonly property string detail: root.missing ? i18n("“%1” is missing.", root.fileName)
+        : root.unreadable ? root.unreadableNode.loadError : root.deviceUnavailable ? root.device.detail : root.wiring.detail || ""
+    // A few words for a row, beside the node's name.
+    readonly property string brief: root.missing ? i18nc("@info a media file", "missing")
+        : root.unreadable ? i18nc("@info a file that could not be read", "unreadable")
+        : root.deviceUnavailable ? i18nc("@info a camera that cannot be used", "unavailable")
+        : root.hasProblem ? i18nc("@info a node fed something it cannot use", "wrong input") : ""
+
+    // What fixes a missing file; a wiring problem is fixed on the canvas.
+    function relink() {
+        if (root.missing) Studio.MediaResolver.requestRelink(root.source, root.missingNode)
+    }
+}

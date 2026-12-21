@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// One ruler strip along an edge of the preview, in page coordinates:
+// screen = (unit - originUnit) * pxPerUnit. Numbers sit over the major ticks,
+// and each guide leaves a mark where it crosses the strip.
+Rectangle {
+    id: ruler
+
+    property bool horizontal: true
+    property real originUnit: 0
+    property real pxPerUnit: 1
+    // Where the guides of this ruler's direction are, in page units.
+    property var marks: []
+    readonly property real minLabelPx: 45
+    readonly property real thickness: 20
+    readonly property real step: tickStep(pxPerUnit, minLabelPx)
+    readonly property color tickColor: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+    readonly property color labelColor: Kirigami.Theme.disabledTextColor
+    readonly property color edgeColor: Qt.alpha(Kirigami.Theme.textColor, 0.16)
+
+    implicitWidth: horizontal ? 0 : thickness
+    implicitHeight: horizontal ? thickness : 0
+    // A shade off the window, lighter in a light theme and darker in a dark one.
+    color: Kirigami.Theme.backgroundColor.hslLightness > 0.5
+        ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, "white", 0.35)
+        : Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, "black", 0.18)
+
+    // The smallest 1/2/5 step, in page units, wide enough on screen.
+    function tickStep(pxPerUnitArg, minPx) {
+        if (!(pxPerUnitArg > 0) || !(minPx > 0)) return 1
+        let raw = minPx / pxPerUnitArg
+        let mag = Math.pow(10, Math.floor(Math.log10(raw)))
+        for (let m of [1, 2, 5]) if (mag * m >= raw - 1e-9) return mag * m
+        return mag * 10
+    }
+
+    // A step of 2 divides into quarters, the others into fifths.
+    function subdivisions(stepArg) {
+        if (!(stepArg > 0)) return 5
+        let mag = Math.pow(10, Math.floor(Math.log10(stepArg) + 1e-9))
+        return Math.round(stepArg / mag) === 2 ? 4 : 5
+    }
+
+    function formatLabel(v, stepArg) {
+        if (stepArg >= 1) return String(Math.round(v))
+        return v.toFixed(Math.min(6, Math.max(0, Math.ceil(-Math.log10(stepArg) - 1e-9))))
+    }
+
+    function firstTick(originArg, stepArg) { return stepArg > 0 ? Math.floor(originArg / stepArg) * stepArg : 0 }
+
+    onTickColorChanged: canvas.requestPaint()
+    onLabelColorChanged: canvas.requestPaint()
+    onOriginUnitChanged: canvas.requestPaint()
+    onPxPerUnitChanged: canvas.requestPaint()
+    onWidthChanged: canvas.requestPaint()
+    onHeightChanged: canvas.requestPaint()
+
+    Canvas {
+        id: canvas
+        anchors.fill: parent
+
+        onPaint: {
+            let ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            if (!(ruler.pxPerUnit > 0)) return
+            let dpr = Window.devicePixelRatio || 1
+            function snap(v) { return (Math.round(v * dpr) + 0.5) / dpr }
+            ctx.lineWidth = 1 / dpr
+            let fontPx = 9
+            // Named as drawn: Context2D takes only an installed family, and warns at every paint otherwise.
+            ctx.font = fontPx + "px '" + Studio.SvgHelper.drawnFamily(Kirigami.Theme.smallFont.family) + "'"
+            ctx.textAlign = "left"
+
+            let horiz = ruler.horizontal
+            let span = horiz ? width : height, depth = horiz ? height : width
+            let step = ruler.step, subs = ruler.subdivisions(step)
+            let start = ruler.firstTick(ruler.originUnit, step)
+            let count = Math.ceil(span / (step * ruler.pxPerUnit)) + 1
+            function at(unit) { return (unit - ruler.originUnit) * ruler.pxPerUnit }
+            function tick(pos, length) {
+                let p = snap(pos)
+                if (horiz) { ctx.moveTo(p, depth); ctx.lineTo(p, depth - length) }
+                else { ctx.moveTo(depth, p); ctx.lineTo(depth - length, p) }
+            }
+
+            ctx.strokeStyle = ruler.tickColor
+            ctx.beginPath()
+            for (let n = 0; n <= count; ++n) {
+                let major = at(start + n * step)
+                if (major >= 0 && major <= span) tick(major, 9)
+                for (let j = 1; j < subs; ++j) {
+                    let p = at(start + (n + j / subs) * step)
+                    if (p >= 0 && p <= span) tick(p, 4)
+                }
+            }
+            ctx.stroke()
+
+            ctx.fillStyle = ruler.labelColor
+            for (let n = 0; n <= count; ++n) {
+                let unit = start + n * step, p = at(unit)
+                if (p < 0) continue
+                let text = ruler.formatLabel(unit, step)
+                let w = ctx.measureText(text).width
+                if (p + 2 + w > span) continue
+                if (horiz) {
+                    ctx.fillText(text, snap(p) + 1.5, fontPx + 1)
+                } else {
+                    ctx.save()
+                    ctx.translate(fontPx + 1, snap(p) + 2 + w)
+                    ctx.rotate(-Math.PI / 2)
+                    ctx.fillText(text, 0, 0)
+                    ctx.restore()
+                }
+            }
+
+            ctx.strokeStyle = ruler.edgeColor
+            ctx.beginPath()
+            let e = snap(depth - 1)
+            if (horiz) { ctx.moveTo(0, e); ctx.lineTo(span, e) } else { ctx.moveTo(e, 0); ctx.lineTo(e, span) }
+            ctx.stroke()
+        }
+    }
+
+    // A guide's mark across the strip, in the guides' own colour.
+    Repeater {
+        model: ruler.marks
+        delegate: Rectangle {
+            required property real modelData
+            readonly property real at: Math.round((modelData - ruler.originUnit) * ruler.pxPerUnit)
+            visible: at >= 0 && at <= (ruler.horizontal ? ruler.width : ruler.height)
+            color: Kirigami.Theme.highlightColor
+            x: ruler.horizontal ? at : 0
+            y: ruler.horizontal ? 0 : at
+            width: ruler.horizontal ? 1 : ruler.width
+            height: ruler.horizontal ? ruler.height : 1
+        }
+    }
+}

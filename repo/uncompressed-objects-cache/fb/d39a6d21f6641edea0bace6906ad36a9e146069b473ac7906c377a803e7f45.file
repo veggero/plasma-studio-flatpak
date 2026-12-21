@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Delay
+ * @description Starts the element later.
+ * @keywords offset later
+ * @typedef {InheritElement} Delay
+ * @category Video Elements
+ * @icon media-seek-forward
+ * @weight 39
+ * @group Time
+ * @param {number} dT - Delay
+ */
+import QtQuick
+import Studio
+
+PassThrough {
+    targetPlaying: timestamp >= dT - startSlack && playing
+
+    property real dT
+    timeShift: -dT
+}

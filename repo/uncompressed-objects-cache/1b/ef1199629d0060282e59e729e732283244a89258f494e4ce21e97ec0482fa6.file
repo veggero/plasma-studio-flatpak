@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// How fast and which way the monitor plays: one speed, the one the speed
+// control shows, which J and L, the faster and slower keys and the control
+// all set; and backwards while J has it so, forwards again once it stops.
+QtObject {
+    id: shuttle
+
+    // The speeds offered, slowest first: the control's, and the steps the keys take. The sound follows 0.25× to 4×.
+    readonly property var speeds: [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4]
+    // The monitor the transport keys drive, which the window hands it.
+    property var monitor: null
+    readonly property Connections stops: Connections {
+        target: shuttle.monitor
+        function onPlayingChanged() { if (!shuttle.monitor.playing) shuttle.reverse = false }
+    }
+    readonly property real speed: shuttle.nearest(Studio.PlaybackPrefs.speed)
+    property bool reverse: false
+
+    // The offered speed closest to `s`.
+    function nearest(s) {
+        return shuttle.speeds.reduce((best, x) => Math.abs(x - s) < Math.abs(best - s) ? x : best, 1)
+    }
+    // "0.25×", "1×", "1.5×".
+    function label(s) {
+        return i18nc("@item:inmenu playback speed", "%1×", s.toLocaleString(Qt.locale(), "f", Math.round(s * 100) % 10 ? 2 : Math.round(s * 100) % 100 ? 1 : 0))
+    }
+    function setSpeed(s) { Studio.PlaybackPrefs.speed = shuttle.nearest(s) }
+    // One offered speed up or down; past the ends it stays.
+    function faster() { shuttle.setSpeed(shuttle.speeds.find(x => x > shuttle.speed) ?? shuttle.speed) }
+    function slower() { shuttle.setSpeed(shuttle.speeds.slice().reverse().find(x => x < shuttle.speed) ?? shuttle.speed) }
+
+    // A press of J (-1) or L (1). Stopped, it plays that way at the speed set;
+    // already going that way, twice as fast; turning round, at most at 1×.
+    function step(direction, running) {
+        if (running && shuttle.reverse === direction < 0)
+            return shuttle.setSpeed(shuttle.speeds.find(x => x >= shuttle.speed * 2) ?? shuttle.speeds[shuttle.speeds.length - 1])
+        if (running) shuttle.setSpeed(Math.min(1, shuttle.speed))
+        shuttle.reverse = direction < 0
+    }
+}

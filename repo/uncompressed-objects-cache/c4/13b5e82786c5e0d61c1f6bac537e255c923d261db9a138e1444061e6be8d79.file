@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Audio Mixer
+ * @description Mixes several sounds into one, each at its own level and pan.
+ * @keywords mix sum combine tracks bus balance pan level
+ * @typedef {AudioEffect} AudioMixer
+ * @category Audio Effects
+ * @icon merge
+ * @weight 92
+ * @hide target
+ * @param {list<Element2D>} targets - Inputs
+ * @param {widget} levelControls - Levels
+ * @param {bool} limit - Limit peaks
+ * @internal {string} levels
+ * @internal {string} pans
+ */
+import QtQml
+import QtQuick
+import Studio
+
+// Sound only, like the other audio effects. Each input plays through a strip
+// of its own, at its level and pan; the sum goes through a limiter at -1 dBTP
+// unless that is turned off.
+AudioEffect {
+    id: root
+
+    property list<Item> targets
+    // dB and pans from -1 (left) to 1 (right), one per input in order, as JSON.
+    property string levels: "[]"
+    property string pans: "[]"
+    property bool limit: true
+
+    // What the limiter reads: the ceiling the other audio effects default to.
+    readonly property real ceiling: -1
+    readonly property real release: 100
+    readonly property bool truePeak: true
+
+    readonly property var levelList: root.parsed(root.levels)
+    readonly property var panList: root.parsed(root.pans)
+
+    function parsed(text) {
+        try {
+            const list = JSON.parse(text)
+            return Array.isArray(list) ? list : []
+        } catch (e) {
+            return []
+        }
+    }
+    function levelAt(i) { return Number(root.levelList[i] ?? 0) || 0 }
+    function panAt(i) { return Math.max(-1, Math.min(1, Number(root.panList[i] ?? 0) || 0)) }
+
+    // A level and a pan stay with their input when inputs are added, removed or reordered.
+    property var _held: []
+    onTargetsChanged: {
+        const now = Array.from(root.targets)
+        const before = root._held
+        root._held = now
+        // Past the inputs it had, a value is one a document being loaded set.
+        const from = (t, i) => before.indexOf(t) >= 0 ? before.indexOf(t) : i >= before.length ? i : -1
+        const levels = now.map((t, i) => from(t, i) >= 0 ? root.levelAt(from(t, i)) : 0)
+        const pans = now.map((t, i) => from(t, i) >= 0 ? root.panAt(from(t, i)) : 0)
+        root.levels = JSON.stringify(levels)
+        root.pans = JSON.stringify(pans)
+    }
+
+    // A group of its inputs, starting at zero, as long as the longest.
+    timeRole: TimedElement.Group
+    t: 0
+    contentDuration: childEnd
+    lasting: childrenLasting
+
+    Instantiator {
+        id: strips
+        model: Array.from(root.targets)
+        delegate: QtObject {
+            required property var modelData
+            required property int index
+            readonly property real volume: root.bypassed ? 1 : Math.pow(10, root.levelAt(index) / 20)
+            readonly property real pan: root.bypassed ? 0 : root.panAt(index)
+            // Its input runs on the mixer's clock.
+            function mapTimeToElement(t, el) { return t }
+            function mapTimeFromElement(t, el) { return t }
+            readonly property MiniAudioNode part: MiniAudioNode {
+                effectName: "audiomixer"
+                targets: modelData && modelData.audioPart && root.hears(modelData) ? [modelData.audioPart] : []
+            }
+        }
+        onObjectAdded: root.collect()
+        onObjectRemoved: root.collect()
+    }
+    property var parts: []
+    function collect() {
+        const out = []
+        for (let i = 0; i < strips.count; ++i) {
+            const strip = strips.objectAt(i)
+            if (strip) out.push(strip.part)
+        }
+        root.parts = out
+    }
+
+    audioPart: MiniAudioNode {
+        effectName: root.bypassed || !root.limit ? "audiomixer" : "limiter"
+        targets: root.parts
+    }
+}

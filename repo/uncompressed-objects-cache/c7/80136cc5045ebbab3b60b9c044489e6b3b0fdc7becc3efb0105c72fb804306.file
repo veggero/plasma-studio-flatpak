@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The group the timeline shows and its time: where the playhead is and the
+// frames it steps by, the in and out marks and the markers kept with the
+// group, and where something dragged along the ruler catches.
+QtObject {
+    id: clock
+
+    required property Studio.NodeManager manager
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineMarkers markers
+    required property Studio.TimeAxis axis
+
+    // Transport and seeks are requested, not written: the preview's controller
+    // must stop its playhead animation before a seek reaches the videos.
+    signal seekRequested(real time)
+    function requestSeek(time) { clock.seekRequested(Math.max(0, clock.toFrame(time))) }
+    function seekBy(delta) { clock.requestSeek(clock.playheadTime + delta) }
+
+    // Whether times go onto frames: the audio editor cuts and seeks between them, as sound has no frames.
+    property bool onFrames: true
+    // Time on the frame it belongs to.
+    function toFrame(time) { return clock.onFrames && clock.frameStep > 0 ? Math.round(time / clock.frameStep) * clock.frameStep : time }
+    // Time on the first frame at or after it.
+    function frameAfter(time) { return clock.onFrames && clock.frameStep > 0 ? Math.ceil(time / clock.frameStep - 0.001) * clock.frameStep : time }
+
+    // The group behind what the preview shows: the active node, or the page an
+    // effect on the whole of it (a Blur over the Canvas) wraps; a lane's Group is seen on its page.
+    property Item groupItem: clock.shownGroup.group
+    readonly property Studio.ShownGroup shownGroup: Studio.ShownGroup { manager: clock.manager; node: clock.manager.activeGroup }
+    // A clip opened on its own - a sound, in the audio editor - rather than a group.
+    readonly property bool clipOpened: !!clock.groupItem && clock.groupItem.targets === undefined && !!clock.manager.containerOf(clock.groupItem)
+    // What carries the playhead: the group, or what plays a clip opened on its own when another
+    // view does - the audio editor hears a sound on its page, and both playheads are that page's.
+    property Item playedBy: null
+    readonly property Item timeItem: clock.clipOpened && clock.playedBy ? clock.playedBy : clock.groupItem
+    readonly property bool playing: !!(clock.timeItem && clock.timeItem.playing)
+    readonly property real playheadTime: clock.timeItem && clock.timeItem.timestamp !== undefined ? clock.timeItem.timestamp : 0
+    // Nothing timed yet: half a minute of ruler, as footage will want, not a second in tenths.
+    readonly property real totalSpan: clock.timeItem && (clock.timeItem.duration || 0) > 0 ? Math.max(1000, (clock.timeItem.t || 0) + clock.timeItem.duration) : 30000
+    readonly property real documentFps: clock.manager.documentFps
+    readonly property real frameStep: Studio.Timecode.frameLength(clock.documentFps)
+
+    // ---- the in and out marks: a stretch of the timeline to loop over, to
+    // take out, to fill from the files, or to render. Kept with the group;
+    // -1 for none. With one of them, the range runs from the start or to the end.
+    readonly property real markIn: clock.markers.markIn
+    readonly property real markOut: clock.markers.markOut
+    readonly property bool hasRange: clock.markIn >= 0 || clock.markOut >= 0
+    readonly property real rangeFrom: clock.markIn >= 0 ? clock.markIn : 0
+    readonly property real rangeTo: clock.markOut >= 0 ? clock.markOut : clock.totalSpan
+    function setMarks(from, to) { clock.markers.writeMarks(clock.manager, from, to) }
+    function setMarkIn(time = clock.playheadTime) { clock.markers.markInAt(clock.manager, clock.toFrame(time)) }
+    function setMarkOut(time = clock.playheadTime) { clock.markers.markOutAt(clock.manager, clock.toFrame(time)) }
+    function clearMarks() { clock.setMarks(-1, -1) }
+    function addMarker(time = clock.playheadTime) { clock.markers.addAt(clock.manager, clock.toFrame(time)) }
+
+    // Shared with the keyframes panel.
+    readonly property bool snapping: Studio.TimePrefs.snapping
+    // The instants a drag catches on besides clip edges, and whether it catches at all.
+    readonly property var snapExtras: clock.markers.times.concat([clock.markIn, clock.markOut].filter(t => t >= 0))
+    function snapsNow(modifiers) { return clock.snapping !== !!(modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) }
+    // Where something dragged along the ruler lands: on what it catches on while snapping, else on a frame.
+    function snapTime(time, modifiers) {
+        let snapped = clock.snapsNow(modifiers) ? clock.tracks.snapPoint(time, 8 / clock.axis.timeScale, [], clock.snapExtras) : time
+        return snapped !== time ? snapped : clock.toFrame(time)
+    }
+}

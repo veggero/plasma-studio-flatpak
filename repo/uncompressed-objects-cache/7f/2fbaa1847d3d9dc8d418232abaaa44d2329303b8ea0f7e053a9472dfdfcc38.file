@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The colours picked so far, always the full dozen slots so swatches never move.
+RowLayout {
+    id: row
+
+    signal chosen(string hex)
+
+    objectName: "recentRow"
+    spacing: Kirigami.Units.smallSpacing
+
+    Repeater {
+        model: Studio.RecentColors.limit
+
+        Item {
+            id: slot
+            required property int index
+            readonly property string swatchColor: Studio.RecentColors.colors[slot.index] || ""
+            readonly property bool filled: swatchColor !== ""
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            AlphaChecker { anchors.fill: parent; visible: slot.filled; cell: 4 }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: Kirigami.Units.cornerRadius
+                color: slot.filled ? slot.swatchColor : "transparent"
+                border.width: 1
+                border.color: slot.filled ? Qt.rgba(0, 0, 0, 0.25) : Kirigami.Theme.disabledTextColor
+                opacity: slot.filled ? 1 : 0.35
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                enabled: slot.filled
+                cursorShape: Qt.PointingHandCursor
+                onClicked: row.chosen(slot.swatchColor)
+            }
+
+            HoverHandler { id: slotHover }
+            ToolTip.visible: slot.filled && slotHover.hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: slot.swatchColor
+        }
+    }
+}

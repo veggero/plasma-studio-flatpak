@@ -1,0 +1,185 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The canvas corner: snapping and what it snaps to, the rulers, the overlays
+// that apply to what is on screen, and the zoom. Everything here is how the
+// view looks; nothing in the document changes.
+CanvasChip {
+    id: chip
+
+    required property SnapPreferences prefs
+    required property PreviewCamera camera
+    // The overlays that apply right now: [{ key, text, icon, checked, tip }].
+    property var toggles: []
+    signal toggled(string key, bool on)
+    // Whether the page can be tried, and whether it is being.
+    property bool tryAvailable: false
+    property bool trying: false
+    signal tryToggled()
+
+    readonly property real zoomScale: camera.space ? camera.space.scaleX : 1
+    readonly property var zoomLevels: [0.125, 0.25, 0.5, 1, 2, 4, 8]
+
+    function percent(s) { return i18nc("@item zoom level", "%1%", Math.round(s * 100)) }
+
+    contentItem: RowLayout {
+        spacing: 0
+
+        ToolButton {
+            id: tryButton
+            objectName: "tryButton"
+            visible: chip.tryAvailable || chip.trying
+            icon.name: chip.trying ? "media-playback-stop" : "media-playback-start"
+            text: chip.trying ? i18nc("@action:button stop trying the page", "Stop") : i18nc("@action:button try the page", "Try")
+            checkable: true
+            checked: chip.trying
+            // As wide for Try as for Stop, so the chip does not shift as it changes.
+            Layout.preferredWidth: implicitWidth + Math.max(0, Math.max(tryWord.advanceWidth, stopWord.advanceWidth) - (chip.trying ? stopWord : tryWord).advanceWidth)
+            TextMetrics { id: tryWord; font: tryButton.font; text: i18nc("@action:button try the page", "Try") }
+            TextMetrics { id: stopWord; font: tryButton.font; text: i18nc("@action:button stop trying the page", "Stop") }
+            onClicked: chip.tryToggled()
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: chip.trying ? (Studio.Keymap.hint("preview.try") !== "" ? i18n("Stop (%1 or Escape)", Studio.Keymap.hint("preview.try")) : i18n("Stop (Escape)"))
+                                      : Studio.Keymap.tip(i18n("Try the page"), "preview.try")
+        }
+
+        CanvasChipSeparator { visible: tryButton.visible }
+
+        ToolButton {
+            objectName: "snapButton"
+            icon.name: "snap-bounding-box"
+            text: i18nc("@action:button", "Snapping")
+            checkable: true
+            checked: chip.prefs.snapping
+            onToggled: chip.prefs.snapping = checked
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: Studio.Keymap.tip(i18n("Snapping"), "preview.snap")
+        }
+
+        ToolButton {
+            objectName: "snapTargetsButton"
+            Accessible.name: ToolTip.text
+            icon.name: "arrow-down"
+            icon.width: 12
+            icon.height: 12
+            display: AbstractButton.IconOnly
+            implicitWidth: 20
+            leftPadding: 0
+            rightPadding: 0
+            checked: popover.visible
+            onClicked: popover.visible ? popover.close() : popover.open()
+            ToolTip.visible: hovered && !popover.visible
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18n("Snap to")
+        }
+
+        ToolButton {
+            objectName: "rulersButton"
+            icon.name: "measure"
+            text: i18nc("@action:button", "Rulers")
+            checkable: true
+            checked: chip.prefs.rulers
+            onToggled: chip.prefs.rulers = checked
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18n("Rulers and guides. Drag out of a ruler to add a guide.")
+        }
+
+        CanvasChipSeparator {}
+
+        Repeater {
+            model: chip.toggles
+            delegate: ToolButton {
+                required property var modelData
+                objectName: modelData.key + "Button"
+                icon.name: modelData.icon
+                text: modelData.text
+                checkable: true
+                checked: modelData.checked
+                onToggled: chip.toggled(modelData.key, checked)
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: modelData.tip
+            }
+        }
+
+        CanvasChipSeparator { visible: chip.toggles.length > 0 }
+
+        ToolButton {
+            id: zoomButton
+            objectName: "zoomButton"
+            text: chip.percent(chip.zoomScale)
+            icon.name: "arrow-down"
+            icon.width: 12
+            icon.height: 12
+            LayoutMirroring.enabled: true
+            down: !!zoomMenuLoader.item?.visible || pressed
+            onClicked: zoomMenuLoader.load().open()
+            ToolTip.visible: hovered && !zoomMenuLoader.item?.visible
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18n("Zoom")
+        }
+
+        ToolButton {
+            objectName: "fitButton"
+            icon.name: "zoom-fit-best"
+            display: AbstractButton.IconOnly
+            text: i18nc("@action:button", "Fit")
+            onClicked: chip.camera.fit()
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: Studio.Keymap.tip(i18n("Fit the page to the view"), "zoom.fit")
+        }
+    }
+
+    SnapPopover {
+        id: popover
+        prefs: chip.prefs
+        x: chip.width - width
+        y: -height - Kirigami.Units.largeSpacing
+    }
+
+    Studio.MenuLoader {
+        id: zoomMenuLoader
+        sourceComponent: Menu {
+            id: zoomMenu
+            objectName: "zoomMenu"
+            // Over the chip by the height it has: the levels join the menu after
+            // it is made and are laid out as it shows, so a height read as it
+            // opens fell short the first time, hanging it past the window.
+            parent: zoomButton
+            x: 0
+            y: -height - Kirigami.Units.smallSpacing
+
+            MenuItem {
+                text: i18nc("@action:inmenu zoom", "Fit to View")
+                icon.name: "zoom-fit-best"
+                checkable: true
+                checked: !chip.camera.userFramed
+                onTriggered: chip.camera.fit()
+            }
+            MenuSeparator {}
+            Instantiator {
+                model: chip.zoomLevels
+                onObjectAdded: (index, object) => zoomMenu.insertItem(index + 2, object)
+                onObjectRemoved: (index, object) => zoomMenu.removeItem(object)
+                delegate: MenuItem {
+                    required property real modelData
+                    text: chip.percent(modelData)
+                    checkable: true
+                    checked: chip.camera.userFramed && Math.abs(chip.zoomScale - modelData) < 1e-3
+                    onTriggered: chip.camera.zoomToScale(modelData)
+                }
+            }
+        }
+    }
+}

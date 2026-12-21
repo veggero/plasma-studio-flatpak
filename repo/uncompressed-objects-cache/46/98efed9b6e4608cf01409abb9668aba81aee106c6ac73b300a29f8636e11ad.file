@@ -1,0 +1,100 @@
+/**
+ * @edit Scatter
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The box a Scatter drops its copies into, with grips on its corners and
+// sides; the side opposite a grip stays where it is. Ctrl keeps the box's
+// proportions, Shift its centre.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var scatter: editTarget
+    readonly property rect area: scatter ? Qt.rect(0, 0, scatter.areaWidth, scatter.areaHeight) : Qt.rect(0, 0, 0, 0)
+
+    // A layout point in the Scatter's frame: the copies are drawn from the content box's corner.
+    function layoutToFrame(lx, ly) { return Qt.point(scatter.x + lx - scatter.contentBox.x, scatter.y + ly - scatter.contentBox.y) }
+    function areaCorner(ax, ay) {
+        if (!scatter) return Qt.point(0, 0)
+        let p = layoutToFrame(area.width * ax, area.height * ay)
+        return editToScreen(p.x, p.y)
+    }
+
+    // The drag in flight: its frozen frame, the box at its start, and its corner in that frame.
+    property var areaDrag: null
+    property var areaMove: null
+    property int mods: Studio.ModifierWatcher.modifiers
+    onModsChanged: if (areaMove) scheduleDrag(areaMove)
+
+    function beginArea() {
+        areaDrag = { frame: freezeFrame(), start: Qt.rect(area.x, area.y, area.width, area.height), origin: layoutToFrame(0, 0) }
+    }
+
+    // The box the grip at (ax, ay) dragged to (sx, sy) asks for, in the layout's space at the drag's start.
+    function areaFor(ax, ay, sx, sy) {
+        let d = areaDrag, l = frozenToLocal(d.frame, sx, sy)
+        let r = Studio.DragConstraints.gripRect(d.start, ax, ay, l.x - d.origin.x, l.y - d.origin.y, mods)
+        return Qt.rect(r.x, r.y, Math.max(1, r.width), Math.max(1, r.height))
+    }
+
+    function applyArea(ax, ay, sx, sy) {
+        if (!areaDrag || !scatter) return
+        let d = areaDrag, r = areaFor(ax, ay, sx, sy)
+        setProp(scatter, "areaWidth", r.width)
+        setProp(scatter, "areaHeight", r.height)
+        let o = layoutToFrame(0, 0)
+        holdAt(frozenToGroup(d.frame, d.origin.x + r.x, d.origin.y + r.y), o.x, o.y)
+    }
+
+    Studio.OverlayShape {
+        visible: tool.scatter !== null
+        z: 4
+        ShapePath {
+            strokeColor: Kirigami.Theme.highlightColor
+            strokeWidth: 1.5
+            fillColor: Qt.alpha(Kirigami.Theme.highlightColor, 0.06)
+            PathSvg { path: tool.quadPath(tool.areaCorner) }
+        }
+    }
+
+    component AreaGrip: DragHandle {
+        id: grip
+        required property real anchorX
+        required property real anchorY
+        z: 11
+        visible: tool.scatter !== null
+        pos: tool.areaCorner(anchorX, anchorY)
+        editText: i18n("Resize Scatter Area")
+        began: () => tool.beginArea()
+        ended: () => { tool.areaMove = null; tool.areaDrag = null }
+        dragged: p => {
+            tool.areaMove = () => tool.applyArea(grip.anchorX, grip.anchorY, p.x, p.y)
+            tool.areaMove()
+        }
+
+        HoverHandler {
+            cursorShape: grip.tool.gripCursor(grip.anchorX, grip.anchorY)
+        }
+        Rectangle { anchors.centerIn: parent; width: 11; height: 11; radius: width / 2; color: palette.base; border.color: palette.highlight; border.width: 2.5 }
+    }
+
+    Repeater {
+        id: grips
+        model: [Qt.point(0, 0), Qt.point(1, 0), Qt.point(0, 1), Qt.point(1, 1), Qt.point(0.5, 0), Qt.point(0, 0.5), Qt.point(1, 0.5), Qt.point(0.5, 1)]
+        delegate: AreaGrip {
+            // In a delegate its own `tool` hides the module's id.
+            tool: grips.parent
+            required property var modelData
+            anchorX: modelData.x
+            anchorY: modelData.y
+        }
+    }
+}

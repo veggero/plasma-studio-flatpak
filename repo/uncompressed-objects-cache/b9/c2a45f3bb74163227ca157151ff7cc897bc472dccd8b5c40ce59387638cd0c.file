@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Path Mask
+ * @description Keeps the grades above it inside a drawn shape.
+ * @keywords shape window bezier roto matte
+ * @typedef {MaskBase} PathMask
+ * @category Color Grading
+ * @icon editpath
+ * @weight 5
+ * @group Mask
+ */
+import QtQuick
+import Studio
+
+MaskBase {}

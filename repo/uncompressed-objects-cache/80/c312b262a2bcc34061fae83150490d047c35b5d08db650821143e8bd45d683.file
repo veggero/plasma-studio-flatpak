@@ -1,0 +1,158 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// The popover over a hovered name: what the library says it is - its type,
+// range and default, what it does, whether it animates and where else it
+// shows - and the problem underlined there, if any.
+Kirigami.ShadowedRectangle {
+    id: root
+
+    required property Item editor
+    required property TextEdit textArea
+    required property Flickable flickable
+    // [{ start, end, severity, message }]
+    property var problems: []
+    // pos -> { start, end, owner, name, type, range, description, footer } or {}
+    property var docsAt: null
+
+    property var doc: ({})
+    property var problem: null
+
+    readonly property bool shown: opacity > 0
+    readonly property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
+    readonly property color typeColor: dark ? "#5fb8f0" : "#1d7ab8"
+
+    // The hovered word, in the editor's coordinates.
+    property real anchorX: 0
+    property real anchorTop: 0
+    property real anchorBottom: 0
+
+    width: 360
+    height: column.implicitHeight + 20
+    x: Math.max(4, Math.min(anchorX, editor.width - width - 12))
+    // Above the line when there is room, like a tooltip; below otherwise.
+    y: anchorTop - height - 6 >= 0 ? anchorTop - height - 6 : anchorBottom + 8
+    z: 50
+    visible: opacity > 0
+    opacity: 0
+    color: Kirigami.Theme.backgroundColor
+    border.width: 1
+    border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+    radius: Kirigami.Units.cornerRadius
+    shadow.size: 18
+    shadow.yOffset: 4
+    shadow.color: Qt.rgba(0, 0, 0, root.dark ? 0.45 : 0.16)
+
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+    function showAt(pos) {
+        if (pos < 0) return hideNow()
+        let found = root.problems.find(p => pos >= p.start && pos <= p.end) || null
+        let d = root.docsAt ? root.docsAt(pos) : ({})
+        if (!found && (!d || d.start === undefined)) return hideSoon()
+        root.doc = d || ({})
+        root.problem = found
+        let start = found ? found.start : d.start
+        let r = root.textArea.positionToRectangle(start)
+        let p = root.textArea.mapToItem(root.editor, r.x, r.y)
+        root.anchorX = p.x
+        root.anchorTop = p.y
+        root.anchorBottom = p.y + r.height
+        root.opacity = 1
+    }
+    // A problem fixed while it is shown goes, and with it the box, unless the word has docs to show.
+    onProblemsChanged: {
+        if (!root.problem || root.problems.some(p => p.start === root.problem.start && p.message === root.problem.message)) return
+        root.problem = null
+        if (root.doc.start === undefined) root.hideNow()
+    }
+    function hideSoon() { hideTimer.restart() }
+    function hideNow() { hideTimer.stop(); root.opacity = 0 }
+
+    Timer {
+        id: hideTimer
+        interval: 250
+        onTriggered: if (!pointer.hovered) root.opacity = 0
+    }
+
+    HoverHandler { id: pointer; onHoveredChanged: if (!hovered) root.hideSoon() }
+
+    Connections {
+        target: root.flickable
+        function onContentYChanged() { root.hideNow() }
+    }
+
+    ColumnLayout {
+        id: column
+        x: 12
+        y: 10
+        width: root.width - 24
+        spacing: 0
+
+        RowLayout {
+            visible: !!root.problem
+            Layout.fillWidth: true
+            Layout.bottomMargin: root.doc.start !== undefined ? 6 : 0
+            spacing: 6
+            Kirigami.Icon {
+                Layout.preferredWidth: 14
+                Layout.preferredHeight: 14
+                Layout.alignment: Qt.AlignTop
+                source: root.problem && root.problem.severity === "error" ? "dialog-error" : "dialog-warning"
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.94
+                color: root.problem && root.problem.severity === "error" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
+                text: root.problem ? root.problem.message : ""
+            }
+        }
+
+        // `LUT.intensity : real (0 – 1)`
+        Label {
+            visible: root.doc.start !== undefined
+            Layout.fillWidth: true
+            textFormat: Text.StyledText
+            font.family: Studio.SvgHelper.drawnFamily("Noto Sans Mono")
+            font.pointSize: 9
+            elide: Text.ElideRight
+            readonly property string muted: Qt.alpha(Kirigami.Theme.textColor, 0.6)
+            text: {
+                let d = root.doc
+                if (d.start === undefined) return ""
+                let t = `<b><font color="${root.typeColor}">${d.owner}</font></b>`
+                if (d.name) t += "." + d.name
+                if (d.type) t += ` : <font color="${root.typeColor}">${d.type}</font>`
+                if (d.range) t += ` <font color="${muted}">${d.range}</font>`
+                return t
+            }
+        }
+
+        Label {
+            visible: !!root.doc.description
+            Layout.fillWidth: true
+            Layout.topMargin: 4
+            wrapMode: Text.Wrap
+            lineHeight: 1.1
+            font.pointSize: 9.4
+            text: root.doc.description || ""
+        }
+
+        Label {
+            visible: !!root.doc.footer
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            wrapMode: Text.Wrap
+            font.pointSize: 8.6
+            color: Qt.alpha(Kirigami.Theme.textColor, 0.6)
+            text: root.doc.footer || ""
+        }
+    }
+}

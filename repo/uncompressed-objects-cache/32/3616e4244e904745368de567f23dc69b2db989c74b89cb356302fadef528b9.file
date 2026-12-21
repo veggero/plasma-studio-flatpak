@@ -1,0 +1,78 @@
+/**
+ * @edit Perspective
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// Corner handles for a Perspective: its eight numbers are where its target's
+// corners land, in the target's local frame, which is offset from the
+// Perspective's own by where the target sits.
+Studio.EditorTool {
+    id: editor
+
+    readonly property var perspNode: editTarget
+    readonly property var sourceNode: perspNode ? perspNode.target : null
+    // In drawing order.
+    readonly property var corners: [{ xKey: "tlX", yKey: "tlY" }, { xKey: "trX", yKey: "trY" }, { xKey: "brX", yKey: "brY" }, { xKey: "blX", yKey: "blY" }]
+
+    function cornerScreen(i) {
+        if (!perspNode || !sourceNode) return Qt.point(0, 0)
+        const c = corners[i]
+        return editToScreen(sourceNode.x + perspNode[c.xKey], sourceNode.y + perspNode[c.yKey])
+    }
+
+    function moveCorner(i, sx, sy) {
+        if (!perspNode || !sourceNode) return
+        const c = corners[i]
+        const p = editToLocal(sx, sy)
+        setProp(perspNode, c.xKey, p.x - sourceNode.x)
+        setProp(perspNode, c.yKey, p.y - sourceNode.y)
+    }
+
+    Studio.OverlayShape {
+        visible: editor.sourceNode !== null
+        ShapePath {
+            strokeColor: palette.highlight
+            strokeWidth: 2
+            strokeStyle: ShapePath.DashLine
+            fillColor: "transparent"
+            startX: editor.cornerScreen(0).x
+            startY: editor.cornerScreen(0).y
+            PathLine { x: editor.cornerScreen(1).x; y: editor.cornerScreen(1).y }
+            PathLine { x: editor.cornerScreen(2).x; y: editor.cornerScreen(2).y }
+            PathLine { x: editor.cornerScreen(3).x; y: editor.cornerScreen(3).y }
+            PathLine { x: editor.cornerScreen(0).x; y: editor.cornerScreen(0).y }
+        }
+    }
+
+    // Round and above the transform editor's square handles, which sit at the same places on an untouched quad.
+    Repeater {
+        model: editor.corners.length
+        delegate: DragHandle {
+            id: handleRef
+            required property int index
+            tool: editor
+            visible: editor.sourceNode !== null
+            z: 11
+            pos: editor.cornerScreen(index)
+            editText: i18n("Move Corner")
+            dragged: p => editor.moveCorner(handleRef.index, p.x, p.y)
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: 14
+                height: 14
+                radius: width / 2
+                color: palette.base
+                border.color: palette.highlight
+                border.width: 3
+            }
+        }
+    }
+}

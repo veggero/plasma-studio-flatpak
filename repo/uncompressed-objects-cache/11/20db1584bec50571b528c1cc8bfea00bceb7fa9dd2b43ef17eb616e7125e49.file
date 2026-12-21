@@ -1,0 +1,829 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtCore
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The monitor: one element rendered at whatever zoom and pan the camera holds,
+// the overlays that edit it on top, and the transport underneath.
+Item {
+    id: root
+
+    required property var manager
+    // Whether this view is the visible one; hidden tabs stay alive.
+    property bool active: true
+    // Set when the timeline offers Duplicate and Delete for the same selection.
+    property bool editSuppressed: false
+    // The timeline's edits while it shows, where clips pasted here go.
+    property var timeline: null
+    // The Group of a lane picked in the timeline, which the handles go on while no node is selected.
+    property var laneNode: null
+    // Set while a panel below carries the transport, so this view's own steps aside.
+    property bool panelShowsTime: false
+    // What looping plays over, as { from, to } on the active node's clock - a
+    // time panel's selection - or null for the whole of it.
+    property var loopRange: null
+    // Whether a node added while this view shows opens its @edit module here.
+    property bool autoEditOnCreate: true
+    // The toolbar tool armed for draw-to-create, or "".
+    property string activeTool: ""
+    signal requestClearTool()
+    // The empty preview's own ways forward, which the window owns.
+    signal addNodeRequested()
+    signal showNodesRequested()
+    signal fileRequested(var node)
+
+    // A stop for Tab, where the menu key opens the selection's menu.
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Pane
+    Accessible.name: i18n("Preview")
+    Accessible.description: root.manager.selectedNode ? i18n("%1 selected", root.manager.selectedNode.name ?? "") : ""
+    Keys.onPressed: (event) => {
+        if (!Studio.Keymap.matches(event, "menu")) return
+        menus.openFor(root.manager.selectedNode)
+        event.accepted = true
+    }
+    // Whether the keys are this view's or one of its own items'.
+    function holdsFocus() {
+        for (let item = root.Window.activeFocusItem; item; item = item.parent)
+            if (item === root) return true
+        return false
+    }
+
+    // A rung of the window's Escape (see EditorHost.unwind).
+    readonly property bool canUnwind: root.trying || colorDropper.armed || Studio.ObjectPicking.active || editorHost.canUnwind
+    readonly property bool gestureActive: root.trying || colorDropper.armed || editorHost.dragOwner !== null
+    function unwind() {
+        if (root.trying) root.manager.interaction.stop()
+        else if (colorDropper.armed) Studio.ColorSampling.cancel()
+        else if (editorHost.dragOwner === null && Studio.ObjectPicking.active) Studio.ObjectPicking.cancel()
+        else editorHost.unwind()
+    }
+
+    readonly property var activeNodeItem: manager.activeNode
+    property var selection: manager.selectedNode
+
+    // A loaded document lives outside any window; this holds its window reference for the view's lifetime.
+    ShaderEffectSource {
+        width: 1
+        height: 1
+        visible: false
+        live: false
+        textureSize: Qt.size(1, 1)
+        sourceItem: root.activeNodeItem
+    }
+
+    readonly property PreviewCamera camera: PreviewCamera {
+        node: root.activeNodeItem
+        containerWidth: previewArea.width
+        containerHeight: previewArea.height
+        space: root.canvasSpace
+        manager: root.manager
+        insetLeft: (root.rulersEnabled ? 20 : 0) + root.studioInset
+        insetTop: root.rulersEnabled ? 20 : 0
+    }
+    readonly property rect viewRect: camera.viewRect
+
+    Connections {
+        target: root.activeNodeItem
+        function onTimestampChanged() { root.mirrorSeek() }
+    }
+
+    Connections {
+        target: root.manager
+        function onActiveNodeWrapped(groupNode, previousActiveNode) {
+            camera.pendingWrapGroup = groupNode
+            camera.pendingWrapHeld = root.manager.placementIn(previousActiveNode, groupNode) ?? previousActiveNode
+        }
+    }
+
+    // What Try runs into is said as it happens, with a way to the element at fault.
+    property var toldProblems: ({})
+    Connections {
+        target: root.manager.interaction
+        function onRunningChanged() { if (root.trying) root.toldProblems = ({}) }
+        function onReported(element, message) {
+            const key = element + "|" + message
+            if (root.toldProblems[key]) return
+            root.toldProblems[key] = true
+            Studio.AppNotifier.warningWithAction(i18n("%1: %2", element, message), i18n("The page is still running."),
+                                                 i18n("Select %1", Studio.NodeStyle.buttonText(element)), "tryElement", element)
+        }
+    }
+    Connections {
+        target: Studio.AppNotifier
+        function onActionInvoked(key, name) {
+            const node = key === "tryElement" ? root.manager.interaction.elementNamed(name) : null
+            if (node) root.manager.selectedNode = node
+        }
+    }
+
+    // A scope describes a nest inside one composition.
+    onActiveNodeItemChanged: scope.clear()
+
+    // The Canvas node the composition is made on, if any, and where it is on screen.
+    readonly property var pageNode: root.manager.activePage
+    readonly property rect pageScreenRect: {
+        let p = pageNode
+        if (!p) return Qt.rect(0, 0, 0, 0)
+        let tl = canvasSpace.toScreen(p.x, p.y)
+        let br = canvasSpace.toScreen(p.x + p.width, p.y + p.height)
+        return Qt.rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y)
+    }
+
+    // Whether the page is being tried: the pointer and the keys on it are the page's, and the editing handles are off.
+    readonly property bool trying: root.manager.interaction.running
+    // Only a page with rules, behaviors or interface controls has anything to try.
+    readonly property bool canTry: !!root.pageNode && !!root.activeNodeItem
+                                   && root.manager.interaction.logicRevision >= 0 && root.manager.interaction.interactive(root.pageNode)
+    function toggleTry() {
+        const interaction = root.manager.interaction
+        if (interaction.running) return interaction.stop()
+        if (!root.canTry) return
+        if (root.controller.playing) root.controller.pause()
+        if (interaction.start()) tryInput.forceActiveFocus()
+    }
+
+    // Rulers and guides are things you look at; snapping is a thing the pointer does.
+    // Both remembered across restarts; tests point `snapSettingsLocation` at a scratch file.
+    property alias snapEnabled: snapPrefs.snapping
+    property alias rulersEnabled: snapPrefs.rulers
+    property alias snapSettingsLocation: snapPrefs.location
+    readonly property SnapPreferences snapPrefs: SnapPreferences { id: snapPrefs }
+    // The overlays the view chip offers where they apply, remembered per user.
+    readonly property Settings overlayPrefs: Settings {
+        category: "PreviewOverlays"
+        location: snapPrefs.location
+        property bool safeZones: true
+        property bool maskOverlay: true
+        property bool beforeAfter: false
+        property bool onionSkin: true
+        property bool motionPath: true
+        property bool showHiddenSources: true
+    }
+    // The Scenes node the composition is built from, if any.
+    readonly property var scenesNode: Studio.SourceChain.from(activeNodeItem).find(n => Studio.JSDocParser.getComponentName(n) === "Scenes") ?? null
+
+    // Studio mode: the program moves to the right half, the scene lined up
+    // next shows on the left, and Take sits in the gap between them.
+    readonly property bool studioMode: !!root.scenesNode && root.scenesNode.studioMode === true
+    readonly property real studioGap: Math.round(Kirigami.Units.gridUnit * 8)
+    // How far studio mode has come in, eased, so the program page slides aside.
+    property real studioShare: root.studioMode ? 1 : 0
+    Behavior on studioShare { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+    readonly property real studioInset: root.studioShare * Math.max(0, previewArea.width / 2 + root.studioGap / 2 - root.camera.fitMarginPx)
+    // The next scene's page: the program's mirrored across the gap, fitted
+    // into the left half when the program is zoomed past it.
+    readonly property rect studioNextRect: {
+        const p = root.pageScreenRect, w = previewArea.width, h = previewArea.height
+        const next = studioMonitor.next
+        const aspect = next && next.width > 0 && next.height > 0 ? next.width / next.height : p.height > 0 ? p.width / p.height : 16 / 9
+        const m = root.camera.fitMarginPx, top = root.chipInsetTop
+        const roomW = Math.max(1, w / 2 - root.studioGap / 2 - m), roomH = Math.max(1, h - top - 2 * m)
+        let width = p.width > 0 ? Math.min(p.width, roomW) : roomW
+        let height = width / aspect
+        if (height > roomH) { height = roomH; width = height * aspect }
+        const middle = p.height > 0 ? p.y + p.height / 2 : top + m + roomH / 2
+        const right = p.width > 0 ? Math.min(w - p.x, w / 2 - root.studioGap / 2) : w / 2 - root.studioGap / 2
+        return Qt.rect(Math.round(right - width), Math.round(middle - height / 2), Math.round(width), Math.round(height))
+    }
+    // Whether the guide lines are drawn while the rulers are up; not persisted.
+    property bool guidesVisible: true
+    readonly property var activeSnapGuides: rulersEnabled && guidesVisible ? guideStore.guides : []
+
+    // Gated on `active`: two enabled Shortcuts on one sequence fire neither.
+    component ViewKey: Shortcut {
+        property string action
+        sequences: Studio.Keymap.keys(action)
+        enabled: root.active && !!root.activeNodeItem
+    }
+    // Inkscape's key.
+    ViewKey {
+        objectName: "snapShortcut"
+        action: "preview.snap"
+        enabled: root.active && !Studio.ModifierWatcher.editingText
+        onActivated: root.snapEnabled = !root.snapEnabled
+    }
+    ViewKey { objectName: "tryShortcut"; action: "preview.try"; onActivated: root.toggleTry() }
+    // Lightroom's key.
+    ViewKey {
+        objectName: "compareShortcut"
+        action: "preview.compare"
+        enabled: root.active && root.comparedContext.graded && !Studio.ModifierWatcher.editingText
+        onActivated: root.overlayPrefs.beforeAfter = !root.overlayPrefs.beforeAfter
+    }
+    ViewKey {
+        objectName: "selectAllShortcut"
+        action: "preview.selectAll"
+        enabled: root.active && !!root.activeNodeItem && !Studio.ModifierWatcher.editingText
+        onActivated: root.band.selectAll()
+    }
+    // Whether the timeline holds the keys, whose Ctrl+G links the clips picked.
+    property bool timelineHoldsKeys: false
+    ViewKey {
+        objectName: "groupShortcut"
+        action: "preview.group"
+        enabled: root.active && !!root.activeNodeItem && !root.timelineHoldsKeys
+        onActivated: menus.actions.groupAction.trigger()
+    }
+    ViewKey { action: "zoom.fit"; onActivated: root.camera.fit() }
+    ViewKey { action: "zoom.actual"; onActivated: root.camera.zoomToScale(1) }
+    ViewKey { action: "zoom.in"; onActivated: root.camera.zoomStep(viewChip.zoomLevels, 1) }
+    ViewKey { action: "zoom.out"; onActivated: root.camera.zoomStep(viewChip.zoomLevels, -1) }
+
+    readonly property GuideStore guideStore: GuideStore {
+        page: root.pageNode
+        manager: root.manager
+    }
+
+    // Between the active element's coordinates and the preview's pixels.
+    readonly property CanvasSpace canvasSpace: CanvasSpace {
+        view: previewCanvas
+        node: root.activeNodeItem
+        viewRect: root.viewRect
+    }
+    // Which group's children a click means; double-clicking one steps in.
+    readonly property SelectionScope scope: SelectionScope { rootNode: root.activeNodeItem }
+    readonly property PreviewHitTest hitTest: PreviewHitTest {
+        manager: root.manager
+        node: root.activeNodeItem
+        scopeGroup: root.scope.group
+    }
+    readonly property RubberBand band: RubberBand {
+        group: root.scope.group
+        space: root.canvasSpace
+        manager: root.manager
+        scopeXform: editorHost.scopeXform
+    }
+    readonly property SelectionContext selectionContext: SelectionContext {
+        group: editorHost.groupNode
+        selection: root.selection
+    }
+    // What Before / after compares: the selection's picture, or with nothing
+    // picked a picture that is the whole document (a photo opened on its
+    // own), whose comparison should not go with a click on the grey around it.
+    readonly property SelectionContext comparedContext: SelectionContext {
+        group: editorHost.groupNode
+        selection: root.selection ?? (editorHost.groupNode?.targets === undefined ? editorHost.groupNode : null)
+    }
+
+    // The overlays that apply to what is on screen, as the view chip offers them.
+    // The Safe Area node reading the page, or what is made from it, whose platform the preview shades.
+    readonly property var safeArea: pageSafeArea.area
+    Studio.NodeSafeArea {
+        id: pageSafeArea
+        manager: root.manager
+        node: root.activeNodeItem
+        page: root.pageNode
+    }
+    readonly property bool safeZonesApply: safeArea !== null
+    readonly property var overlayToggles: {
+        let out = []
+        if (safeZonesApply) out.push({ key: "safeZones", text: i18nc("@action:button", "Safe zones"), icon: "smartphone", checked: overlayPrefs.safeZones,
+                                       tip: i18n("Where %1 covers the video", safeArea.platform) })
+        if (selectionContext.mask) out.push({ key: "maskOverlay", text: i18nc("@action:button", "Mask overlay"), icon: "view-visible", checked: overlayPrefs.maskOverlay,
+                                              tip: i18n("Show what the mask leaves out") })
+        if (comparedContext.graded) out.push({ key: "beforeAfter", text: i18nc("@action:button", "Before / after"), icon: "view-split-left-right", checked: overlayPrefs.beforeAfter,
+                                                tip: Studio.Keymap.tip(i18n("Compare with and without effects"), "preview.compare") })
+        if (Studio.Proxies.available > 0) out.push({ key: "proxies", text: i18nc("@action:button draw footage from its proxy files", "Proxies"), icon: "view-preview",
+                                                     checked: Studio.AppSettings.useProxies,
+                                                     tip: i18n("Draw footage from its smaller proxy files, to keep it moving. Exports always read the footage itself.") })
+        return out
+    }
+    readonly property bool comparing: active && overlayPrefs.beforeAfter && comparedContext.graded
+    // Where chips along the top-left edge start, clear of the rulers.
+    readonly property real chipInsetLeft: (rulersEnabled ? 20 : 0) + Kirigami.Units.largeSpacing
+    readonly property real chipInsetTop: (rulersEnabled ? 20 : 0) + Kirigami.Units.largeSpacing
+    // Where the chips over the page's top edge end, for overlays that go under them; 0 while there are none.
+    readonly property real chipRowBottom: previewArea.y + Math.max(programChips.rowBottom, scopeTrail.shown ? scopeTrail.y + scopeTrail.height : 0)
+
+    PreviewMenus {
+        id: menus
+        manager: root.manager
+        timeline: root.timeline
+        viewActive: root.active
+        // Picked path points are what Delete means while the path editor has some.
+        yieldsDuplicateAndDelete: root.editSuppressed
+                                  || (!!Studio.PathEditFocus.editor && Studio.PathEditFocus.editor.selectedIndices.length > 0)
+    }
+    readonly property alias contextMenu: menus.editMenu
+    property alias relinkTarget: menus.relinkTarget
+    // How the armed tool is used, for the footer.
+    readonly property string toolHint: editorHost.createTool?.hint ?? ""
+
+    function contextSelect(node) { if (node) root.manager.contextSelect(node) }
+
+    function handleClick(target, button, modifiers) {
+        if (button === Qt.RightButton) return menus.openFor(target)
+        // As in the graph: Ctrl toggles, Shift adds.
+        if (modifiers & Qt.ControlModifier) { if (target) root.manager.toggleSelectedNode(target); return }
+        if (modifiers & Qt.ShiftModifier) { if (target) root.manager.selectNodes([target], true); return }
+        root.manager.selectedNode = target
+        // Selecting raises the transform editor's drag body over the node, so the host stitches double-clicks.
+        editorHost.reportTap(target)
+    }
+
+    // A view navigated away from stops playing; one coming back needs a window of its own again.
+    onActiveChanged: {
+        if (root.active) heldWindow.follow()
+        else if (controller.playing) controller.pause()
+        if (!root.active && root.trying) root.manager.interaction.stop()
+    }
+
+    readonly property var controller: previewCanvas.controller
+    readonly property bool playing: controller.playing
+    readonly property real playheadTime: activeNodeItem && activeNodeItem.timestamp !== undefined ? activeNodeItem.timestamp : 0
+    readonly property real endTime: activeNodeItem ? (activeNodeItem.t || 0) + (activeNodeItem.duration || 0) : 0
+
+    // One engine per view: a node reachable through several controllers must not have several.
+    Studio.MiniAudioEngine {
+        target: root.active && root.activeNodeItem && root.activeNodeItem.audioPart ? root.activeNodeItem.audioPart : null
+        // Played backwards, nothing is heard; it starts with the clock.
+        playing: (root.controller.playing && !root.controller.starting && !root.controller.reverse) || root.trying
+        timestamp: root.activeNodeItem ? root.activeNodeItem.timestamp : 0
+        volume: Studio.PlaybackPrefs.level
+        // Trying a document runs it as it would run: at its own pace.
+        speed: root.trying ? 1 : Studio.Shuttle.speed
+    }
+
+    // The animation stops before the write.
+    function seekTo(t) {
+        if (root.trying) return
+        controller.pauseForSeek()
+        if (controller.target) controller.target.timestamp = t
+    }
+
+    function togglePlay() {
+        let node = controller.target
+        if (root.trying) return
+        if (controller.playing) return controller.pause()
+        if (node && !controller.reverse && node.timestamp >= node.t + node.duration) node.timestamp = node.t
+        controller.play()
+    }
+
+    // Play In to Out (Shift+Space): from the timeline's in mark to its out mark, else over the clips picked.
+    Studio.RangePlay {
+        id: rangePlay
+        monitor: root
+        span: root.loopRange
+    }
+    function playInToOut() { if (!root.trying) rangePlay.toggle() }
+    readonly property bool playingInToOut: rangePlay.playing
+
+    // The document's frame rate, for the transport's clock.
+    readonly property real documentFps: root.manager.documentFps
+
+    // A write straight onto the active node, carried up to the chain the controller drives.
+    function mirrorSeek() {
+        let node = controller.target
+        if (!node || !activeNodeItem || activeNodeItem.timestamp === node.timestamp) return
+        controller.pauseForSeek()
+        node.timestamp = activeNodeItem.timestamp
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        Item {
+            id: previewArea
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+
+            // The desk the page sits on: a step darker than the window, whatever the page.
+            Rectangle {
+                anchors.fill: parent
+                color: Kirigami.Theme.backgroundColor.hslLightness > 0.5
+                    ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.055)
+                    : Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, "black", 0.45)
+            }
+
+            PageShadow {
+                rect: root.pageScreenRect
+                visible: !!root.pageNode
+                color: root.pageNode ? root.pageNode.pageColor : "transparent"
+            }
+
+            TapHandler {
+                onTapped: (eventPoint) => {
+                    if (!previewCanvas.contains(previewCanvas.mapFromItem(parent, eventPoint.position))) root.manager.selectedNode = null
+                }
+            }
+
+            // The zoom/pan chain, offscreen so its TextureHelpers render without showing a second copy.
+            Item {
+                id: offscreenChain
+                x: -100000
+                y: -100000
+
+                // The chain renders a held window, not the camera's: between
+                // adoptions a pan or zoom is pure transform arithmetic, so no
+                // texture re-grab happens mid-gesture. The hold follows on
+                // escape, padded a quarter, and lands once the camera rests.
+                QtObject {
+                    id: heldWindow
+                    property real hx: 0
+                    property real hy: 0
+                    property real hw: 0
+                    property real hh: 0
+                    // How much wider than the camera's window the held one is; the texture grows by the same.
+                    property real boost: 1
+                    function adopt(pad) {
+                        hx = camera.panX - camera.viewCropWidth * pad
+                        hy = camera.panY - camera.viewCropHeight * pad
+                        hw = camera.viewCropWidth * (1 + 2 * pad)
+                        hh = camera.viewCropHeight * (1 + 2 * pad)
+                        boost = 1 + 2 * pad
+                    }
+                    function follow() {
+                        if (!root.active) return
+                        settle.restart()
+                        const vx = camera.panX, vy = camera.panY, vw = camera.viewCropWidth, vh = camera.viewCropHeight
+                        if (vw <= 0 || vh <= 0) return
+                        // A view resized to another shape needs a hold of its shape.
+                        const sameShape = hh > 0 && Math.abs(hw / hh - vw / vh) < 0.002 * vw / vh
+                        if (hw > 0 && sameShape && hx <= vx && hy <= vy && hx + hw >= vx + vw && hy + hh >= vy + vh && hw * hh <= 6 * vw * vh) return
+                        adopt(0.25)
+                    }
+                    property Timer settle: Timer { interval: 200; onTriggered: heldWindow.adopt(0) }
+                }
+                // Coalesced while a hold exists: a zoom writes all four camera values.
+                function trackCamera() {
+                    if (heldWindow.hw > 0) Qt.callLater(heldWindow.follow)
+                    else heldWindow.follow()
+                }
+                Connections {
+                    target: camera
+                    function onPanXChanged() { offscreenChain.trackCamera() }
+                    function onPanYChanged() { offscreenChain.trackCamera() }
+                    function onViewCropWidthChanged() { offscreenChain.trackCamera() }
+                    function onViewCropHeightChanged() { offscreenChain.trackCamera() }
+                }
+
+                // An inactive view asks for nothing, except the whole node while
+                // a still is being taken - or while no other view paints it (the
+                // Nodes view up): a node nothing paints is sized as large as it
+                // is, which for 6K footage drew every card's chain, and the
+                // decoders' surfaces, at 6K.
+                Studio.Crop {
+                    id: viewportCrop
+                    // Worked out again as any of what it reads moves, never
+                    // re-entered: taking the node or letting it go changes its
+                    // painters, and so may another view's answer.
+                    property bool _aiming: false
+                    property bool _aimAgain: false
+                    // A crop taking a target pushes its own time down to it, and
+                    // the controller and zoom above it the time they last had,
+                    // from before the node was moved elsewhere (by the audio
+                    // editor, say). So the whole chain takes the node's time
+                    // before the crop takes the node, from the top, as each
+                    // clamps the one under it to its still empty span.
+                    function aim() {
+                        if (_aiming) { _aimAgain = true; return }
+                        _aiming = true
+                        // A node that fails to be aimed at must not leave the
+                        // crop thinking it is still at it, deaf to every later one.
+                        try {
+                            do {
+                                _aimAgain = false
+                                const active = root.activeNodeItem
+                                const paintedElsewhere = !!active && !!active.painters && active.painters.some(p => p.rootItem !== viewportCrop)
+                                const node = root.active || (root.manager && (root.manager.stillsWanted > 0 || !paintedElsewhere)) ? active : null
+                                if (node && node !== viewportCrop.target)
+                                    for (const el of [root.controller, viewportZoom, viewportCrop]) el.timestamp = node.timestamp
+                                viewportCrop.target = node
+                            } while (_aimAgain)
+                        } finally {
+                            _aiming = false
+                        }
+                    }
+                    Connections {
+                        target: root.activeNodeItem
+                        ignoreUnknownSignals: true
+                        function onPaintersChanged() { viewportCrop.aim() }
+                    }
+                    Connections {
+                        target: root.manager
+                        function onStillsWantedChanged() { viewportCrop.aim() }
+                    }
+                    Connections {
+                        target: root
+                        function onActiveChanged() { viewportCrop.aim() }
+                        function onActiveNodeItemChanged() { viewportCrop.aim() }
+                    }
+                    Component.onCompleted: viewportCrop.aim()
+                    cropX: root.active ? heldWindow.hx : 0
+                    cropY: root.active ? heldWindow.hy : 0
+                    cropWidth: root.active ? heldWindow.hw : (target ? target.width : 0)
+                    cropHeight: root.active ? heldWindow.hh : (target ? target.height : 0)
+                }
+
+                Studio.Scale {
+                    id: viewportZoom
+                    target: viewportCrop
+                    scaleX: root.active && heldWindow.hw > 0 ? camera.baseCropWidth / heldWindow.hw : 1
+                    scaleY: root.active && heldWindow.hh > 0 ? camera.baseCropHeight / heldWindow.hh : 1
+                }
+            }
+
+            PreviewCanvas {
+                id: previewCanvas
+                anchors.centerIn: parent
+                manager: root.manager
+                node: root.activeNodeItem
+                renderTarget: viewportZoom
+                held: heldWindow
+                camera: root.camera
+                space: root.canvasSpace
+                hitTest: root.hitTest
+                band: root.band
+                pageRect: root.pageScreenRect
+                pageVisible: !!root.pageNode
+                activeTool: root.activeTool
+                loop: Studio.PlaybackPrefs.loop
+                loopRange: root.loopRange
+                onPicked: (target, button, modifiers) => root.handleClick(target, button, modifiers)
+                onDoubleTapped: (target) => editorHost.handleDoubleClick(target)
+
+                // Over the picture and under the handles.
+                PageOverlays {
+                    id: pageOverlays
+                    visible: !root.trying
+                    view: root
+                    host: editorHost
+                    split: splitDivider.split
+                }
+
+                HoverHandler { id: canvasHover }
+                HoverOutline {
+                    anchors.fill: parent
+                    manager: root.manager
+                    canvas: previewCanvas
+                    space: root.canvasSpace
+                    node: root.activeNodeItem
+                    scopeXform: editorHost.scopeXform
+                    pointer: canvasHover.point.position
+                    shown: canvasHover.hovered && root.active && root.activeTool === "" && !root.playing && !root.trying && !editorHost.dragOwner
+                }
+                InteractionBadges {
+                    anchors.fill: parent
+                    manager: root.manager
+                    canvas: previewCanvas
+                    space: root.canvasSpace
+                    node: root.activeNodeItem
+                    scopeXform: editorHost.scopeXform
+                    pointer: canvasHover.point.position
+                    pointed: canvasHover.hovered && !editorHost.dragOwner
+                    selected: root.selectionContext.top
+                    shown: root.active && !root.trying
+                }
+
+                EditorHost {
+                    id: editorHost
+                    objectName: "editorHost"
+                    anchors.fill: parent
+                    visible: !root.trying
+                    manager: root.manager
+                    node: root.activeNodeItem
+                    laneNode: root.laneNode
+                    scope: root.scope
+                    viewActive: root.active
+                    viewRect: root.viewRect
+                    activeTool: root.activeTool
+                    autoEdit: root.active && root.autoEditOnCreate
+                    snapEnabled: root.snapEnabled
+                    snapGuides: root.activeSnapGuides
+                    snapTargets: snapPrefs.targets
+                    snapDistance: snapPrefs.distance
+                    // Under the program chips, which own the top row over a document of Scenes.
+                    topInset: Math.max(root.rulersEnabled ? 20 : 0, programChips.rowBottom)
+                    // The motion chip shares the top row, on the left.
+                    leftInset: motionChip.shown && motionChip.y < root.chipInsetTop + Kirigami.Units.gridUnit
+                               ? motionChip.x + motionChip.width : 0
+                    cornerChips: [scopeTrail, motionChip].filter(c => c.shown).map(c => Qt.rect(c.x, c.y, c.width, c.height))
+                    // Over the view chip in the bottom corner.
+                    bottomInset: viewChip.shown ? Math.max(0, viewChip.parent.height - viewChip.y) : 0
+                    onRequestClearTool: root.requestClearTool()
+                }
+
+                // Over the handles, so the selection's own drag cannot take them.
+                MotionKeys {
+                    anchors.fill: pageOverlays
+                    overlays: pageOverlays.motion
+                    // An armed tool or an open edit takes presses on the picture.
+                    enabled: root.activeTool === "" && editorHost.editSessions.length === 0
+                }
+
+                ColorDropper {
+                    id: colorDropper
+                    anchors.fill: parent
+                    manager: root.manager
+                    node: editorHost.groupNode
+                    composition: root.activeNodeItem
+                    viewRect: root.viewRect
+                    scopeXform: editorHost.scopeXform
+                    selection: editorHost.selection
+                    topInset: editorHost.topInset
+                    shown: root.active && !root.trying
+                }
+            }
+
+            // The look-at layers, over the canvas wherever it is.
+            Item {
+                x: previewCanvas.x
+                y: previewCanvas.y
+                width: previewCanvas.width
+                height: previewCanvas.height
+
+                // Above the handles, so the selection's own drag cannot take it.
+                SplitDivider {
+                    id: splitDivider
+                    objectName: "splitDivider"
+                    frame: pageOverlays.beforeRect
+                    shown: root.comparing
+                }
+
+                GridOverlay {
+                    anchors.fill: parent
+                    space: root.canvasSpace
+                    page: root.pageNode
+                    shown: root.rulersEnabled && !!root.activeNodeItem
+                }
+
+                RulersOverlay {
+                    anchors.fill: parent
+                    visible: !!root.activeNodeItem
+                    space: root.canvasSpace
+                    store: root.guideStore
+                    showRulers: root.rulersEnabled
+                    showGuides: root.guidesVisible
+                    onGuideVisibilityRequested: (show) => root.guidesVisible = show
+                    snapEnabled: root.snapEnabled
+                    snapTargets: snapPrefs.targets
+                    snapDistance: snapPrefs.distance
+                    group: root.activeNodeItem
+                }
+            }
+
+            PreviewDropArea {
+                id: previewDrop
+                enabled: !root.trying
+                anchors.fill: parent
+                manager: root.manager
+                keysTo: root
+                node: root.activeNodeItem
+                camera: root.camera
+                space: root.canvasSpace
+                canvas: previewCanvas
+                snapEnabled: root.snapEnabled
+                snapGuides: root.activeSnapGuides
+                snapTargets: snapPrefs.targets
+                snapDistance: snapPrefs.distance
+            }
+
+            // Over everything that edits: the page's own pointer and keys, and what is selected as a thin outline.
+            TryOutline {
+                interaction: root.manager.interaction
+                space: root.canvasSpace
+                page: root.activeNodeItem
+                node: root.trying ? root.selection : null
+            }
+
+            TryInput {
+                id: tryInput
+                objectName: "tryInput"
+                anchors.fill: previewCanvas
+                visible: root.trying
+                interaction: root.manager.interaction
+                camera: root.camera
+                space: root.canvasSpace
+            }
+
+            ProgramChips {
+                id: programChips
+                scenes: root.scenesNode
+                manager: root.manager
+                page: root.pageScreenRect.width > 0 ? root.pageScreenRect : Qt.rect(root.chipInsetLeft, root.chipInsetTop + 44, previewArea.width - 2 * root.chipInsetLeft, previewArea.height)
+                insetTop: root.chipInsetTop
+                prefs: root.overlayPrefs
+                // In studio mode the next scene has a page and a chip of its own.
+                nextApart: root.studioMode
+            }
+
+            StudioMonitor {
+                id: studioMonitor
+                scenes: root.scenesNode
+                manager: root.manager
+                shown: root.studioMode && root.active
+                page: root.studioNextRect
+                chipY: programChips.chipY
+                chipHeight: programChips.rowHeight
+                gapCenter: previewArea.width / 2
+                pagesMiddle: root.pageScreenRect.height > 0 ? root.pageScreenRect.y + root.pageScreenRect.height / 2 : previewArea.height / 2
+            }
+
+            // Over the page's top-left corner, above a scope module's own chips when it has any.
+            ScopeTrail {
+                id: scopeTrail
+                readonly property bool scopeHasChips: editorHost.scopeEditUrl !== editorHost.fallbackEditUrl
+                x: Math.max(root.chipInsetLeft, Math.min(root.pageScreenRect.x, previewArea.width - width - Kirigami.Units.largeSpacing))
+                y: Math.max(root.chipInsetTop, programChips.rowBottom + Kirigami.Units.smallSpacing, root.pageScreenRect.y - (scopeHasChips ? 88 : 44))
+                scope: root.scope
+                shown: root.scope.depth > 0 && !root.trying
+                onExitRequested: (level) => {
+                    root.manager.selectedNode = null
+                    root.scope.exitTo(level)
+                }
+            }
+
+            // The animation overlays, while what is selected moves.
+            MotionChip {
+                id: motionChip
+                x: root.chipInsetLeft
+                y: scopeTrail.shown ? scopeTrail.y + scopeTrail.height + Kirigami.Units.smallSpacing : Math.max(root.chipInsetTop, programChips.rowBottom + Kirigami.Units.smallSpacing)
+                shown: root.active && root.selectionContext.animated && !root.trying
+                prefs: root.overlayPrefs
+            }
+
+            TryChip {
+                x: root.chipInsetLeft
+                y: scopeTrail.shown ? scopeTrail.y + scopeTrail.height + Kirigami.Units.smallSpacing : Math.max(root.chipInsetTop, programChips.rowBottom + Kirigami.Units.smallSpacing)
+                shown: root.trying
+            }
+
+            MissingMediaChip {
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: root.chipInsetLeft
+                anchors.bottomMargin: Kirigami.Units.largeSpacing
+                manager: root.manager
+                node: root.activeNodeItem ? root.selection : null
+            }
+
+            PreviewEmptyState {
+                id: emptyState
+                // The node shown, when it reads a file it has not been given yet and has a use for one.
+                readonly property var waiting: {
+                    const n = root.activeNodeItem
+                    const key = n ? root.manager.mediaPathProperty(n) : ""
+                    return key !== "" && String(n[key] || "") === "" && !(n.unusedSettings ?? []).includes(key) ? n : null
+                }
+                anchors.fill: parent
+                visible: !root.activeNodeItem || !!waiting
+                documentEmpty: root.manager.nodes.count === 0
+                waitingNode: waiting
+                dragging: previewDrop.containsDrag && !previewDrop.refusing
+                onAddNodeRequested: root.addNodeRequested()
+                onShowNodesRequested: root.showNodesRequested()
+                onFileRequested: (node) => root.fileRequested(node)
+            }
+
+            ViewChip {
+                id: viewChip
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: Kirigami.Units.largeSpacing
+                shown: !!root.activeNodeItem
+                prefs: snapPrefs
+                camera: root.camera
+                toggles: root.overlayToggles
+                tryAvailable: root.canTry
+                trying: root.trying
+                onTryToggled: root.toggleTry()
+                onToggled: (key, on) => {
+                    if (key === "proxies") Studio.AppSettings.useProxies = on
+                    else root.overlayPrefs[key] = on
+                }
+            }
+
+            // A press in the monitor gives it the keys, as one on the graph or the timeline
+            // does, so the menu key then opens the menu of what the press picked. Over
+            // everything and passive, so whatever is under the pointer still takes the press,
+            // and a field of the monitor's own that has the focus keeps it.
+            Item {
+                anchors.fill: parent
+                PointHandler {
+                    acceptedButtons: Qt.AllButtons
+                    onActiveChanged: if (active && !root.holdsFocus()) root.forceActiveFocus(Qt.MouseFocusReason)
+                }
+            }
+        }
+
+        PreviewTransport {
+            Layout.fillWidth: true
+            enabled: !root.trying
+            node: root.activeNodeItem
+            controller: root.controller
+            fps: root.documentFps
+            panelShowsTime: root.panelShowsTime
+            onPlayToggled: root.togglePlay()
+            onSeekRequested: (t) => root.seekTo(t)
+        }
+    }
+}

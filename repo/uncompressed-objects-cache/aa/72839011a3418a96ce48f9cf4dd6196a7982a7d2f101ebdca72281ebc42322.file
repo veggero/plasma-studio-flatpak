@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Waveform
+ * @description Brightness across the frame, for exposure and legal levels.
+ * @keywords luma scope exposure ire levels
+ * @typedef {Scope} Waveform
+ * @category Scopes
+ * @icon office-chart-area
+ * @weight 95
+ */
+import QtQuick
+import Studio
+
+Scope {
+    id: root
+    binner.mode: ScopeBinner.Waveform
+    graticule.kind: ScopeGraticule.Levels
+    // Channel 3 is luma.
+    binner.channels: [3]
+
+    Scope.Plot {
+        fragmentShader: "qrc:/shaders/scope_waveform.frag.qsb"
+        property real panels: 1
+        property real valueBins: root.binner.binHeight
+    }
+}

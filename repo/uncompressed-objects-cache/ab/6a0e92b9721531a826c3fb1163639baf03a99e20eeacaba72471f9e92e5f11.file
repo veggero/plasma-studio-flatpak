@@ -1,0 +1,119 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// The wheel-and-pinch story every scrolling surface tells, declared inside
+// the Flickable it drives: Ctrl-wheel and pinch zoom about the pointer, a
+// horizontal wheel pans, a vertical wheel scrolls or pans where there is
+// nothing above or below to reach. Kirigami's handler owns the gliding.
+Item {
+    id: gestures
+
+    required property Flickable flickable
+    // `factor` multiplies the surface's own zoom; (x, y) is the gesture's point
+    // in the flickable's own pixels. `notches` is how many mouse-wheel notches
+    // the zoom is, and 0 for a touchpad or a pinch, which move a little at a time.
+    signal zoomRequested(real factor, real x, real y, real notches)
+    // Whether Shift turns a vertical mouse notch sideways, for a surface with room to go that way.
+    property bool shiftPansSideways: false
+
+    // Every wheel that scrolls rather than zooms: the one place a scroll is
+    // known to be the user's own.
+    signal scrolled()
+
+    anchors.fill: parent
+
+    // Touchpads report pixelDelta and mice angleDelta; a notch is one Kirigami step.
+    function wheelPixels(delta, angle) {
+        return delta !== 0 ? delta : angle / 120 * wheel.verticalStepSize
+    }
+
+    // Whether the run of wheel events in progress is a zoom: Ctrl anywhere in
+    // a touchpad run arms it for the rest, so letting go a moment early does
+    // not turn the tail into a scroll. A mouse notch is a run of its own.
+    property bool runZooms: false
+    property Timer runEnd: Timer { interval: 150; onTriggered: gestures.runZooms = false }
+
+    function zooms(event) {
+        let ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+        if (event.pixelDelta.x === 0 && event.pixelDelta.y === 0) return ctrl
+        if (ctrl) gestures.runZooms = true
+        gestures.runEnd.restart()
+        return gestures.runZooms
+    }
+
+    // Zooms if the event is a zoom, at (x, y) in the flickable's pixels; whether it was.
+    function zoomed(event, x, y) {
+        if (!gestures.zooms(event)) return false
+        let d = gestures.wheelPixels(event.pixelDelta.y, event.angleDelta.y)
+        if (d === 0) return true
+        let notches = event.pixelDelta.x === 0 && event.pixelDelta.y === 0 ? event.angleDelta.y / 120 : 0
+        // Exponential, so touchpad and mouse deltas both feel proportional.
+        gestures.zoomRequested(Math.exp(d * 0.004), x, y, notches)
+        return true
+    }
+
+    // A touchpad zoom is taken here, before Kirigami's handler sees it: what
+    // that is given of a touchpad scroll it glides on from, accepted or not, so
+    // a zoom it saw would be followed by the lanes sliding away. Once Kirigami
+    // has taken a run of events it keeps the rest of the run, so its handler
+    // below answers a zoom too.
+    MouseArea {
+        id: zoomCatcher
+        anchors.fill: parent
+        acceptedButtons: Qt.NoButton
+        onWheel: (event) => {
+            let p = gestures.flickable.mapFromItem(zoomCatcher, event.x, event.y)
+            event.accepted = gestures.zoomed(event, p.x, p.y)
+        }
+    }
+
+    // What is not a zoom is a scroll, which Kirigami's handler glides.
+    Kirigami.WheelHandler {
+        id: wheel
+        target: gestures.flickable
+        // Ctrl is zoom's, so it must not also mean "page down".
+        pageScrollModifiers: Qt.NoModifier
+        onWheel: (event) => {
+            if (gestures.zoomed(event, event.x, event.y)) {
+                event.accepted = true
+                return
+            }
+            let d = gestures.wheelPixels(event.pixelDelta.y, event.angleDelta.y)
+            gestures.scrolled()
+            if (gestures.shiftPansSideways && d !== 0 && (event.modifiers & Qt.ShiftModifier)
+                    && event.pixelDelta.x === 0 && event.pixelDelta.y === 0) {
+                event.accepted = true
+                if (d < 0) wheel.scrollRight(-d)
+                else wheel.scrollLeft(d)
+                return
+            }
+            if (d === 0 || gestures.flickable.contentHeight > gestures.flickable.height) return
+            // Only a clearly vertical wheel is transposed, or the sideways half
+            // of a diagonal touchpad scroll would be dropped.
+            if (Math.abs(gestures.wheelPixels(event.pixelDelta.x, event.angleDelta.x)) >= Math.abs(d)) return
+            event.accepted = true
+            if (d < 0) wheel.scrollRight(-d)
+            else wheel.scrollLeft(d)
+        }
+    }
+
+    // A pinch is the same zoom, fed the growth since the last frame.
+    PinchHandler {
+        target: null
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.TouchScreen
+        grabPermissions: PointerHandler.CanTakeOverFromAnything
+        property real lastScale: 1
+        onActiveChanged: lastScale = 1
+        onActiveScaleChanged: {
+            if (!active || activeScale === lastScale) return
+            // The scene position means the same thing wherever the handler ended up.
+            let p = gestures.flickable.mapFromItem(null, centroid.scenePosition.x,
+                                                   centroid.scenePosition.y)
+            gestures.zoomRequested(activeScale / lastScale, p.x, p.y, 0)
+            lastScale = activeScale
+        }
+    }
+}

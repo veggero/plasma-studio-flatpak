@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Saturation
+ * @description Makes the picture more or less colorful.
+ * @keywords color intensity desaturate chroma
+ * @typedef {Effect} Saturation
+ * @category Color Grading
+ * @icon format-fill-color
+ * @weight 45
+ * @param {slider<0,3>} saturation - Saturation
+ */
+import QtQuick
+import Studio
+
+Effect {
+    perPixel: true
+    property real saturation: 1.0
+    fragmentShader: "qrc:/shaders/saturation.frag.qsb"
+}

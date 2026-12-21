@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+Studio.TimedElement {
+    id: root
+    property string name: "Element"
+
+    // An element's own quad draws nothing unless a subclass gives it a
+    // shader; what a group, a clip or a shape shows, its child items draw.
+    // (Qt's default shader would sample a `source` most elements lack.)
+    fragmentShader: "qrc:/shaders/none.frag.qsb"
+
+    // With `t` and `duration`, the equivalent of x/y and width/height for time.
+    property real contentDuration: 0
+
+    // The list of AnimatedProperty driving animations on this element
+    property list<QtObject> animations
+
+    // What makes it interactive: Rules, Behaviors and Expressions, and a
+    // page's Variables (helpers/interaction).
+    property list<QtObject> logic
+
+    onAnimationsChanged: {
+        for (let i = 0; i < animations.length; ++i) {
+            if (animations[i]) animations[i].element = root
+        }
+    }
+
+    animationDuration: Math.max(0, ...animations.map(a => (a.keyframes.length ? a.reach : t) - t))
+
+    // Keys lengthen only what has no end of its own (a still, a shape, a title, or a
+    // wrapper of one): past a Clip's out or footage's end they are never reached, as a
+    // key dragged past a clip's out made the clip play on, frozen, to that key.
+    duration: contentDuration > 0 && !lasting ? contentDuration : Math.max(contentDuration, animationDuration)
+
+    // Nothing of its own that runs out - a still, a shape, a title - so it
+    // shows on past its last keyframe, holding that pose, until something
+    // cuts it (a Clip) or its group ends.
+    lasting: contentDuration <= 0 && duration <= animationDuration
+
+    // The slice of time on show, until something hands it its own.
+    timestamp: t
+
+    // Since we do not use `parent` but we implement a manual
+    // parenting system via `parents`, we have to re-implement
+    // childAt manually
+    function getTargetFromPoint(x, y) {
+        return (x >= 0 && y >= 0 && x < width && y < height) ? root : null
+    }
+
+    // A MiniAudioNode handling the audio part
+    property var audioPart: null
+
+    // The element to render in order to see this node; most nodes refer to
+    // themselves, as it's the default, but e.g. translate nodes render their
+    // targets instead, to avoid one extra rendering pass
+    property Item renderSource: root
+
+    // What a consumer draws to show this element: its renderSource, or, for a
+    // wrapper that is bypassed, whatever it wraps. See InheritElement.
+    property Item outputSource: renderSource
+
+    // Whether the picture it hands up is on at its time. A wrapper handing up
+    // its target's untouched (a Clip, a Delay) is off where it does not play
+    // that target: a Clip longer than its footage or its cues shows nothing past them.
+    property bool pictureOn: true
+
+    // Export has a fixed pixel grid. Interactive resize hysteresis must not
+    // leave a newly activated branch at a thumbnail's texture resolution.
+    property bool exactTextureSizing: false
+
+    // Whether what this draws at its time has a picture yet: footage whose
+    // decoder has not drawn any says no, and so does anything showing it.
+    property bool pictureReady: true
+
+    // What a consumer outside the node graph draws this at, in pixels of its
+    // whole surface: an export capturing it at its output size.
+    property size extraDemand: Qt.size(0, 0)
+
+    property int bitDepth: 8
+
+    // Switched off where it is used: kept in the document, but the group
+    // holding it neither paints nor plays it.
+    property bool hidden: false
+
+    // Kept in the document, but the group holding it plays no sound from it.
+    property bool silent: false
+
+    // How this element should be blended together when
+    // grouped, and at which opacity.
+    property string blendMode: "normal"
+    property real blendOpacity: 1.0
+}

@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtQuick
+import QtCore
+
+// How the monitor plays, whichever transport is showing - the timeline's
+// header or the preview's own strip: looping, the listening level and the
+// speed. The user's, not the document's.
+Settings {
+    category: "Playback"
+
+    property bool loop: false
+    // 0 to 1, and whether it is silenced without forgetting the level.
+    property real volume: 1
+    property bool muted: false
+    // What every monitor's engine plays at; renders and recordings never see it.
+    readonly property real level: muted ? 0 : volume
+    // How fast the monitor plays, at the sound's own pitch; renders never see it.
+    property real speed: 1
+}

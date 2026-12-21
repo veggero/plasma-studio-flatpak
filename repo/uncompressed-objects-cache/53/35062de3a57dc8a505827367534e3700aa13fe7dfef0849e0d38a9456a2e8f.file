@@ -1,0 +1,213 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The colour picker popup around a Studio.ColorPicker. Edits are live; with a
+// manager the whole session is one undo step, and Escape rolls it back.
+Popup {
+    id: root
+
+    // The colour the popup opened on, which the "before" half of the preview keeps showing.
+    property color initialColor: "#ffffff"
+    property bool showAlpha: true
+    property var manager
+    readonly property alias model: picker
+    property bool gestureOpen: false
+    property bool cancelling: false
+    // Built at the first open: every colour row owns one of these.
+    property bool built: false
+    // The node a colour can be picked for from the preview, out of the picture it works on.
+    property var sampleNode: null
+
+    signal picked(color newColor)
+
+    Studio.ColorPicker {
+        id: picker
+        showAlpha: root.showAlpha
+        onPicked: (c) => root.picked(c)
+    }
+
+    function cancel() {
+        root.cancelling = true
+        root.close()
+    }
+
+    // Puts the popup away and lets the preview pick the colour; the alpha stays the one set.
+    property real pickAlpha: 1
+    function pickFromPreview() {
+        root.pickAlpha = root.model.color.a
+        Studio.ColorSampling.begin(root.sampleNode, root)
+        root.close()
+    }
+    Connections {
+        target: Studio.ColorSampling
+        function onPicked(requester, c) {
+            const clamped = v => Math.min(1, Math.max(0, v))
+            if (requester === root) root.picked(Qt.rgba(clamped(c.r), clamped(c.g), clamped(c.b), root.pickAlpha))
+        }
+    }
+
+    // Open on `c`, or move an open popup to it.
+    function openOn(c) {
+        root.initialColor = c
+        if (root.visible) picker.reset(c)
+        else root.open()
+    }
+
+    onAboutToShow: {
+        root.built = true
+        root.cancelling = false
+        picker.reset(root.initialColor)
+        if (root.manager && !root.gestureOpen) {
+            root.manager.journal.beginGesture(i18n("Pick Color"))
+            root.gestureOpen = true
+        }
+    }
+
+    // Without a gesture the rollback is written like any other edit.
+    onClosed: {
+        const hadGesture = root.gestureOpen
+        root.gestureOpen = false
+        if (hadGesture) root.cancelling ? root.manager.journal.cancelGesture() : root.manager.journal.endGesture()
+        if (root.cancelling && !hadGesture) root.picked(root.initialColor)
+        else if (!root.cancelling) Studio.RecentColors.remember(picker.hexText)
+        root.cancelling = false
+    }
+    Component.onDestruction: if (root.gestureOpen) root.manager.journal.endGesture()
+
+    objectName: "colorPickerPopup"
+    // As wide as its rows need, the fourth (alpha) bar and the channel boxes
+    // included: its margins keep it inside the window, but content wider than
+    // the popup spills past both.
+    width: Math.max(340, implicitContentWidth + leftPadding + rightPadding)
+    padding: Kirigami.Units.largeSpacing
+    margins: Kirigami.Units.smallSpacing
+    modal: false
+    focus: true
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+
+    contentItem: Loader {
+        active: root.built
+        sourceComponent: bodyComponent
+        Keys.onEscapePressed: (event) => { root.cancelling = true; event.accepted = false }
+    }
+
+    Component {
+        id: bodyComponent
+        ColumnLayout {
+            spacing: Kirigami.Units.largeSpacing
+
+            ColorPickerBars {
+                Layout.fillWidth: true
+                picker: root.model
+                barWidth: Kirigami.Units.gridUnit
+                squareHeight: Kirigami.Units.gridUnit * 8
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing
+
+                MiniButton {
+                    objectName: "pickFromPreviewButton"
+                    visible: !!root.sampleNode
+                    icon.name: "color-picker"
+                    tip: i18n("Pick from the preview")
+                    onClicked: root.pickFromPreview()
+                }
+
+                // The swatch gives up its room before the hex value does.
+                ColorPreview {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: Kirigami.Units.gridUnit * 2
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 4
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 4
+                    Layout.preferredHeight: hexField.implicitHeight
+                    before: root.initialColor
+                    after: root.model.color
+                    onRevertRequested: root.model.setFromColor(root.initialColor)
+                }
+
+                FontMetrics {
+                    id: hexMetrics
+                    font: hexField.font
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    // Room for the longest value it takes, alpha included.
+                    Layout.minimumWidth: Math.ceil(hexMetrics.advanceWidth("#DDDDDDDD")) + 2 * Kirigami.Units.smallSpacing
+                    implicitHeight: hexField.implicitHeight
+                    radius: Kirigami.Units.cornerRadius
+                    color: Kirigami.Theme.alternateBackgroundColor
+                    border.width: 1
+                    border.color: hexField.activeFocus ? Kirigami.Theme.focusColor : "transparent"
+
+                    // Restoring the binding puts the canonical spelling back: "f00" reads as "#ff0000".
+                    TextField {
+                        id: hexField
+                        objectName: "hexField"
+                        anchors.fill: parent
+                        topPadding: 0
+                        bottomPadding: 0
+                        leftPadding: Kirigami.Units.smallSpacing
+                        rightPadding: Kirigami.Units.smallSpacing
+                        horizontalAlignment: TextInput.AlignHCenter
+                        verticalAlignment: TextInput.AlignVCenter
+                        background: null
+                        text: root.model.hexText
+                        maximumLength: 9
+                        inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                        function commit() {
+                            root.model.applyHex(text)
+                            text = Qt.binding(() => root.model.hexText)
+                        }
+                        onEditingFinished: commit()
+                        Keys.onReturnPressed: commit()
+                        Keys.onEnterPressed: commit()
+                    }
+                }
+
+                Row {
+                    spacing: 0
+                    Button {
+                        objectName: "rgbModeButton"
+                        text: i18n("RGB")
+                        checkable: true
+                        checked: root.model.entryMode === 0
+                        onClicked: root.model.entryMode = 0
+                    }
+                    Button {
+                        objectName: "hslModeButton"
+                        text: i18n("HSL")
+                        checkable: true
+                        checked: root.model.entryMode === 1
+                        onClicked: root.model.entryMode = 1
+                    }
+                }
+            }
+
+            ColorChannelRow { Layout.fillWidth: true; picker: root.model }
+
+            Kirigami.Separator { Layout.fillWidth: true }
+
+            Label {
+                text: i18n("Recently used")
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+            }
+
+            RecentColorsRow {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Kirigami.Units.gridUnit * 1.2
+                onChosen: (hex) => root.model.setFromColor(hex)
+            }
+        }
+    }
+}

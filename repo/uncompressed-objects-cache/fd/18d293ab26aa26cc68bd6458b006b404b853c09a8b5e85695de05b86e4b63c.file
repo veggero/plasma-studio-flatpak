@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The picker's face: the saturation/value square and the hue, saturation,
+// lightness and alpha bars beside it.
+RowLayout {
+    id: bars
+
+    required property Studio.ColorPicker picker
+    required property real barWidth
+    required property real squareHeight
+    readonly property var hsl: picker.hsl
+
+    spacing: Kirigami.Units.smallSpacing
+
+    function hslColor(h, s, l) {
+        const c = Studio.ColorMath.hslToRgb(h, s, l)
+        return Qt.rgba(c.r, c.g, c.b, 1)
+    }
+
+    ColorSquare {
+        objectName: "svSquare"
+        picker: bars.picker
+        Layout.fillWidth: true
+        Layout.preferredHeight: bars.squareHeight
+        Layout.rightMargin: Kirigami.Units.largeSpacing - Kirigami.Units.smallSpacing
+    }
+
+    component Bar: ColorBar {
+        Layout.preferredWidth: bars.barWidth
+        Layout.preferredHeight: bars.squareHeight
+    }
+
+    Bar {
+        objectName: "hueBar"
+        position: bars.picker.hue / 360
+        onDragged: (f) => bars.picker.hue = f * 360
+        fill: Gradient {
+            GradientStop { position: 0.000; color: "#ff0000" }
+            GradientStop { position: 0.167; color: "#ffff00" }
+            GradientStop { position: 0.333; color: "#00ff00" }
+            GradientStop { position: 0.500; color: "#00ffff" }
+            GradientStop { position: 0.667; color: "#0000ff" }
+            GradientStop { position: 0.833; color: "#ff00ff" }
+            GradientStop { position: 1.000; color: "#ff0000" }
+        }
+    }
+
+    Bar {
+        objectName: "satBar"
+        position: 1 - bars.hsl.s
+        onDragged: (f) => bars.picker.setHslChannel(1, 1 - f)
+        fill: Gradient {
+            GradientStop { position: 0.0; color: bars.hslColor(bars.hsl.h, 1, bars.hsl.l) }
+            GradientStop { position: 1.0; color: bars.hslColor(bars.hsl.h, 0, bars.hsl.l) }
+        }
+    }
+
+    Bar {
+        objectName: "lightBar"
+        position: 1 - bars.hsl.l
+        onDragged: (f) => bars.picker.setHslChannel(2, 1 - f)
+        fill: Gradient {
+            GradientStop { position: 0.0; color: "#ffffff" }
+            GradientStop { position: 0.5; color: bars.hslColor(bars.hsl.h, bars.hsl.s, 0.5) }
+            GradientStop { position: 1.0; color: "#000000" }
+        }
+    }
+
+    Bar {
+        objectName: "alphaBar"
+        visible: bars.picker.showAlpha
+        position: 1 - bars.picker.alpha
+        onDragged: (f) => bars.picker.alpha = 1 - f
+        fill: Gradient {
+            GradientStop { position: 0.0; color: Qt.alpha(bars.picker.color, 1) }
+            GradientStop { position: 1.0; color: Qt.alpha(bars.picker.color, 0) }
+        }
+        AlphaChecker { anchors.fill: parent; cell: 5; z: -1 }
+    }
+}

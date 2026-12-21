@@ -1,0 +1,150 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// What pressing and dragging cards does: a press selects what it lands on
+// (Shift adds, Ctrl toggles on the click), a drag moves the whole selection
+// as one undo step, and an Alt-drag carries copies off, leaving the
+// originals where they were. A lone unwired card let go on a wire goes
+// into it, unless Alt is held; Shift held snaps the card dragged to the grid.
+// Besides the manager's cards, a frame or a wire can be picked on its own.
+QtObject {
+    id: selection
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphLook look
+    required property Studio.NodeGraphLinks links
+    required property Studio.GraphWireEdits edits
+    required property Studio.NodeGraphGlide glide
+    // What takes the keys once a card is pressed.
+    required property Item keysTo
+
+    // The frame picked, or -1; the wire picked is the links' `selected`.
+    property int frame: -1
+    onFrameChanged: if (selection.frame >= 0 && selection.links.selected) selection.links.selected = null
+    readonly property Connections watcher: Connections {
+        target: selection.manager
+        function onSelectedNodesChanged() { if (selection.manager.selectedNode && selection.links.selected) selection.links.selected = null }
+    }
+    readonly property bool picked: selection.manager.selectedNode !== null || selection.frame >= 0 || selection.links.selected !== null
+    function selectWire(spec) {
+        selection.manager.selectedNode = null
+        selection.frame = -1
+        selection.links.selected = spec
+    }
+    function clear() {
+        selection.manager.selectedNode = null
+        selection.frame = -1
+        selection.links.selected = null
+    }
+
+    // The slots being carried, and where each started.
+    property var dragSet: []
+    property var dragStarts: []
+    // The wire the card carried would go into if let go now, or null.
+    property var insertWire: null
+    onInsertWireChanged: selection.links.insertSpec = selection.insertWire
+
+    // Whether a press at `scenePos` is on one of the slot's sockets, which
+    // pull wires rather than select.
+    function onSocket(slot, scenePos) { return selection.cards.socketAt(slot.sourceItem, scenePos, 11) !== null }
+    function press(slot, modifiers) {
+        selection.keysTo.forceActiveFocus()
+        selection.frame = -1
+        if (modifiers & Qt.ShiftModifier) selection.manager.selectNodes([slot.sourceItem], true)
+        else if (!(modifiers & Qt.ControlModifier) && !slot.selected) selection.manager.selectedNode = slot.sourceItem
+    }
+    function click(slot, modifiers) {
+        if (modifiers & Qt.ControlModifier) selection.manager.toggleSelectedNode(slot.sourceItem)
+        else if (!(modifiers & Qt.ShiftModifier) && selection.manager.selectedNodes.length > 1) selection.manager.selectedNode = slot.sourceItem
+    }
+    // The selected cards on show.
+    function slots() {
+        let out = []
+        for (const node of selection.manager.selectedNodes) {
+            let s = selection.cards.cardOf(node)
+            if (s && s.present) out.push(s)
+        }
+        return out
+    }
+
+    // A drag that started on a socket is the socket's wire, and a Ctrl press
+    // is a toggle: neither is a move.
+    function beginDrag(slot, modifiers, pressedAt) {
+        if ((modifiers & Qt.ControlModifier) || selection.onSocket(slot, pressedAt)) return
+        selection.glide.cancel()
+        let moved = selection.slots()
+        if (!moved.includes(slot)) moved = [slot]
+        let copying = (modifiers & Qt.AltModifier) !== 0
+        selection.manager.journal.beginGesture(copying ? i18np("Duplicate Node", "Duplicate %1 Nodes", moved.length) : i18np("Move Node", "Move %1 Nodes", moved.length))
+        if (copying) moved = selection.copies(moved)
+        selection.dragStarts = moved.map(s => ({ slot: s, x: s.x, y: s.y }))
+        selection.dragSet = moved
+    }
+    // The copies start where the originals are, so the drag carries them off.
+    function copies(originals) {
+        let made = selection.manager.copyNodes(originals.map(s => s.sourceItem))
+        let slots = made.map(c => selection.cards.cardOf(c)).filter(s => !!s)
+        return slots.length === originals.length ? slots : originals
+    }
+    function moveDrag(delta) {
+        if ((Studio.ModifierWatcher.modifiers & Qt.ShiftModifier) && selection.dragStarts.length)
+            delta = selection.snapped(selection.dragStarts[0], delta)
+        for (const d of selection.dragStarts) {
+            d.slot.x = Math.round(d.x + delta.x)
+            d.slot.y = Math.round(d.y + delta.y)
+        }
+        selection.insertWire = selection.wireUnder()
+    }
+    // `delta` nudged so the card `d` started at lands on the canvas's grid.
+    function snapped(d, delta) {
+        const g = selection.look.gridStep
+        return Qt.point(Math.round((d.x + delta.x) / g) * g - d.x, Math.round((d.y + delta.y) / g) * g - d.y)
+    }
+    function wireUnder() {
+        if (selection.dragSet.length !== 1 || (Studio.ModifierWatcher.modifiers & Qt.AltModifier)) return null
+        let s = selection.dragSet[0]
+        return selection.edits.insertableWire(s.sourceItem, Qt.point(s.x + s.width / 2, s.y + selection.look.headerMiddle))
+    }
+    function endDrag() {
+        if (!selection.dragSet.length) return
+        let wire = selection.wireUnder()
+        if (wire) selection.edits.insertIntoWire(selection.dragSet[0].sourceItem, wire)
+        selection.growFrames(selection.dragSet)
+        selection.insertWire = null
+        selection.dragSet = []
+        selection.dragStarts = []
+        selection.manager.journal.endGesture()
+    }
+
+    // A frame holds the cards whose title sits inside it: one of `moved` let
+    // go there and hanging out of it makes the frame grow round it, in the
+    // same step. It stuck out, and only the frame's title showed it was held.
+    function growFrames(moved) {
+        const m = selection.look.frameMargin, title = selection.look.frameTitle, frames = selection.manager.frames
+        for (let i = 0; i < frames.count; ++i) {
+            let f = frames.get(i)
+            let held = selection.cards.cardsInFrame(Qt.rect(f.frameX, f.frameY, f.frameWidth, f.frameHeight)).filter(s => moved.includes(s))
+            if (!held.length) continue
+            let b = selection.cards.boxOf(held)
+            let left = Math.min(f.frameX, b.x - m), top = Math.min(f.frameY, b.y - title)
+            let right = Math.max(f.frameX + f.frameWidth, b.x + b.width + m), bottom = Math.max(f.frameY + f.frameHeight, b.y + b.height + m)
+            if (left < f.frameX || top < f.frameY || right > f.frameX + f.frameWidth || bottom > f.frameY + f.frameHeight)
+                selection.manager.setFrameRect(f.frameId, Qt.rect(left, top, right - left, bottom - top))
+        }
+    }
+
+    // The selected cards lined up as GraphTypes.aligned says `how`, as one step.
+    function align(how) {
+        let slots = selection.slots()
+        if (slots.length < 2) return
+        let to = Studio.GraphTypes.aligned(slots.map(s => Qt.rect(s.x, s.y, s.width, s.height)), how)
+        selection.manager.journal.beginGesture(i18n("Align Nodes"))
+        slots.forEach((s, i) => selection.manager.layout.moveNode(s.sourceItem, to[i].x, to[i].y))
+        selection.manager.journal.endGesture()
+    }
+}

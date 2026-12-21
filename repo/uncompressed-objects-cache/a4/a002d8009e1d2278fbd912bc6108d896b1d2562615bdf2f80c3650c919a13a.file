@@ -1,0 +1,381 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtCore
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Every key the application answers to, grouped by where it works. The
+// Shortcuts that bind them, the key handlers that match them, the tooltips
+// that mention them and Settings › Shortcuts all read this one list.
+//
+// An action's `keys` are portable strings, the first being the one a
+// tooltip names. `held` marks a key that works while held down. Not
+// StandardKeys: on Linux those stand for every key the platform lists, Delete
+// for Ctrl+D as well (which Duplicate needs), Undo for F14, and a Shortcut
+// or a menu item binds only the first of them.
+//
+// Delete removes and leaves a gap wherever there is time to leave one - the
+// timeline, the audio editor - and Shift+Delete removes and closes it.
+QtObject {
+    id: map
+
+    readonly property var contexts: [
+        { id: "window", title: i18n("Everywhere"), note: "", actions: [
+            { id: "document.new", name: i18n("New project"), keys: ["Ctrl+N"] },
+            { id: "document.open", name: i18n("Open"), keys: ["Ctrl+O"] },
+            { id: "document.save", name: i18n("Save"), keys: ["Ctrl+S"] },
+            { id: "document.saveAs", name: i18n("Save As"), keys: ["Ctrl+Shift+S"] },
+            { id: "document.close", name: i18n("Close the project"), keys: ["Ctrl+W"] },
+            { id: "document.next", name: i18n("Next open project"), keys: ["Ctrl+PgDown"] },
+            { id: "document.previous", name: i18n("Previous open project"), keys: ["Ctrl+PgUp"] },
+            { id: "edit.undo", name: i18n("Undo"), keys: ["Ctrl+Z"] },
+            { id: "edit.redo", name: i18n("Redo"), keys: ["Ctrl+Shift+Z", "Ctrl+Y"] },
+            { id: "node.add", name: i18n("Add a node"), keys: ["Ctrl+K"] },
+            { id: "node.addEffect", name: i18n("Add an effect to the selection"), keys: ["E"] },
+            { id: "view.nodes", name: i18n("Nodes view"), keys: ["Alt+1"] },
+            { id: "view.preview", name: i18n("Preview view"), keys: ["Alt+2"] },
+            { id: "view.code", name: i18n("Code view"), keys: ["Alt+3"] },
+            { id: "app.settings", name: i18n("Settings"), keys: ["Ctrl+,"] },
+            { id: "app.help", name: i18n("Help"), keys: ["F1"] },
+            { id: "app.quit", name: i18n("Quit"), keys: ["Ctrl+Q"] },
+            { id: "menu", name: i18n("Context menu"), keys: ["Menu", "Shift+F10"] },
+            { id: "unwind", name: i18n("Cancel or step back"), keys: ["Escape"] } ] },
+        { id: "playback", title: i18n("Playback"),
+          note: i18n("In the Preview and the audio editor, or while the timeline or keyframes show."), actions: [
+            { id: "play.toggle", name: i18n("Play or pause"), keys: ["Space"] },
+            { id: "play.reverse", name: i18n("Play backwards, faster with each press"), keys: ["J"] },
+            { id: "play.stop", name: i18n("Stop, or hold with J or L to step a frame"), keys: ["K"] },
+            { id: "play.forward", name: i18n("Play, faster with each press"), keys: ["L"] },
+            { id: "play.slower", name: i18n("Play slower"), keys: ["["] },
+            { id: "play.faster", name: i18n("Play faster"), keys: ["]"] },
+            { id: "play.frameBack", name: i18n("Previous frame"), keys: ["Left"] },
+            { id: "play.frameForward", name: i18n("Next frame"), keys: ["Right"] },
+            { id: "play.secondBack", name: i18n("Back a second"), keys: ["Shift+Left"] },
+            { id: "play.secondForward", name: i18n("Forward a second"), keys: ["Shift+Right"] },
+            { id: "play.start", name: i18n("Go to the start"), keys: ["Home"] },
+            { id: "play.end", name: i18n("Go to the end"), keys: ["End"] },
+            { id: "play.inToOut", name: i18n("Play from the in mark to the out mark"), keys: ["Shift+Space"] } ] },
+        { id: "selection", title: i18n("Selected nodes"), note: i18n("In the Nodes view and the Preview."), actions: [
+            { id: "edit.cut", name: i18n("Cut"), keys: ["Ctrl+X"] },
+            { id: "edit.copy", name: i18n("Copy"), keys: ["Ctrl+C", "Ctrl+Ins"] },
+            { id: "edit.paste", name: i18n("Paste"), keys: ["Ctrl+V", "Shift+Ins"] },
+            { id: "edit.duplicate", name: i18n("Duplicate"), keys: ["Ctrl+D"] },
+            { id: "edit.delete", name: i18n("Delete"), keys: ["Del", "Backspace"] },
+            { id: "edit.raise", name: i18n("Raise"), keys: ["PgUp"] },
+            { id: "edit.lower", name: i18n("Lower"), keys: ["PgDown"] },
+            { id: "edit.turnLeft", name: i18n("Rotate left"), keys: ["Ctrl+[", "Ctrl+Shift+Left"] },
+            { id: "edit.turnRight", name: i18n("Rotate right"), keys: ["Ctrl+]", "Ctrl+Shift+Right"] },
+            { id: "edit.flip", name: i18n("Flip left to right"), keys: ["Ctrl+Shift+H"] } ] },
+        { id: "zoom", title: i18n("Zoom"), note: i18n("In the node canvas and the Preview."), actions: [
+            { id: "zoom.fit", name: i18n("Fit to view"), keys: ["Ctrl+0"] },
+            { id: "zoom.actual", name: i18n("Actual size"), keys: ["Ctrl+1"] },
+            { id: "zoom.in", name: i18n("Zoom in"), keys: ["Ctrl++", "Ctrl+="] },
+            { id: "zoom.out", name: i18n("Zoom out"), keys: ["Ctrl+-"] } ] },
+        { id: "nodes", title: i18n("Nodes view"), note: "", actions: [
+            { id: "graph.find", name: i18n("Find a node"), keys: ["/", "Ctrl+F"] },
+            { id: "graph.step", name: i18n("Select the nearest node in that direction"), keys: ["Left", "Right", "Up", "Down"] },
+            { id: "graph.selectAll", name: i18n("Select all nodes"), keys: ["Ctrl+A"] },
+            { id: "graph.rename", name: i18n("Rename the selected node"), keys: ["F2"] },
+            { id: "graph.bypass", name: i18n("Bypass the selected nodes or turn them back on"), keys: ["D"] },
+            { id: "graph.zoomSelection", name: i18n("Zoom to selection"), keys: ["F"] },
+            { id: "graph.frame", name: i18n("Put in frame, or add frame when nothing is selected"), keys: ["Ctrl+G"] },
+            { id: "graph.deleteFrame", name: i18n("Delete the selected frame or wire"), keys: ["Del", "Backspace"] },
+            { id: "graph.pan", name: i18n("Pan the canvas while dragging"), keys: ["Space"], held: true },
+            { id: "graph.snap", name: i18n("Snap cards to the grid while dragging"), keys: ["Shift"], held: true } ] },
+        { id: "preview", title: i18n("Preview"), note: "", actions: [
+            { id: "preview.snap", name: i18n("Snapping on or off"), keys: ["%"] },
+            { id: "preview.try", name: i18n("Try or stop"), keys: ["Ctrl+Return", "Ctrl+Enter"] },
+            { id: "preview.compare", name: i18n("Before / after on or off"), keys: ["\\"] },
+            { id: "preview.selectAll", name: i18n("Select every element of the page or group"), keys: ["Ctrl+A"] },
+            { id: "preview.group", name: i18n("Group the selection"), keys: ["Ctrl+G"] },
+            { id: "path.finish", name: i18n("Finish the path being drawn"), keys: ["Return", "Enter"] },
+            { id: "path.deletePoints", name: i18n("Delete the selected path points"), keys: ["Del", "Backspace"] } ] },
+        { id: "timeline", title: i18n("Timeline and audio editor"), note: i18n("While the timeline or the audio editor shows; the marks, markers and snapping also while the keyframes show."), actions: [
+            { id: "timeline.previousEdit", name: i18n("Previous clip edge"), keys: ["Up"] },
+            { id: "timeline.nextEdit", name: i18n("Next clip edge"), keys: ["Down"] },
+            { id: "timeline.previousMarker", name: i18n("Previous marker"), keys: ["Shift+Up"] },
+            { id: "timeline.nextMarker", name: i18n("Next marker"), keys: ["Shift+Down"] },
+            { id: "timeline.markIn", name: i18n("Mark the in point at the playhead"), keys: ["I"] },
+            { id: "timeline.markOut", name: i18n("Mark the out point at the playhead"), keys: ["O"] },
+            { id: "timeline.goIn", name: i18n("Go to the in point"), keys: ["Shift+I"] },
+            { id: "timeline.goOut", name: i18n("Go to the out point"), keys: ["Shift+O"] },
+            { id: "timeline.markClips", name: i18n("Mark in and out around the selected clips"), keys: ["Shift+X"] },
+            { id: "timeline.clearMarks", name: i18n("Clear the in and out points"), keys: ["Alt+X"] },
+            { id: "timeline.lift", name: i18n("Lift between the in and out points"), keys: [";"] },
+            { id: "timeline.extract", name: i18n("Extract between the in and out points"), keys: ["'"] },
+            { id: "timeline.silence", name: i18n("Silence between the in and out points"), keys: ["Ctrl+L"] },
+            { id: "timeline.selectAtPlayhead",
+ name: i18n("Select the clip under the playhead"), keys: ["C"] },
+            { id: "timeline.split", name: i18n("Split at the playhead"), keys: ["S"] },
+            { id: "timeline.select", name: i18n("Select tool"), keys: ["V"] },
+            { id: "timeline.razor", name: i18n("Razor tool"), keys: ["X"] },
+            { id: "timeline.trim", name: i18n("Trim tool"), keys: ["T"] },
+            { id: "timeline.ripple", name: i18n("Ripple tool"), keys: ["R"] },
+
+            { id: "timeline.spacer", name: i18n("Spacer tool"), keys: ["G"] },
+            { id: "timeline.snap", name: i18n("Snapping on or off"), keys: ["N"] },
+            { id: "timeline.marker", name: i18n("Add a marker at the playhead"), keys: ["M"] },
+            { id: "timeline.zoomIn", name: i18n("Zoom in"), keys: ["+", "="] },
+            { id: "timeline.zoomOut", name: i18n("Zoom out"), keys: ["-"] },
+            { id: "timeline.zoomFit", name: i18n("Fit to view"), keys: ["0"] },
+            { id: "clip.splitAV", name: i18n("Split the sound onto its own lane"), keys: ["Shift+S"] },
+            { id: "clip.link", name: i18n("Link the selected clips"), keys: ["Ctrl+G"] },
+            { id: "clip.unlink", name: i18n("Unlink the selected clips"), keys: ["Ctrl+Shift+G"] },
+            { id: "clip.nest", name: i18n("Nest the selected clips"), keys: ["Ctrl+Alt+G"] },
+            { id: "clip.transition", name: i18n("Add a transition at the cut nearest the playhead"), keys: ["Ctrl+T"] },
+            { id: "clip.disable",
+ name: i18n("Turn the selected clips off or on"), keys: ["Shift+E"] },
+            { id: "clip.duplicate", name: i18n("Duplicate the selected clips"), keys: ["Ctrl+D"] },
+
+            { id: "clip.delete", name: i18n("Delete the selected clips, else lift between the in and out points"), keys: ["Del", "Backspace"] },
+            { id: "clip.rippleDelete", name: i18n("Ripple delete the selected clips, else extract between the in and out points or close the gap at the playhead"), keys: ["Shift+Del", "Shift+Backspace"] },
+            { id: "clip.rippleTrimStart", name: i18n("Ripple trim the start to the playhead"), keys: ["Q"] },
+            { id: "clip.rippleTrimEnd", name: i18n("Ripple trim the end to the playhead"), keys: ["W"] },
+            { id: "clip.trimStart", name: i18n("Trim the start to the playhead"), keys: ["Shift+Q"] },
+            { id: "clip.trimEnd", name: i18n("Trim the end to the playhead"), keys: ["Shift+W"] },
+            { id: "clip.nudgeBack", name: i18n("Nudge the selected clips a frame earlier"), keys: ["Alt+Left"] },
+            { id: "clip.nudgeForward", name: i18n("Nudge the selected clips a frame later"), keys: ["Alt+Right"] },
+            { id: "clip.nudgeBackMore", name: i18n("Nudge the selected clips ten frames earlier"), keys: ["Alt+Shift+Left"] },
+            { id: "clip.nudgeForwardMore", name: i18n("Nudge the selected clips ten frames later"), keys: ["Alt+Shift+Right"] },
+            { id: "clip.copy", name: i18n("Copy clips"), keys: ["Ctrl+C", "Ctrl+Ins"] },
+            // Not StandardKey.Cut, which on Linux also claims Shift+Del: the ripple delete here.
+            { id: "clip.cut", name: i18n("Cut clips"), keys: ["Ctrl+X"] },
+            { id: "clip.paste", name: i18n("Paste clips at the playhead"), keys: ["Ctrl+V", "Shift+Ins"] },
+            { id: "clip.selectAll", name: i18n("Select all clips"), keys: ["Ctrl+A"] } ] },
+        { id: "keyframes", title: i18n("Keyframes"), note: i18n("While the keyframes panel has focus."), actions: [
+            { id: "keys.setAll", name: i18n("Key all animated properties at the playhead"), keys: ["Alt+K"] },
+            { id: "keys.previous", name: i18n("Previous keyframe"), keys: ["Up"] },
+            { id: "keys.next", name: i18n("Next keyframe"), keys: ["Down"] },
+            { id: "keys.nudgeBack", name: i18n("Nudge the selected keys a frame earlier"), keys: ["Alt+Left"] },
+            { id: "keys.nudgeForward", name: i18n("Nudge the selected keys a frame later"), keys: ["Alt+Right"] },
+            { id: "keys.nudgeBackMore", name: i18n("Nudge the selected keys ten frames earlier"), keys: ["Alt+Shift+Left"] },
+            { id: "keys.nudgeForwardMore", name: i18n("Nudge the selected keys ten frames later"), keys: ["Alt+Shift+Right"] },
+            { id: "keys.delete", name: i18n("Delete the selected keys"), keys: ["Del", "Backspace"] },
+            { id: "keys.copy", name: i18n("Copy the selected keys"), keys: ["Ctrl+C", "Ctrl+Ins"] },
+            { id: "keys.cut", name: i18n("Cut the selected keys"), keys: ["Ctrl+X"] },
+            { id: "keys.paste", name: i18n("Paste keys at the playhead"), keys: ["Ctrl+V", "Shift+Ins"] },
+            { id: "keys.selectAll", name: i18n("Select all keys"), keys: ["Ctrl+A"] },
+            { id: "keys.clear", name: i18n("Clear the key selection"), keys: ["Escape"] } ] },
+        { id: "scenes", title: i18n("Scenes"), note: i18n("While the scenes panel shows."), actions: [
+            { id: "scenes.pick", name: i18n("Switch to a scene, or cue it in studio mode"), keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"], range: true },
+            { id: "scenes.take", name: i18n("Take the cued scene"), keys: ["Return", "Enter"] } ] },
+        { id: "code", title: i18n("Code view"), note: "", actions: [
+            { id: "code.apply", name: i18n("Apply the code to the project"), keys: ["Ctrl+Return", "Ctrl+Enter"] },
+            { id: "code.save", name: i18n("Apply and save"), keys: ["Ctrl+S"] },
+            { id: "code.complete", name: i18n("Suggest completions"), keys: ["Ctrl+Space"] },
+            { id: "code.leave", name: i18n("Move the focus out of the editor"), keys: ["Ctrl+Tab", "Ctrl+Shift+Tab"] } ] },
+        { id: "lists", title: i18n("Files, Project Bin and Node Tree"), note: i18n("While one of them has focus."), actions: [
+            { id: "list.activate", name: i18n("Open or add"), keys: ["Return", "Enter"] },
+            { id: "list.play", name: i18n("Play the file's preview"), keys: ["Space"] },
+            { id: "list.in", name: i18n("Set the preview's in point"), keys: ["I"] },
+            { id: "list.out", name: i18n("Set the preview's out point"), keys: ["O"] },
+            { id: "list.insert", name: i18n("Insert into the timeline"), keys: [","] },
+            { id: "list.overwrite", name: i18n("Overwrite onto the timeline"), keys: ["."] },
+            { id: "list.review", name: i18n("Review the files one by one, large"), keys: ["F"] },
+            { id: "list.zoom", name: i18n("Show the photo under review at 100 %, or whole"), keys: ["Z"] },
+            { id: "list.rate", name: i18n("Rate the selected photos, 0 for no stars"), keys: ["0", "1", "2", "3", "4", "5"], range: true },
+            { id: "list.label", name: i18n("Label the selected photos red, yellow, green or blue, or take the label off"), keys: ["6", "7", "8", "9"], range: true },
+            { id: "list.flag", name: i18n("Flag the selected photos as picks, or take the flag off"), keys: ["P"] },
+            { id: "list.reject", name: i18n("Reject the selected photos, or take them back"), keys: ["X"] },
+            { id: "list.unflag", name: i18n("Neither pick nor reject the selected photos"), keys: ["U"] },
+            { id: "list.turnLeft", name: i18n("Rotate the selected files left"), keys: ["Ctrl+[", "Ctrl+Shift+Left"] },
+            { id: "list.turnRight", name: i18n("Rotate the selected files right"), keys: ["Ctrl+]", "Ctrl+Shift+Right"] },
+            { id: "list.flip", name: i18n("Flip the selected files left to right"), keys: ["Ctrl+Shift+H"] },
+
+            { id: "list.up", name: i18n("Go up a folder"), keys: ["Backspace"] },
+            { id: "list.filter", name: i18n("Filter the list"), keys: ["Ctrl+F"] },
+            { id: "list.rename", name: i18n("Rename the node (Node Tree)"), keys: ["F2"] },
+            { id: "list.selectAll", name: i18n("Select all"), keys: ["Ctrl+A"] },
+            { id: "list.clear", name: i18n("Clear the filter or the selection"), keys: ["Escape"] } ] },
+        { id: "sidebar", title: i18n("Effects sidebar"), note: i18n("While the header of a node's section in it has the focus."), actions: [
+            { id: "section.toggle", name: i18n("Fold or unfold the section"), keys: ["Space", "Return", "Enter"] },
+            { id: "section.rename", name: i18n("Rename the node"), keys: ["F2"] },
+            { id: "section.moveUp", name: i18n("Move the node up the chain"), keys: ["Alt+Up"] },
+            { id: "section.moveDown", name: i18n("Move the node down the chain"), keys: ["Alt+Down"] } ] },
+        { id: "palette", title: i18n("Add node palette"), note: "", actions: [
+            { id: "palette.chain", name: i18n("Add onto the selection"), keys: ["Return"] },
+            { id: "palette.new", name: i18n("Add as an element of its own"), keys: ["Shift+Return"] },
+            { id: "palette.nodes", name: i18n("Add and show in the Nodes view"), keys: ["Alt+Return"] } ] },
+        { id: "settings", title: i18n("Settings window"), note: "", actions: [
+            { id: "settings.search", name: i18n("Search the settings"), keys: ["Ctrl+F"] },
+            { id: "settings.close", name: i18n("Close the window"), keys: ["Ctrl+W", "Escape"] } ] },
+    ]
+
+    readonly property var byId: {
+        let m = {}
+        for (const c of map.contexts) for (const a of c.actions) m[a.id] = a
+        return m
+    }
+
+    // The bindings chosen in Settings › Shortcuts, { id: [portable strings] },
+    // over the defaults above.
+    readonly property Settings custom: Settings {
+        category: "Shortcuts"
+        property var overrides: ({})
+    }
+    // Actions that went by another id, whose bindings chosen then still hold.
+    readonly property var formerIds: ({ "play.inToOut": "audio.playSelection" })
+    function chosen(id) { return map.custom.overrides[id] ?? map.custom.overrides[map.formerIds[id]] }
+    function isCustom(id) { return map.chosen(id) !== undefined }
+    function setKeys(id, keys) {
+        let o = Object.assign({}, map.custom.overrides)
+        map.put(o, id, keys)
+        map.custom.overrides = o
+    }
+    // Puts `id` back on its default keys; with `take`, off every action that
+    // has one of them since (resetConflicts), which would leave it doing nothing.
+    function resetKeys(id, take) {
+        let o = Object.assign({}, map.custom.overrides)
+        if (take)
+            for (const c of map.resetConflicts(id))
+                for (const other of c.ids)
+                    map.put(o, other, (o[other] ?? map.keys(other)).filter(k => map.textOf(k) !== c.key))
+        delete o[id]
+        delete o[map.formerIds[id]]
+        map.custom.overrides = o
+    }
+    // The default keys of `id` that other actions have taken where it works,
+    // as `{ key, ids }`: put back, each would do nothing.
+    function resetConflicts(id) {
+        let out = []
+        for (const t of Studio.KeyText.texts(map.byId[id]?.keys ?? [])) {
+            const ids = map.conflicts(id, t)
+            if (ids.length) out.push({ key: t, ids: ids })
+        }
+        return out
+    }
+    // Every action back on its default keys.
+    function resetAll() { map.custom.overrides = {} }
+    // How many actions have keys chosen in Settings.
+    readonly property int changedCount: Object.keys(map.custom.overrides ?? {}).length
+
+    // `keys` written into the overrides `o` for `id`: dropped when they are its defaults.
+    function put(o, id, keys) {
+        if (Studio.KeyText.texts(keys).join("\n") === Studio.KeyText.texts(map.byId[id]?.keys ?? []).join("\n")) delete o[id]
+        else o[id] = keys
+        delete o[map.formerIds[id]]
+    }
+    function textOf(portable) { return Studio.KeyText.texts([portable])[0] ?? "" }
+
+    // Puts `portable` in place `slot` of `id`'s keys, or after the last for a
+    // slot past them; with `take`, off every action it would otherwise share
+    // the key with where both work, which would leave it doing nothing.
+    function setKey(id, slot, portable, take) {
+        const text = map.textOf(portable)
+        let o = Object.assign({}, map.custom.overrides)
+        let mine = map.keys(id).slice()
+        if (slot < mine.length) mine[slot] = portable
+        else mine.push(portable)
+        mine = mine.filter((k, i) => mine.findIndex(m => map.textOf(m) === map.textOf(k)) === i)
+        if (take)
+            for (const other of map.conflicts(id, text))
+                map.put(o, other, map.keys(other).filter(k => map.textOf(k) !== text))
+        map.put(o, id, mine)
+        map.custom.overrides = o
+    }
+    // Takes the key in place `slot` off `id`, leaving it the rest, or none.
+    function removeKey(id, slot) {
+        let o = Object.assign({}, map.custom.overrides)
+        map.put(o, id, map.keys(id).filter((k, i) => i !== slot))
+        map.custom.overrides = o
+    }
+
+    // The groups whose keys work at the same time as each group's: in the
+    // Preview with the timeline showing, the playback, selection, zoom,
+    // preview and timeline keys all do.
+    readonly property var alongside: ({
+        playback: ["preview", "timeline", "keyframes", "selection", "zoom"],
+        selection: ["nodes", "preview", "playback", "timeline", "zoom"],
+        zoom: ["nodes", "preview", "playback", "selection", "timeline"],
+        nodes: ["selection", "zoom"],
+        preview: ["playback", "selection", "zoom", "timeline"],
+        timeline: ["playback", "preview", "selection", "zoom", "keyframes"],
+        keyframes: ["playback", "timeline"]
+    })
+    // The actions, as `{ id, name, range }`, other than `id` that a press of
+    // the key `text` (as this system spells it) means where `id` works: its
+    // own group, the groups working alongside it and everywhere's. An action
+    // that works everywhere meets every group of the editor's window, and the
+    // Settings window's keys meet each other and Quit, which works there too.
+    function sharing(id, text) {
+        const own = map.groupOf[id] ?? ""
+        const inSettings = other => map.groupOf[other] === "settings" || other === "app.quit"
+        const live = [own, "window"].concat(map.alongside[own] ?? [])
+        return (map.byText[text] ?? []).filter(a => a.id !== id
+            && (own === "settings" ? inSettings(a.id)
+                : own === "window" ? map.groupOf[a.id] !== "settings" || id === "app.quit"
+                : live.includes(map.groupOf[a.id])))
+    }
+    // The group of each action's id.
+    readonly property var groupOf: {
+        let m = {}
+        for (const c of map.contexts) for (const a of c.actions) m[a.id] = c.id
+        return m
+    }
+    // The actions bound to each key, as this system spells it.
+    readonly property var byText: {
+        let m = {}
+        for (const c of map.contexts)
+            for (const a of c.actions)
+                for (const t of map.texts(a.id)) (m[t] = m[t] ?? []).push(a)
+        return m
+    }
+    // The names of the other actions a press already means where `id` works.
+    function clashes(id, portable) { return map.sharing(id, map.textOf(portable)).map(a => a.name) }
+    // The ids of the actions that `text` would be bound to beside `id` where
+    // both work, so that a press would do neither. Keys two actions have by
+    // default are shared on purpose, each taking it where the other does not
+    // (Ctrl+C copies clips in the timeline and nodes elsewhere), and do not count.
+    function conflicts(id, text) {
+        const mine = Studio.KeyText.texts(map.byId[id]?.keys ?? []).includes(text)
+        return map.sharing(id, text).filter(a => !(mine && Studio.KeyText.texts(a.keys).includes(text))).map(a => a.id)
+    }
+    // Each of `id`'s keys that conflicts, as `{ key, ids }`: left by a
+    // configuration from before conflicts were refused.
+    function conflictsOf(id) {
+        let out = []
+        for (const t of map.texts(id)) {
+            const ids = map.conflicts(id, t)
+            if (ids.length) out.push({ key: t, ids: ids })
+        }
+        return out
+    }
+
+    // The characters an action is bound to with Alt alone (Alt+1 the Nodes view, Alt+K
+    // keying everything), which no button's mnemonic may take: two shortcuts on one
+    // key fire neither, and a button's mnemonic follows its label, so Alt+3 stopped
+    // showing the Code view whenever the preview's zoom read 30-something per cent.
+    readonly property var altCharacters: {
+        let out = []
+        for (const id in map.byId)
+            for (const k of map.keys(id)) {
+                const m = typeof k === "string" ? /^Alt\+(.)$/i.exec(k) : null
+                if (m && !out.includes(m[1].toUpperCase())) out.push(m[1].toUpperCase())
+            }
+        return out
+    }
+
+    // The sequences to bind for `id`.
+    function keys(id) { return map.chosen(id) ?? map.byId[id]?.keys ?? [] }
+    // Every binding of `id` as this system spells it.
+    function texts(id) { return Studio.KeyText.texts(map.keys(id)) }
+    // The binding a tooltip names.
+    function hint(id) { return map.texts(id)[0] ?? "" }
+    // A tooltip's `text` with the key that does it, or alone for an action left with none.
+    function tip(text, id) {
+        const key = map.hint(id)
+        return key === "" ? text : i18nc("@info:tooltip %1 an action, %2 its key", "%1 (%2)", text, key)
+    }
+    // Whether a search for `query`, in lower case, finds `id`: a part of its
+    // name, or one of its keys whole ("ctrl+o", not "ctrl"). Settings ›
+    // Shortcuts narrows its list by it, and the Settings window finds the page.
+    function found(id, query) {
+        return map.byId[id].name.toLowerCase().includes(query) || map.texts(id).some(t => t.toLowerCase() === query)
+    }
+    // Whether a key event is one of `id`'s bindings, for a Keys handler.
+    function matches(event, id) { return Studio.KeyText.matches(event.key, event.modifiers, map.keys(id)) }
+}

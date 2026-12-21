@@ -1,0 +1,122 @@
+/**
+ * @edit Repeat
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// A Repeat's steps on the picture: from the first copy's middle to where the
+// next copy goes and, in rows, to where the next row starts. The first copy
+// stays where it is; Ctrl keeps a step on an axis or a diagonal.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var repeat: editTarget
+    // The first copy's middle, in the layout's own space, which both steps are measured from.
+    readonly property point firstMiddle: repeat && repeat.sizes.length ? Qt.point(repeat.sizes[0].w / 2, repeat.sizes[0].h / 2) : Qt.point(0, 0)
+    readonly property bool hasRows: !!repeat && repeat.columns > 0 && repeat.count > repeat.columns
+
+    // A layout point in the Repeat's frame: the copies are drawn from the content box's corner.
+    function layoutToFrame(lx, ly) { return Qt.point(repeat.x + lx - repeat.contentBox.x, repeat.y + ly - repeat.contentBox.y) }
+    function layoutToScreen(lx, ly) {
+        if (!repeat) return Qt.point(0, 0)
+        let p = layoutToFrame(lx, ly)
+        return editToScreen(p.x, p.y)
+    }
+
+    readonly property point middleScreen: layoutToScreen(firstMiddle.x, firstMiddle.y)
+    readonly property point stepScreen: repeat ? layoutToScreen(firstMiddle.x + repeat.stepX, firstMiddle.y + repeat.stepY) : Qt.point(0, 0)
+    readonly property point rowScreen: repeat ? layoutToScreen(firstMiddle.x + repeat.rowStepX, firstMiddle.y + repeat.rowStepY) : Qt.point(0, 0)
+
+    // The drag in flight: its frozen frame, the first copy's middle in it, and on the page.
+    property var stepDrag: null
+
+    function beginStep() {
+        let f = freezeFrame(), m = layoutToFrame(firstMiddle.x, firstMiddle.y)
+        stepDrag = { frame: f, middle: m, held: frozenToGroup(f, m.x, m.y) }
+    }
+
+    function stepAt(sx, sy, mods) {
+        let l = frozenToLocal(stepDrag.frame, sx, sy)
+        return Studio.DragConstraints.constrainMove(l.x - stepDrag.middle.x, l.y - stepDrag.middle.y, mods)
+    }
+
+    function applyStep(xKey, yKey, sx, sy, mods) {
+        if (!stepDrag || !repeat) return
+        let s = stepAt(sx, sy, mods)
+        setProp(repeat, xKey, s.x)
+        setProp(repeat, yKey, s.y)
+        let m = layoutToFrame(firstMiddle.x, firstMiddle.y)
+        holdAt(stepDrag.held, m.x, m.y)
+    }
+
+    Studio.OverlayShape {
+        visible: tool.repeat !== null && tool.repeat.count > 1
+        z: 4
+        ShapePath {
+            strokeColor: palette.highlight
+            strokeWidth: 1.5
+            fillColor: "transparent"
+            startX: tool.middleScreen.x
+            startY: tool.middleScreen.y
+            PathLine { x: tool.stepScreen.x; y: tool.stepScreen.y }
+        }
+        ShapePath {
+            strokeColor: tool.hasRows ? palette.highlight : "transparent"
+            strokeWidth: 1.5
+            fillColor: "transparent"
+            startX: tool.middleScreen.x
+            startY: tool.middleScreen.y
+            PathLine { x: tool.rowScreen.x; y: tool.rowScreen.y }
+        }
+    }
+
+    Rectangle {
+        visible: tool.repeat !== null && tool.repeat.count > 1
+        width: 9
+        height: 9
+        radius: width / 2
+        z: 4
+        x: Math.round(tool.middleScreen.x - width / 2)
+        y: Math.round(tool.middleScreen.y - height / 2)
+        color: "transparent"
+        border.color: palette.highlight
+        border.width: 2
+    }
+
+    component StepHandle: DragHandle {
+        id: handle
+        required property string xKey
+        required property string yKey
+        z: 11
+        began: () => tool.beginStep()
+        ended: () => tool.stepDrag = null
+        dragged: (p, mods) => tool.applyStep(handle.xKey, handle.yKey, p.x, p.y, mods)
+
+        HoverHandler { cursorShape: Qt.SizeAllCursor }
+        Rectangle { anchors.centerIn: parent; width: 14; height: 14; radius: width / 2; color: palette.base; border.color: palette.highlight; border.width: 3 }
+    }
+
+    StepHandle {
+        tool: tool
+        visible: tool.repeat !== null && tool.repeat.count > 1
+        pos: tool.stepScreen
+        xKey: "stepX"
+        yKey: "stepY"
+        editText: i18n("Move the Next Copy")
+    }
+
+    StepHandle {
+        tool: tool
+        visible: tool.hasRows
+        pos: tool.rowScreen
+        xKey: "rowStepX"
+        yKey: "rowStepY"
+        editText: i18n("Move the Next Row")
+    }
+}

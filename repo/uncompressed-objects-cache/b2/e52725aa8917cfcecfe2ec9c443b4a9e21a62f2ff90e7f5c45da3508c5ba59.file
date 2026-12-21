@@ -1,0 +1,226 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Under an animated row: step to the previous or next key, where the
+// playhead is among them ("Key 2/3 · 0.9 s"), the easing of the stretch
+// it is in, which opens the easing tiles, the loop while the keys repeat
+// and the wiggle while they wiggle. The curve itself is the Keyframes panel's.
+// In a narrow inspector the pills go under the arrows, where they left no
+// room for saying where the playhead is.
+GridLayout {
+    id: root
+
+    required property RowKeys rowKeys
+
+    readonly property int count: rowKeys.times.length
+    // Times on the clock the timeline and the Keyframes panel show, so a key reads the same
+    // here as there; from the node's start when that group does not hold it.
+    readonly property Studio.ShownGroup shownGroup: Studio.ShownGroup { manager: root.rowKeys.manager; node: root.rowKeys.manager.activeGroup }
+    function seconds(t) {
+        const g = root.shownGroup.group
+        const shown = g ? root.rowKeys.groupTimeOf(t, g) : NaN
+        return Studio.SettingRows.formatNumber((isFinite(shown) ? shown : t - root.rowKeys.start) / 1000, { decimals: 1 }) + " s"
+    }
+    readonly property string at: root.seconds(rowKeys.time)
+    readonly property string where: {
+        if (!root.rowKeys.onShow) return i18nc("@info the playhead is not on the clip the keyframes are on", "Playhead off this clip")
+        if (root.rowKeys.repeat !== 0 && root.loopCount > 0) return i18nc("@info which repeat of how many the playhead is in", "Repeat %1/%2", Math.abs(root.rowKeys.repeat), root.loopCount)
+        if (root.rowKeys.repeat !== 0) return i18nc("@info which repeat of looping keyframes the playhead is in", "Repeat %1", Math.abs(root.rowKeys.repeat))
+        if (root.rowKeys.keyHere) return i18nc("@info which keyframe of how many, and when", "Key %1/%2 · %3", root.rowKeys.here + 1, root.count, root.at)
+        if (root.rowKeys.before < 0) return i18nc("@info the playhead before the first keyframe", "Before key 1 · %1", root.at)
+        if (root.rowKeys.before === root.count - 1) return i18nc("@info the playhead after the last keyframe", "After key %1 · %2", root.count, root.at)
+        return i18nc("@info the playhead between two keyframes", "Keys %1–%2 · %3", root.rowKeys.before + 1, root.rowKeys.before + 2, root.at)
+    }
+    // The same without the time, for a row too narrow for it all.
+    readonly property string briefly: {
+        if (!root.rowKeys.onShow) return i18nc("@info short: the playhead is not on the clip the keyframes are on", "Off this clip")
+        if (root.rowKeys.repeat !== 0) return root.where
+        if (root.rowKeys.keyHere) return i18nc("@info short: which keyframe of how many", "Key %1/%2", root.rowKeys.here + 1, root.count)
+        if (root.rowKeys.before < 0) return i18nc("@info short: the playhead before the first keyframe", "Before key 1")
+        if (root.rowKeys.before === root.count - 1) return i18nc("@info short: the playhead after the last keyframe", "After key %1", root.count)
+        return i18nc("@info short: the playhead between two keyframes", "Keys %1–%2", root.rowKeys.before + 1, root.rowKeys.before + 2)
+    }
+    readonly property bool discrete: !!root.rowKeys.lead && root.rowKeys.lead.kind === "discrete"
+    readonly property string loop: root.rowKeys.lead ? root.rowKeys.lead.loop : ""
+    readonly property int loopCount: root.rowKeys.lead ? root.rowKeys.lead.loopCount : 0
+    readonly property real wiggle: root.rowKeys.lead && root.rowKeys.lead.kind === "number" ? root.rowKeys.lead.wiggle : 0
+
+    // Side by side while the longest the label says between the keys, and
+    // off the clip, fits beside the pills; measured so, playing does not
+    // move the pills from one line to two and back.
+    columns: Math.max(longest.advanceWidth, offClip.advanceWidth) + 4 + previous.width + next.width + pills.implicitWidth <= root.width ? 2 : 1
+    columnSpacing: 0
+    rowSpacing: 0
+
+    TextMetrics {
+        id: longest
+        font: Studio.SettingStyle.smallFont
+        text: i18nc("@info the playhead between two keyframes", "Keys %1–%2 · %3", Math.max(1, root.count - 1), root.count,
+                    root.seconds(root.count > 0 ? root.rowKeys.times[root.count - 1] : 0))
+    }
+    TextMetrics {
+        id: offClip
+        font: Studio.SettingStyle.smallFont
+        text: i18nc("@info the playhead is not on the clip the keyframes are on", "Playhead off this clip")
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 0
+
+        MiniButton {
+            id: previous
+            small: true
+            icon.name: "go-previous"
+            enabled: root.rowKeys.times.some(t => t < root.rowKeys.time - root.rowKeys.tolerance)
+            onClicked: root.rowKeys.seekPrevious()
+            tip: i18n("Previous keyframe")
+        }
+
+        Label {
+            id: whereLabel
+            objectName: "keyNavigatorWhere"
+            readonly property real room: root.width - previous.width - next.width - (root.columns > 1 ? pills.implicitWidth : 0) - 4
+            TextMetrics { id: whole; font: whereLabel.font; text: root.where }
+            // Without its time where even a line of its own cannot hold it.
+            text: whole.advanceWidth <= whereLabel.room ? root.where : root.briefly
+            font: Studio.SettingStyle.smallFont
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+            elide: Text.ElideRight
+            // Its own width, giving way only when the row cannot hold it.
+            Layout.preferredWidth: Math.min(implicitWidth, whereLabel.room)
+            Layout.leftMargin: 2
+            Layout.rightMargin: 2
+            // What a cut or shortened line leaves out.
+            readonly property bool cut: truncated || text !== root.where
+            HoverHandler { id: whereHover }
+            ToolTip.visible: whereHover.hovered && whereLabel.cut
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: root.where
+        }
+
+        MiniButton {
+            id: next
+            small: true
+            icon.name: "go-next"
+            enabled: root.rowKeys.times.some(t => t > root.rowKeys.time + root.rowKeys.tolerance)
+            onClicked: root.rowKeys.seekNext()
+            tip: i18n("Next keyframe")
+        }
+
+        Item { Layout.fillWidth: true }
+    }
+
+    RowLayout {
+        id: pills
+        objectName: "keyNavigatorPills"
+        spacing: 0
+        Layout.alignment: root.columns > 1 ? Qt.AlignRight : Qt.AlignLeft
+
+        // The stretch's easing, or nothing to ease outside the keys and on a choice.
+        AbstractButton {
+            id: easingButton
+            objectName: "easingButton_" + root.rowKeys.keys.join("_")
+            visible: root.rowKeys.easingOwner >= 0 && !root.discrete
+            hoverEnabled: true
+            activeFocusOnTab: true
+            onClicked: easingPopup.visible ? easingPopup.close() : easingPopup.open()
+            contentItem: Studio.Pill {
+                text: easingPopup.nameOf(root.rowKeys.easing)
+                tone: "highlight"
+                opacity: easingButton.hovered || easingPopup.visible ? 1 : 0.9
+            }
+            background: null
+            ToolTip.text: i18n("Interpolation")
+            ToolTip.visible: hovered && !easingPopup.visible
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+
+            EasingPopup {
+                id: easingPopup
+                y: easingButton.height + Kirigami.Units.smallSpacing
+                x: easingButton.width - width
+                current: root.rowKeys.easing
+                span: {
+                    let k = root.rowKeys.lead ? root.rowKeys.lead.keyframes : []
+                    let i = root.rowKeys.easingOwner
+                    if (i < 0 || i + 1 >= k.length) return ""
+                    return root.seconds(k[i].t) + " → " + root.seconds(k[i + 1].t)
+                }
+                onPicked: (e) => root.rowKeys.setEasing(e)
+            }
+        }
+
+        // The loop the keys repeat in, while they do; it opens the Loop menu the diamond's menu also has.
+        AbstractButton {
+            id: loopPill
+            objectName: "loopPill_" + root.rowKeys.keys.join("_")
+            visible: root.loop !== ""
+            hoverEnabled: true
+            activeFocusOnTab: true
+            onClicked: loopMenu.load().popup(loopPill, 0, loopPill.height)
+            contentItem: Studio.Pill {
+                iconName: "media-playlist-repeat"
+                text: loopMenu.item ? loopMenu.item.nameOf(root.loop) : ""
+                tone: "highlight"
+                opacity: loopPill.hovered || (loopMenu.item && loopMenu.item.visible) ? 1 : 0.9
+            }
+            background: null
+            ToolTip.text: root.loopCount > 0 ? i18np("Loop, %1 repeat", "Loop, %1 repeats", root.loopCount) : i18n("Loop without end")
+            ToolTip.visible: hovered && !(loopMenu.item && loopMenu.item.visible)
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+
+            // Made with the pill, which names the loop by it: only a row whose keys loop has one.
+            Studio.MenuLoader {
+                id: loopMenu
+                active: root.loop !== ""
+                sourceComponent: Studio.LoopMenu {
+                    manager: root.rowKeys.manager
+                    nodes: root.rowKeys.nodes
+                    keys: root.rowKeys.keys
+                    animation: root.rowKeys.lead
+                }
+            }
+        }
+
+        // The wiggle over the keys, while there is one; it opens the Wiggle menu the diamond's menu also has.
+        AbstractButton {
+            id: wigglePill
+            objectName: "wigglePill_" + root.rowKeys.keys.join("_")
+            visible: root.wiggle !== 0
+            hoverEnabled: true
+            activeFocusOnTab: true
+            onClicked: wiggleMenu.load().popup(wigglePill, 0, wigglePill.height)
+            contentItem: Studio.Pill {
+                iconName: "randomize"
+                text: i18nc("@info a wiggle is on", "Wiggle")
+                tone: "highlight"
+                opacity: wigglePill.hovered || (wiggleMenu.item && wiggleMenu.item.visible) ? 1 : 0.9
+            }
+            background: null
+            ToolTip.text: i18nc("@info:tooltip how far and how quickly the value wiggles", "Wiggles %1 either way, %2 times a second",
+                                Studio.SettingRows.formatNumber(root.wiggle, Studio.SettingRows.numberFormat(root.rowKeys.node, root.rowKeys.keys[0])),
+                                Studio.SettingRows.formatNumber(root.rowKeys.lead ? root.rowKeys.lead.wiggleSpeed : 0, { decimals: 2 }))
+            ToolTip.visible: hovered && !(wiggleMenu.item && wiggleMenu.item.visible)
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+
+            Studio.MenuLoader {
+                id: wiggleMenu
+                sourceComponent: Studio.WiggleMenu {
+                    manager: root.rowKeys.manager
+                    nodes: root.rowKeys.nodes
+                    keys: root.rowKeys.keys
+                    animation: root.rowKeys.lead
+                }
+            }
+        }
+    }
+}

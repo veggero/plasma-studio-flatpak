@@ -1,0 +1,279 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One file in the browser's grid: its still with the name and length under
+// it, or - for photos - a square still with its format, its stars (all five
+// under the pointer, to rate it with a click) and a dot when the project
+// already uses it, its name under it.
+Item {
+    id: tile
+
+    required property var panel
+    required property int index
+    required property string name
+    required property url url
+    required property string kind
+    required property string tag
+    required property string duration
+    required property string thumbnail
+    required property bool used
+    // One of several files picked together.
+    property bool picked: false
+    // 1 to 5 stars, 0 for none, -1 for rejected.
+    property int rating: 0
+    // Its colour label and pick flag (see PhotoRatings).
+    property string label: ""
+    property bool flagged: false
+    // Why the file gives nothing to show or hear, once read; "" for one that opens.
+    property string readError: ""
+    // Under the name: the folders telling it from a file of the same name, or a take's time.
+    property string detail: ""
+    // Square stills with a tag, rather than a still over a caption.
+    property bool photo: false
+    // Half the gap to the next tile, on every side.
+    property real inset: 4
+
+    readonly property bool selected: tile.picked || tile.panel.currentIndex === tile.index
+    readonly property bool hovered: area.containsMouse
+    // While the pointer crosses a video's still: the step of the file under it.
+    readonly property int scrubStep: tile.hovered && tile.kind === "video" && !tile.photo && !area.drag.active
+        ? Math.max(0, Math.min(Studio.MediaLibrary.scrubSteps - 1, Math.floor((area.mouseX - thumb.x) / thumb.width * Studio.MediaLibrary.scrubSteps))) : -1
+
+    Rectangle {
+        id: frame
+        anchors.fill: parent
+        anchors.margins: tile.inset
+        radius: tile.photo ? 4 : 6
+        color: tile.photo ? "transparent"
+             : tile.selected ? Qt.alpha(Kirigami.Theme.highlightColor, 0.16)
+             : tile.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.07) : "transparent"
+        border.width: !tile.photo && tile.selected ? 1 : 0
+        border.color: Kirigami.Theme.highlightColor
+        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+
+        Studio.MediaThumb {
+            id: thumb
+            objectName: "tileThumb"
+            x: tile.photo ? 0 : 4
+            y: tile.photo ? 0 : 4
+            width: parent.width - x * 2
+            height: tile.photo ? width : Math.round(width * 0.595)
+            source: tile.thumbnail
+            readonly property var fileTurn: tile.panel.turnOf(tile.index)
+            turn: fileTurn.turn
+            mirror: fileTurn.mirror
+            unreadable: tile.readError !== ""
+            waveform: tile.kind === "audio" ? String(tile.url) : ""
+            kind: tile.kind
+            dimmed: tile.photo && tile.hovered
+            // A rejected photo fades back, so the keepers stand out while culling.
+            opacity: tile.rating < 0 ? 0.4 : 1
+            scrubbing: tile.scrubStep >= 0
+            scrub: tile.scrubStep >= 0 && Studio.MediaLibrary.generation >= 0 ? Studio.MediaLibrary.scrubStill(String(tile.url), tile.scrubStep) : ""
+
+            // How far into the file the pointer is.
+            Rectangle {
+                visible: tile.scrubStep >= 0
+                anchors.bottom: parent.bottom
+                height: 2
+                radius: 1
+                width: Math.max(0, Math.min(parent.width, area.mouseX - thumb.x))
+                color: Kirigami.Theme.highlightColor
+            }
+        }
+
+        // Already in the project; the one being looked at is marked in the highlight colour.
+        Rectangle {
+            anchors.right: thumb.right
+            anchors.top: thumb.top
+            anchors.margins: 3
+            width: 7
+            height: 7
+            radius: 3.5
+            visible: tile.used
+            color: tile.selected ? Kirigami.Theme.highlightColor : Kirigami.Theme.positiveTextColor
+            border.width: 1.5
+            border.color: "white"
+        }
+
+        // A photo's flag and label in its top corner, where the stars are not.
+        Rectangle {
+            visible: tile.photo && (tile.flagged || tile.label !== "")
+            anchors.left: thumb.left
+            anchors.top: thumb.top
+            anchors.margins: 3
+            width: photoMarks.width + 6
+            height: photoMarks.height + 4
+            radius: 2
+            color: Qt.rgba(0, 0, 0, 0.6)
+            Studio.FileMarks {
+                id: photoMarks
+                anchors.centerIn: parent
+                label: tile.label
+                flagged: tile.flagged
+                onPicture: true
+            }
+        }
+
+        // Its format, lifted over the stars on a tile too narrow for both side by side, whether they
+        // show or not, so it does not jump as the pointer comes and goes.
+        Label {
+            id: photoTag
+            objectName: "photoTag"
+            visible: tile.photo
+            anchors.left: thumb.left
+            anchors.bottom: thumb.bottom
+            anchors.margins: 3
+            anchors.bottomMargin: 3 + (thumb.x + 3 + implicitWidth + 2 > starsBox.x - frame.x ? starsBox.height + 2 : 0)
+            text: tile.tag
+            color: "white"
+            font.pointSize: Kirigami.Theme.smallFont.pointSize * 0.8
+            leftPadding: 3
+            rightPadding: 3
+            background: Rectangle { radius: 2; color: Qt.rgba(0, 0, 0, 0.6) }
+        }
+
+        // A photo's name under it: photos of one shoot are told apart by it, not by their colours.
+        Label {
+            objectName: "photoName"
+            visible: tile.photo
+            anchors.left: thumb.left
+            anchors.right: thumb.right
+            anchors.top: thumb.bottom
+            anchors.bottom: parent.bottom
+            verticalAlignment: Text.AlignVCenter
+            horizontalAlignment: Text.AlignHCenter
+            // Without its extension, which the tag shows: IMG_4012 rather than IMG_4…2.jpg.
+            text: tile.name.replace(/\.[^.]+$/, "")
+            // A camera's number is at the end, and is what tells a shoot's photos apart: kept whole.
+            elide: /\d$/.test(text) ? Text.ElideLeft : Text.ElideMiddle
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+            color: tile.rating < 0 ? Kirigami.Theme.disabledTextColor
+                 : tile.selected ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+        }
+
+        RowLayout {
+            id: caption
+            visible: !tile.photo
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: thumb.bottom
+            anchors.leftMargin: 4
+            anchors.rightMargin: 4
+            anchors.topMargin: 4
+            spacing: 4
+            Label {
+                objectName: "fileName"
+                text: tile.name
+                elide: Text.ElideRight
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.86
+                color: tile.rating < 0 ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.textColor
+                Layout.fillWidth: true
+            }
+            Studio.FileMarks {
+                label: tile.label
+                flagged: tile.flagged
+            }
+            Studio.RatingStars {
+                visible: tile.rating !== 0
+                rating: tile.rating
+                size: 10
+            }
+            Label {
+                objectName: "fileLength"
+                text: tile.readError !== "" ? i18nc("@info a file the list cannot read", "Cannot read") : tile.duration
+                font.family: Studio.SettingStyle.monoFamily
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.79
+                color: Kirigami.Theme.disabledTextColor
+            }
+        }
+
+        Label {
+            objectName: "fileDetail"
+            visible: !tile.photo && tile.detail !== ""
+            anchors.left: caption.left
+            anchors.right: caption.right
+            anchors.top: caption.bottom
+            text: tile.detail
+            elide: Text.ElideMiddle
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.79
+            color: Kirigami.Theme.disabledTextColor
+        }
+    }
+
+    // Around a selected photo: a ring in the highlight colour.
+    Rectangle {
+        visible: tile.photo
+        x: frame.x - 2
+        y: frame.y - 2
+        width: thumb.width + 4
+        height: thumb.height + 4
+        radius: 6
+        color: "transparent"
+        border.width: 2
+        border.color: Kirigami.Theme.highlightColor
+        opacity: tile.selected ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    Studio.FocusFrame {
+        // A photo's around its picture, as its ring.
+        readonly property real grow: tile.photo ? 3 : 1
+        x: frame.x - grow
+        y: frame.y - grow
+        width: frame.width + grow * 2
+        height: (tile.photo ? thumb.height : frame.height) + grow * 2
+        radius: frame.radius + 1
+        shown: tile.panel.currentIndex === tile.index && tile.panel.showsFocus
+    }
+
+    Studio.FileDragArea {
+        id: area
+        anchors.fill: parent
+        panel: tile.panel
+        index: tile.index
+        delegateItem: tile
+        title: tile.name
+        detail: tile.duration
+        thumbnail: tile.thumbnail
+        kind: tile.kind
+        picked: tile.picked
+        carried: tile.picked ? tile.panel.pickedCount : 1
+        ToolTip.text: tile.readError
+        ToolTip.visible: containsMouse && !drag.active && tile.readError !== ""
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    // Over the photo's corner, on a shade that keeps it readable on any
+    // picture; above the drag area, which would take its clicks.
+    Rectangle {
+        id: starsBox
+        objectName: "tileStars"
+        visible: tile.photo && (tile.rating !== 0 || tile.hovered || starsHover.hovered)
+        x: frame.x + frame.width - width - 3
+        y: frame.y + thumb.y + thumb.height - height - 3
+        width: tileStars.width + 6
+        height: tileStars.height + 4
+        radius: 2
+        color: Qt.rgba(0, 0, 0, 0.6)
+        HoverHandler { id: starsHover }
+        Studio.RatingStars {
+            id: tileStars
+            anchors.centerIn: parent
+            rating: tile.rating
+            editable: tile.hovered || starsHover.hovered
+            emptyColor: Qt.rgba(1, 1, 1, 0.45)
+            rejectedColor: "white"
+            size: Math.max(9, Math.min(12, (frame.width - 40) / 6))
+            // Into the list, as a click on the tile would: Ctrl+Z then takes the rating back.
+            onRated: (rating) => { tile.panel.focusList(); tile.panel.rateAt(tile.index, rating) }
+        }
+    }
+}

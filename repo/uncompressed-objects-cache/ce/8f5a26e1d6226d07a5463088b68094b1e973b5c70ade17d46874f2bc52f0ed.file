@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Monochrome
+ * @description Black and white from a chosen channel mix, optionally tinted.
+ * @keywords black white grayscale greyscale desaturate bw tint
+ * @typedef {Effect} Monochrome
+ * @category Color Grading
+ * @icon color-mode-black-white
+ * @weight 35
+ * @group Stylize
+ * @groupicon colorfx
+ * @param {slider<0,2>} redWeight - Red weight
+ * @param {slider<0,2>} greenWeight - Green weight
+ * @param {slider<0,2>} blueWeight - Blue weight
+ * @param {color} tint - Tint
+ * @param {slider<0,1>} tintStrength - Tint strength
+ */
+import QtQuick
+import Studio
+
+Effect {
+    perPixel: true
+    property real redWeight: 0.2126
+    property real greenWeight: 0.7152
+    property real blueWeight: 0.0722
+
+    property color tint: "#ffffff"
+    property real tintStrength: 0.0
+
+    property vector3d weights: Qt.vector3d(redWeight, greenWeight, blueWeight)
+    property vector3d tintRgb: Qt.vector3d(tint.r, tint.g, tint.b)
+
+    fragmentShader: "qrc:/shaders/monochrome.frag.qsb"
+}

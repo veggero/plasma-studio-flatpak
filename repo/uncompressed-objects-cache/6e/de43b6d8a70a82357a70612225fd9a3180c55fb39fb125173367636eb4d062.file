@@ -1,0 +1,504 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One clip on its lane: a rounded block in the colour of what it holds, its
+// name and how many effects it carries, and a picture of its content - frames
+// and sound for footage, the waveform and its envelope for audio, the cues
+// for captions, its members' frames or sound for a group. It only draws: the track's pointer
+// area does the pressing, and the drawn state of a drag moves it.
+Item {
+    id: clipItem
+
+    // A row of TimelineTracks.rowModel.
+    required property int clipIndex
+    required property int laneIndex
+    required property real laneHeight
+    required property real clipStart
+    required property real clipEnd
+    required property string kind
+    required property var targetRef
+    required property var leaf
+    required property int fx
+    required property int members
+    // Its set of linked clips (-1 for none), how far its file has slipped
+    // from a linked clip of the same file, whether it is switched off, and whether muted.
+    required property int link
+    required property real syncOffset
+    required property bool disabled
+    required property bool silent
+    // Kept out of what is heard by a solo of other clips, while editing.
+    required property bool soloedOut
+    // What its time nodes do: the speed they play it at, backwards, ramped.
+    required property real speed
+    required property bool reversed
+    required property bool ramped
+    // A group clip's group: its own, or the one a Linked Copy plays.
+    required property var group
+    // When its keyframes are, on its container's clock: those of its effects and of what it plays.
+    required property var keys
+
+    required property Studio.NodeManager manager
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineEdits edits
+    required property Studio.TimeAxis axis
+    required property Studio.AudioChains chains
+    required property TimelineThumbnails thumbs
+    required property Studio.TimelineClock clock
+    required property Studio.TimelineSelection selection
+    required property Studio.TimelineGesture gesture
+    required property Studio.LaneStack stack
+    required property Studio.TimelineLook look
+    // What takes the keys back once a cue's words are typed.
+    required property Item keysTo
+    // Worked from the keyboard: selected, it wears the focus mark.
+    property bool showsFocus: false
+
+    readonly property var ref: targetRef
+    readonly property real timeScale: clipItem.axis.timeScale
+
+    // A group's clips on its own clock. Read once: each read of `clips` makes the list anew.
+    Studio.TimelineTracks {
+        id: inside
+        groupItem: clipItem.kind === "group" ? clipItem.group : null
+    }
+    readonly property var memberClips: clipItem.kind === "group" ? inside.clips : []
+    // A group of sounds alone, such as two crossfaded: drawn as its members' waveforms.
+    readonly property bool soundGroup: clipItem.memberClips.length > 0 && clipItem.memberClips.every(c => c.kind === "audio")
+
+    readonly property bool selected: clipItem.selection.isSelected(ref)
+    readonly property bool moving: clipItem.gesture.moveRefs.indexOf(ref) >= 0
+    // Which of its edges a trim in progress moves, or "".
+    readonly property string trimSide: clipItem.gesture.trimSideOf(ref)
+    readonly property bool trimming: trimSide !== ""
+    readonly property bool hovered: clipItem.gesture.hoverClip === clipIndex
+    readonly property bool lifted: moving || (clipItem.gesture.pressedClip === clipIndex && selected)
+    readonly property var lane: clipItem.stack.laneInfo(laneIndex)
+    readonly property bool dimmed: disabled || (!!lane && (lane.visual ? lane.hidden : lane.muted || soloedOut))
+    // Its file is not where the project expects it: drawn as a stand-in.
+    readonly property bool missing: !!leaf && leaf.sourceMissing === true
+    // Its file is there but will not play: drawn as a missing one is, saying so.
+    readonly property bool unreadable: !missing && !!leaf && !!leaf.loadError
+
+    // Where it is drawn: its own place, carried by a move, a trim or a ripple still being dragged.
+    readonly property real shownStart: clipItem.gesture.shownStart(ref, clipStart, lane)
+    readonly property real shownEnd: clipItem.gesture.shownEnd(ref, clipStart, clipEnd, lane)
+    // How much of the start a left trim in progress has cut off, for content fixed in time.
+    readonly property real contentShift: trimSide === "left" ? clipItem.gesture.trimDeltaOf(ref) : 0
+    // How far a slip in progress moves its content later, in ms.
+    readonly property real slipShift: clipItem.gesture.slipRefs.indexOf(ref) >= 0 ? clipItem.gesture.slipDelta : 0
+    // Which end wears a grip: the one being trimmed, the one the pointer
+    // would trim, or either side of a cut it would roll.
+    readonly property string gripSide: trimming ? trimSide
+        : clipItem.gesture.dragging ? ""
+        : clipItem.gesture.hoverEdge === "roll" ? (clipItem.gesture.hoverClip === clipIndex ? "right" : clipItem.gesture.hoverPartner === clipIndex ? "left" : "")
+        : hovered ? clipItem.gesture.hoverEdge : ""
+    readonly property int shownLane: laneIndex + (moving ? clipItem.gesture.moveLaneShift : 0)
+
+    // The envelope's say on a press, for the track's pointer area; local coordinates.
+    function envelopeHit(localX, localY) { return envelope.visible ? envelope.hit(localX - 1, localY - 1) : "" }
+    // Its fades and level, which the pointer area drags, double-clicks and right-clicks.
+    readonly property alias envelope: envelope
+    // A captions clip's cues, for the pointer area: which one a press grabs, and their edits; local coordinates.
+    function cueHit(localX, localY) { return clipItem.kind === "captions" ? cues.hit(localX - 1, localY - 1) : null }
+    readonly property alias captionCues: cues
+
+    x: shownStart * timeScale + shake.offset
+    y: clipItem.stack.laneY(shownLane) + 4
+    width: Math.max(2, (shownEnd - shownStart) * timeScale - 2)
+    height: Math.max(12, laneHeight - 8)
+    z: lifted ? 20 : selected ? 5 : 0
+
+    // Drops settle and refused moves go home, both eased; a drag itself follows the pointer.
+    Behavior on x {
+        enabled: clipItem.gesture.settling || clipItem.gesture.snapEasing
+        NumberAnimation { duration: clipItem.gesture.settling ? Kirigami.Units.longDuration : Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+    }
+    Behavior on y {
+        enabled: clipItem.gesture.settling || clipItem.stack.dragFrom >= 0 || clipItem.gesture.moveRefs.length > 0
+        NumberAnimation { duration: clipItem.moving ? Kirigami.Units.shortDuration : Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+    }
+
+    // A refused drop shakes before it goes home.
+    QtObject {
+        id: shake
+        property real offset: 0
+    }
+    SequentialAnimation {
+        id: shakeAnimation
+        NumberAnimation { target: shake; property: "offset"; to: -6; duration: 40 }
+        NumberAnimation { target: shake; property: "offset"; to: 5; duration: 60 }
+        NumberAnimation { target: shake; property: "offset"; to: -3; duration: 60 }
+        NumberAnimation { target: shake; property: "offset"; to: 0; duration: 50 }
+    }
+    Connections {
+        target: clipItem.gesture
+        function onMoveRefused(refs) { if (refs.indexOf(clipItem.ref) >= 0) shakeAnimation.restart() }
+    }
+
+    // Where the clip was before the drag, for as long as it is away.
+    Rectangle {
+        visible: clipItem.moving && (clipItem.gesture.moveDelta !== 0 || clipItem.gesture.moveLaneShift !== 0)
+        parent: clipItem.parent
+        x: clipItem.clipStart * clipItem.timeScale
+        y: clipItem.stack.laneY(clipItem.laneIndex) + 4
+        width: Math.max(2, (clipItem.clipEnd - clipItem.clipStart) * clipItem.timeScale - 2)
+        height: clipItem.height
+        radius: Kirigami.Units.cornerRadius
+        color: Qt.alpha(clipItem.look.clipColor(clipItem.kind, clipItem.leaf), 0.12)
+        border.color: Qt.alpha(clipItem.look.clipColor(clipItem.kind, clipItem.leaf), 0.6)
+        border.width: 1
+        z: -1
+    }
+
+    // A group is a stack: its edges peek out above and to the right.
+    Rectangle {
+        visible: clipItem.kind === "group"
+        x: 4
+        y: -2
+        width: parent.width - 2
+        height: parent.height - 2
+        radius: Kirigami.Units.cornerRadius
+        color: Studio.NodeStyle.byKey.scope.color
+    }
+
+    Kirigami.ShadowedRectangle {
+        anchors.fill: parent
+        radius: Kirigami.Units.cornerRadius
+        color: clipItem.look.clipColor(clipItem.kind, clipItem.leaf)
+        opacity: clipItem.dimmed ? 0.45 : 1
+        border.width: 1
+        border.color: clipItem.hovered && !clipItem.gesture.dragging ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.18)
+        shadow.size: clipItem.lifted ? 14 : 0
+        shadow.yOffset: clipItem.lifted ? 4 : 0
+        shadow.color: Qt.rgba(0, 0, 0, 0.35)
+        Behavior on shadow.size { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+        Item {
+            anchors.fill: parent
+            anchors.margins: 1
+            clip: true
+
+            ClipName {
+                id: name
+                width: parent.width
+                host: clipItem
+                axis: clipItem.axis
+                frameStep: clipItem.clock.frameStep
+                z: 2
+            }
+
+            // Footage: its frames, and a strip of its sound along the bottom.
+            ClipFilmstrip {
+                visible: clipItem.kind === "video"
+                y: name.height
+                width: parent.width
+                height: parent.height - y - (videoSound.visible ? videoSound.height : 0)
+                host: clipItem
+                axis: clipItem.axis
+                chains: clipItem.chains
+                edits: clipItem.edits
+                thumbs: clipItem.thumbs
+                active: visible
+            }
+            Rectangle {
+                id: videoSound
+                visible: clipItem.kind === "video" && sound.hasWaveform && clipItem.height > 40
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 13
+                color: Qt.rgba(0, 0, 0, 0.25)
+                ClipWaveform {
+                    id: sound
+                    anchors.fill: parent
+                    host: clipItem
+                    axis: clipItem.axis
+                    chains: clipItem.chains
+                    held: clipItem.gesture.dragging
+                    active: clipItem.kind === "video"
+                    tint: Qt.rgba(1, 1, 1, clipItem.silent || clipItem.soloedOut ? 0.2 : 0.55)
+                }
+            }
+
+            // A group: its members' frames, inset, over a transition's sound.
+            ClipFilmstrip {
+                visible: clipItem.kind === "group" && !clipItem.soundGroup
+                x: 4
+                y: name.height
+                width: parent.width - 8
+                height: parent.height - y - 4 - (memberSound.strip && memberSound.visible ? memberSound.height : 0)
+                radius: 3
+                host: clipItem
+                axis: clipItem.axis
+                chains: clipItem.chains
+                edits: clipItem.edits
+                thumbs: clipItem.thumbs
+                members: true
+                active: visible
+            }
+
+            // Each member's waveform where it plays, a crossfade's two over each other: all of a
+            // group of sounds, a strip along the bottom of a transition of footage.
+            Item {
+                id: memberSound
+                objectName: "clipMemberSound"
+                readonly property bool strip: !clipItem.soundGroup && clipItem.kind === "group" && !!clipItem.leaf
+                    && Studio.JSDocParser.getComponentName(clipItem.leaf) === "Transition"
+                readonly property bool heard: {
+                    for (let i = 0; i < waves.count; ++i)
+                        if (waves.itemAt(i)?.heard) return true
+                    return false
+                }
+                visible: clipItem.soundGroup || (strip && heard && clipItem.height > 40)
+                y: strip ? parent.height - 13 : name.height
+                width: parent.width
+                height: strip ? 13 : parent.height - name.height
+                readonly property var cut: clipItem.soundGroup || strip ? clipItem.edits.modifierIn(clipItem.ref, "Clip") : null
+                Rectangle {
+                    visible: memberSound.strip
+                    anchors.fill: parent
+                    color: Qt.rgba(0, 0, 0, 0.25)
+                }
+                Repeater {
+                    id: waves
+                    model: clipItem.soundGroup || memberSound.strip ? clipItem.memberClips : []
+                    Item {
+                        id: member
+                        required property var modelData
+                        readonly property bool heard: wave.hasWaveform
+                        // What ClipWaveform reads of a clip; its stretch on its own clock, which its sound renders on.
+                        readonly property var ref: member.modelData.targetRef
+                        readonly property real timeScale: clipItem.timeScale
+                        readonly property real clipStart: member.ref ? member.ref.t : 0
+                        readonly property real clipEnd: member.clipStart + member.modelData.end - member.modelData.start
+                        readonly property real slipShift: 0
+                        readonly property real contentShift: 0
+                        readonly property bool trimming: clipItem.trimming
+                        x: (member.modelData.start - (memberSound.cut ? memberSound.cut.start || 0 : 0) - clipItem.contentShift) * member.timeScale
+                        width: (member.modelData.end - member.modelData.start) * member.timeScale
+                        height: parent.height
+                        ClipWaveform {
+                            id: wave
+                            anchors.fill: parent
+                            host: member
+                            hostX: clipItem.x + 1 + member.x
+                            axis: clipItem.axis
+                            chains: clipItem.chains
+                            held: clipItem.gesture.dragging
+                            tint: Qt.rgba(1, 1, 1, clipItem.silent || clipItem.soloedOut ? 0.2 : memberSound.strip ? 0.55 : clipItem.selected ? 0.6 : 0.5)
+                        }
+                    }
+                }
+            }
+
+            // Sound: the whole waveform, under its title as footage's frames are.
+            ClipWaveform {
+                visible: clipItem.kind === "audio"
+                y: name.height
+                width: parent.width
+                height: parent.height - y
+                host: clipItem
+                axis: clipItem.axis
+                chains: clipItem.chains
+                held: clipItem.gesture.dragging
+                active: clipItem.kind === "audio"
+                tint: Qt.rgba(1, 1, 1, clipItem.silent || clipItem.soloedOut ? 0.2 : clipItem.selected ? 0.6 : 0.5)
+            }
+            // Its fades, and a sound's level.
+            AudioEnvelope {
+                id: envelope
+                visible: clipItem.height > 24 && !clipItem.missing && !clipItem.unreadable
+                anchors.fill: parent
+                ref: clipItem.ref
+                kind: clipItem.kind
+                clipStart: clipItem.clipStart
+                duration: clipItem.clipEnd - clipItem.clipStart
+                keyOrigin: clipItem.clipStart + clipItem.contentShift - clipItem.slipShift
+                timeScale: clipItem.timeScale
+                hovered: clipItem.hovered
+                selected: clipItem.selected
+                manager: clipItem.manager
+                edits: clipItem.edits
+                gesture: clipItem.gesture
+                chains: clipItem.chains
+                ceiling: name.height
+                z: 3
+            }
+
+            // Animated: a diamond along the bottom at each of its keyframes,
+            // as the Keyframes panel puts them; those on its ends drawn whole
+            // just inside them, and keys closer than a diamond as one.
+            Item {
+                id: keyMarks
+                objectName: "clipKeys"
+                visible: clipItem.height > 24
+                anchors.fill: parent
+                z: 4
+                readonly property var xs: {
+                    // The time its left edge shows, as the envelope's keys read it, and how long it shows.
+                    const origin = clipItem.clipStart + clipItem.contentShift - clipItem.slipShift
+                    const span = clipItem.shownEnd - clipItem.shownStart
+                    const out = []
+                    for (const t of clipItem.keys) {
+                        if (t - origin < -0.5 || t - origin > span + 0.5) continue
+                        const x = Math.max(4, Math.min(width - 4, (t - origin) * clipItem.timeScale))
+                        if (out.length && x - out[out.length - 1] < 6) continue
+                        out.push(x)
+                    }
+                    return out
+                }
+                Repeater {
+                    model: keyMarks.xs
+                    Rectangle {
+                        required property real modelData
+                        x: modelData - width / 2
+                        y: keyMarks.height - 5 - height / 2
+                        width: 6
+                        height: 6
+                        rotation: 45
+                        antialiasing: true
+                        color: "white"
+                        border.width: 1
+                        border.color: Qt.rgba(0, 0, 0, 0.45)
+                    }
+                }
+            }
+
+            // Captions: one block per cue, the one being spoken lit.
+            CaptionCues {
+                id: cues
+                visible: clipItem.kind === "captions"
+                anchors.fill: parent
+                anchors.topMargin: 12
+                anchors.bottomMargin: 2
+                host: clipItem
+                tracks: clipItem.tracks
+                manager: clipItem.manager
+                keysTo: clipItem.keysTo
+            }
+        }
+
+        // A file that moved: hatched over, saying so, and how to find it
+        // again; one that will not play, the same, saying that. Made only
+        // then: its stripes follow the clip's width, and every zoom step
+        // would make them anew for every clip.
+        Loader {
+            anchors.fill: parent
+            active: clipItem.missing || clipItem.unreadable
+            sourceComponent: Item {
+                objectName: "clipMissing"
+                clip: true
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Kirigami.Units.cornerRadius
+                    color: Qt.rgba(0, 0, 0, 0.35)
+                }
+                Repeater {
+                    model: Math.ceil((parent.width + parent.height) / 10)
+                    Rectangle {
+                        required property int index
+                        x: index * 10 - parent.height
+                        y: parent.height / 2 - height / 2
+                        width: 3
+                        height: parent.height * 1.6
+                        rotation: 45
+                        color: Qt.alpha(Kirigami.Theme.negativeTextColor, 0.35)
+                    }
+                }
+                Row {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: name.height / 2
+                    spacing: 5
+                    visible: parent.height > 30 && parent.width > 60
+                    Kirigami.Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 14
+                        height: 14
+                        source: "dialog-warning"
+                        color: "white"
+                        isMask: true
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, clipItem.width - 40)
+                        text: clipItem.unreadable ? i18n("Cannot read file")
+                            : clipItem.width > 220 ? i18n("File missing · double-click to relink") : i18n("File missing")
+                        elide: Text.ElideRight
+                        color: "white"
+                        font.pointSize: 8.6
+                        font.weight: Font.Medium
+                        style: Text.Raised
+                        styleColor: Qt.rgba(0, 0, 0, 0.35)
+                    }
+                }
+            }
+        }
+
+        // Selected: the highlight ring, then a thin light one so it reads on any colour.
+        Rectangle {
+            visible: clipItem.selected
+            anchors.fill: parent
+            anchors.margins: -3
+            radius: Kirigami.Units.cornerRadius + 3
+            color: "transparent"
+            border.width: 1
+            border.color: "white"
+        }
+        Rectangle {
+            visible: clipItem.selected
+            anchors.fill: parent
+            anchors.margins: -2
+            radius: Kirigami.Units.cornerRadius + 2
+            color: "transparent"
+            border.width: 2
+            border.color: Kirigami.Theme.highlightColor
+        }
+
+        // The timeline worked from the keyboard: a focus outline outside the ring.
+        Studio.FocusFrame {
+            inset: 5
+            radius: Kirigami.Units.cornerRadius + 5
+            shown: clipItem.selected && clipItem.showsFocus
+        }
+
+        // Carried somewhere it cannot land: tinted, until it is let go and goes home.
+        Rectangle {
+            anchors.fill: parent
+            radius: Kirigami.Units.cornerRadius
+            color: Kirigami.Theme.negativeTextColor
+            border.width: 2
+            border.color: Kirigami.Theme.negativeTextColor
+            opacity: clipItem.moving && !clipItem.gesture.moveValid ? 0.45 : 0
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+
+        // Hovered: a wash, and a grip on the edge a press would trim.
+        Rectangle {
+            anchors.fill: parent
+            radius: Kirigami.Units.cornerRadius
+            color: "white"
+            opacity: clipItem.hovered && !clipItem.gesture.dragging ? 0.08 : 0
+            z: 49
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+        Rectangle {
+            readonly property bool onLeft: clipItem.gripSide === "left"
+            visible: clipItem.gripSide !== ""
+            x: onLeft ? 0 : parent.width - width
+            // Raised over everything else the clip draws.
+            z: 50
+            width: 3
+            height: parent.height
+            radius: 1.5
+            color: "white"
+            opacity: 0.9
+        }
+    }
+}

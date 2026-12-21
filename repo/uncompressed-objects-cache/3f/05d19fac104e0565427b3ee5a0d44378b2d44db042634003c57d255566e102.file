@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Record audio
+ * @setting Render audio
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The sound: codec, bit rate, depth, rate and channels, and the loudness it is
+// normalised to, summed up on one line - "AAC · 320 kb/s · −14 LUFS" - and set
+// in the panel under it. A recording is written as it comes, never normalised.
+OutputSetting {
+    id: root
+
+    readonly property bool mp3Here: Studio.ExportFormats.formats.some(f => f.key === "mp3")
+    // Those the format's file can hold.
+    readonly property var codecs: [
+        { key: "aac", label: i18n("AAC") }, { key: "opus", label: i18n("Opus") }
+    ].concat(root.mp3Here ? [{ key: "mp3", label: i18n("MP3") }] : []).concat([
+        { key: "flac", label: i18n("FLAC, lossless") }, { key: "pcm", label: i18n("PCM, uncompressed") }
+    ]).filter(c => root.summary.audioCodecs.includes(c.key))
+    readonly property var bitrates: [64, 96, 128, 160, 192, 256, 320]
+    readonly property var depths: root.codec === "flac" ? ["16-bit", "24-bit"] : ["16-bit", "24-bit", "32-bit float"]
+    readonly property var depthNames: root.codec === "flac" ? [i18n("16-bit"), i18n("24-bit")] : [i18n("16-bit"), i18n("24-bit"), i18n("32-bit float")]
+    readonly property var rates: [44100, 48000]
+    readonly property var targets: Studio.ExportFormats.loudnessTargets
+    readonly property string codec: root.summary.audioCodec
+    readonly property bool codecFixed: root.summary.audioCodecFixed
+    readonly property bool lossy: root.summary.lossyAudio
+    readonly property bool silent: root.summary.soundless
+    readonly property bool live: !!root.node && root.node.liveMode
+    readonly property real lufs: root.node ? root.node.loudness : 0
+    readonly property int targetIndex: Studio.ExportFormats.loudnessIndex(root.lufs)
+    readonly property string depth: root.node ? root.node.audioDepth : ""
+
+    function signedText(value) { return value.toFixed(1).replace("-", "−") }
+    function typedNumber(text) { return parseFloat(text.replace("−", "-").replace(",", ".")) }
+
+    Studio.OutputPanelCombo {
+        objectName: "exportAudio"
+        enabled: !root.silent
+        richText: root.summary.audioLabel
+        panel: GridLayout {
+            id: panel
+            columns: 2
+            columnSpacing: Kirigami.Units.largeSpacing
+            rowSpacing: Kirigami.Units.smallSpacing
+            // Shows the level field though the level typed matches one on the list.
+            property bool customLevel: root.targetIndex < 0
+
+            Label { text: i18n("Codec"); Layout.alignment: Qt.AlignRight }
+            ComboBox {
+                objectName: "audioCodec"
+                Layout.fillWidth: true
+                enabled: !root.codecFixed
+                model: root.codecs.map(c => c.label)
+                currentIndex: Math.max(0, root.codecs.findIndex(c => c.key === root.codec))
+                onActivated: (index) => root.writeValues({ audioCodec: root.codecs[index].key })
+            }
+            Label { text: i18n("Bit rate"); Layout.alignment: Qt.AlignRight; visible: root.lossy }
+            ComboBox {
+                Layout.fillWidth: true
+                visible: root.lossy
+                model: root.bitrates.map(b => i18n("%1 kb/s", String(b)))
+                currentIndex: root.node ? root.bitrates.indexOf(Math.round(root.node.audioBitrate)) : -1
+                displayText: root.node ? i18n("%1 kb/s", String(Math.round(root.node.audioBitrate))) : ""
+                onActivated: (index) => root.writeValues({ audioBitrate: root.bitrates[index] })
+            }
+            Label { text: i18n("Depth"); Layout.alignment: Qt.AlignRight; visible: !root.lossy }
+            ComboBox {
+                objectName: "audioDepth"
+                Layout.fillWidth: true
+                visible: !root.lossy
+                model: root.depthNames
+                currentIndex: Math.max(0, root.depths.indexOf(root.depth))
+                onActivated: (index) => root.writeValues({ audioDepth: root.depths[index] })
+            }
+            Label { text: i18n("Sample rate"); Layout.alignment: Qt.AlignRight }
+            ComboBox {
+                objectName: "audioSampleRate"
+                Layout.fillWidth: true
+                // Opus is 48 kHz throughout.
+                enabled: root.codec !== "opus"
+                model: root.rates.map(r => i18nc("a sample rate", "%1 kHz", (r / 1000).toLocaleString(Qt.locale(), "f", r % 1000 ? 1 : 0)))
+                currentIndex: root.codec === "opus" ? 1 : Math.max(0, root.rates.indexOf(Math.round(root.node ? root.node.audioSampleRate : 48000)))
+                onActivated: (index) => root.writeValues({ audioSampleRate: root.rates[index] })
+            }
+            Label { text: i18n("Channels"); Layout.alignment: Qt.AlignRight }
+            ComboBox {
+                objectName: "audioChannels"
+                Layout.fillWidth: true
+                model: [i18n("Stereo"), i18n("Mono")]
+                currentIndex: root.node && root.node.audioChannels === 1 ? 1 : 0
+                onActivated: (index) => root.writeValues({ audioChannels: index === 1 ? 1 : 2 })
+            }
+            Label { text: i18n("Loudness"); Layout.alignment: Qt.AlignRight; visible: !root.live }
+            ComboBox {
+                objectName: "audioLoudness"
+                Layout.fillWidth: true
+                visible: !root.live
+                model: root.targets.map(t => t.label).concat([i18n("Custom level")])
+                currentIndex: panel.customLevel ? root.targets.length : Math.max(0, root.targetIndex)
+                displayText: panel.customLevel ? i18nc("a loudness target", "%1 LUFS", root.signedText(root.lufs)) : currentText
+                onActivated: (index) => {
+                    panel.customLevel = index === root.targets.length
+                    if (!panel.customLevel) root.writeValues({ loudness: root.targets[index].lufs })
+                    else if (root.lufs >= 0) root.writeValues({ loudness: -16 })
+                }
+            }
+            Label { text: i18n("Level"); Layout.alignment: Qt.AlignRight; visible: !root.live && panel.customLevel }
+            Studio.OutputField {
+                objectName: "audioLevel"
+                Accessible.name: i18n("Level")
+                visible: !root.live && panel.customLevel
+                text: root.signedText(root.lufs)
+                unit: i18nc("loudness units relative to full scale", "LUFS")
+                onStepped: (steps) => root.writeValues({ loudness: Math.max(-40, Math.min(-5, Math.round((root.lufs + steps * 0.5) * 2) / 2)) })
+                onEntered: (text) => { const v = root.typedNumber(text); if (v >= -40 && v <= -5) root.writeValues({ loudness: Math.round(v * 10) / 10 }) }
+            }
+            Label { text: i18n("True peak"); Layout.alignment: Qt.AlignRight; visible: !root.live }
+            Studio.OutputField {
+                objectName: "audioTruePeak"
+                Accessible.name: i18n("True peak")
+                visible: !root.live
+                enabled: root.lufs < 0
+                readonly property real peak: root.node ? root.node.truePeak : -1
+                text: root.signedText(peak)
+                unit: i18nc("decibels relative to full scale, true peak", "dBTP")
+                onStepped: (steps) => root.writeValues({ truePeak: Math.max(-9, Math.min(0, Math.round((peak + steps * 0.1) * 10) / 10)) })
+                onEntered: (text) => { const v = root.typedNumber(text); if (v >= -9 && v <= 0) root.writeValues({ truePeak: Math.round(v * 10) / 10 }) }
+                ToolTip.text: i18n("The highest a normalized sound may peak")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+    }
+}

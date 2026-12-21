@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A chip that opens a list to pick from. One that points at something else
+// in the document - a variable, an element, a screen, a sound - is tinted as
+// the link chips are; any other reads as a plain combo. With nothing picked
+// it is a dashed field saying what to pick.
+AbstractButton {
+    id: chip
+
+    // What the chip says; empty shows `placeholder`.
+    property string value
+    property string placeholder: i18n("Choose…")
+    property string iconName
+    // Points at something in the document: tinted.
+    property bool reference: true
+    // Shows a × that asks for the chip to go, for one of several.
+    property bool removable: false
+    // The arrow that says it opens a list.
+    property bool arrow: true
+    // What the list offers, set when `aboutToOpen` asks; see ChipPopup.
+    property var entries: []
+    property string emptyText
+    property string heading
+    // The kind of thing the chip names ("element", "targets", "variable", "screen"), looked for among what the page of
+    // `choices` has: one it no longer finds is drawn as a problem.
+    property var choices: null
+    property string kind
+    readonly property bool missing: {
+        if (!chip.choices || chip.kind === "" || chip.empty) return false
+        return chip.choices.manager.interaction.logicRevision >= 0 && !chip.choices.has(chip.kind, chip.value)
+    }
+    signal aboutToOpen()
+    signal picked(var entry)
+    signal removed()
+    // Pointed at or focused: the owner may outline what it points at.
+    readonly property bool engaged: chip.hovered || chip.visualFocus
+    readonly property alias popup: popup
+
+    readonly property bool empty: chip.value === ""
+
+    hoverEnabled: true
+    activeFocusOnTab: true
+    implicitHeight: Studio.SettingStyle.fieldHeight
+    implicitWidth: face.implicitWidth + leftPadding + rightPadding
+    leftPadding: Kirigami.Units.smallSpacing * 2
+    rightPadding: Kirigami.Units.smallSpacing * 1.5
+    topPadding: 0
+    bottomPadding: 0
+    font: Studio.SettingStyle.font
+    Accessible.role: Accessible.ComboBox
+    Accessible.name: chip.empty ? chip.placeholder : chip.value
+    Accessible.description: chip.missing ? chip.problem : ""
+    readonly property string problem: i18n("“%1” is no longer on this page.", chip.value)
+    ToolTip.visible: chip.missing && chip.hovered
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+    ToolTip.text: chip.problem
+    onClicked: chip.open()
+    Keys.onDeletePressed: if (chip.removable) chip.removed()
+    Keys.onShortcutOverride: (event) => event.accepted = event.modifiers === Qt.NoModifier && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Down].includes(event.key)
+    Keys.onPressed: (event) => {
+        if (![Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Down].includes(event.key)) return
+        chip.open()
+        event.accepted = true
+    }
+
+    function open() {
+        chip.aboutToOpen()
+        popup.open()
+    }
+
+    background: Item {
+        Rectangle {
+            anchors.fill: parent
+            visible: !chip.empty || !chip.reference
+            radius: Studio.SettingStyle.fieldRadius
+            color: chip.missing ? Qt.alpha(Kirigami.Theme.negativeTextColor, chip.hovered ? 0.2 : 0.12)
+                 : chip.reference ? Qt.alpha(Kirigami.Theme.highlightColor, chip.pressed ? 0.3 : chip.hovered ? 0.24 : 0.16)
+                 : chip.pressed ? Qt.alpha(Kirigami.Theme.highlightColor, 0.18) : Kirigami.Theme.backgroundColor
+            border.width: 1
+            border.color: chip.missing ? Kirigami.Theme.negativeTextColor
+                        : chip.reference ? Qt.alpha(Kirigami.Theme.highlightColor, chip.engaged || popup.visible ? 0.9 : 0.5)
+                        : chip.engaged || popup.visible ? Kirigami.Theme.highlightColor : Studio.SettingStyle.border(Kirigami.Theme)
+            Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+        Studio.DashedFrame {
+            anchors.fill: parent
+            visible: chip.empty && chip.reference
+            radius: Studio.SettingStyle.fieldRadius
+            fillColor: chip.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : "transparent"
+            strokeColor: chip.engaged ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, 0.28)
+        }
+    }
+
+    contentItem: RowLayout {
+        id: face
+        spacing: Kirigami.Units.smallSpacing * 1.25
+        Kirigami.Icon {
+            visible: chip.iconName !== "" && !chip.empty
+            source: chip.iconName
+            isMask: true
+            color: chip.reference ? Kirigami.Theme.highlightColor : Studio.SettingStyle.muted(Kirigami.Theme)
+            Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.85)
+            Layout.preferredHeight: Layout.preferredWidth
+        }
+        Label {
+            text: chip.empty ? chip.placeholder : chip.value
+            font: chip.font
+            color: chip.missing ? Kirigami.Theme.negativeTextColor : chip.empty ? Studio.SettingStyle.muted(Kirigami.Theme) : Kirigami.Theme.textColor
+            elide: Text.ElideRight
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 9
+        }
+        Kirigami.Icon {
+            visible: !chip.removable && chip.arrow
+            source: "arrow-down"
+            isMask: true
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+            Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+            Layout.preferredHeight: Layout.preferredWidth
+        }
+        // A × of its own, which takes the click rather than opening the list.
+        Item {
+            id: remove
+            visible: chip.removable
+            Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.85)
+            Layout.preferredHeight: Layout.preferredWidth
+            Kirigami.Icon {
+                anchors.fill: parent
+                source: "window-close"
+                isMask: true
+                color: removeArea.containsMouse ? Kirigami.Theme.negativeTextColor : Studio.SettingStyle.muted(Kirigami.Theme)
+            }
+            MouseArea {
+                id: removeArea
+                anchors.fill: parent
+                anchors.margins: -2
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: chip.removed()
+            }
+            Accessible.role: Accessible.Button
+            Accessible.name: i18n("Remove %1", chip.value)
+            Accessible.onPressAction: chip.removed()
+        }
+    }
+
+    ChipPopup {
+        id: popup
+        y: chip.height + 2
+        entries: chip.entries
+        title: chip.heading
+        emptyText: chip.emptyText
+        current: chip.value
+        onChosen: (entry) => chip.picked(entry)
+    }
+}

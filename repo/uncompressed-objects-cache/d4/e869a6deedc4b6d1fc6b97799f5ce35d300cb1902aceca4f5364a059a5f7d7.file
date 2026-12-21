@@ -1,0 +1,241 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The welcome screen's first page: start something from a template or a
+// dropped file, pick recovered work back up, or reopen a recent project.
+WelcomePageFrame {
+    id: root
+    // On a large screen the row of templates and the recent cards stay a readable size, centered.
+    maximumContentWidth: Kirigami.Units.gridUnit * 90
+
+    required property DocumentStarter starter
+    required property var projects
+    required property var recoveries
+    property string recentMode: "grid"
+    // Set while a file is dragged over the welcome screen.
+    property bool pageDrag: false
+
+    signal openRequested(url file)
+    signal openDialogRequested()
+    signal filesDropped(list<url> files)
+    signal forgetRequested(url file)
+    signal versionsRequested(url file)
+    signal modeChosen(string mode)
+    signal restoreRequested(var entry)
+    signal discardRequested(var entry)
+
+    // The template whose presets are open under the cards, or -1.
+    property int openType: -1
+    // Set from opening a template's presets until they are wholly out: they
+    // slide open, and scrolled to at once a short window kept Create below the fold.
+    property bool revealingPresets: false
+
+    function toggleTemplate(index) {
+        if (root.openType === index) { root.closePresets(); return }
+        root.starter.chooseType(index)
+        root.openType = index
+        Qt.callLater(presets.focusPresets)
+        root.revealingPresets = true
+        Qt.callLater(() => root.followPresets())
+    }
+
+    // Scrolls the open presets into view as they grow, Create last, but never
+    // their card off the top: in a short window that is the end it shows.
+    function followPresets(last) {
+        const card = templateCards.itemAt(root.openType)
+        if (!root.revealingPresets || !card) { root.revealingPresets = false; return }
+        const flick = root.contentItem, margin = 20
+        const top = card.mapToItem(flick.contentItem, 0, 0).y
+        const bottom = presetsHolder.mapToItem(flick.contentItem, 0, presetsHolder.height).y
+        if (bottom > flick.contentY + flick.height)
+            flick.contentY = Math.max(0, Math.min(bottom - flick.height + margin, top - margin, flick.contentHeight - flick.height))
+        if (last) root.revealingPresets = false
+        // Wholly out: once more after the page has grown to take them, then done.
+        else if (presetsHolder.height >= presetsHolder.Layout.preferredHeight - 0.5 && !presetsSlide.running)
+            Qt.callLater(() => root.followPresets(true))
+    }
+    Connections {
+        target: root.contentItem
+        enabled: root.revealingPresets
+        function onContentHeightChanged() { root.followPresets() }
+    }
+
+    function closePresets() {
+        let was = root.openType
+        root.openType = -1
+        let card = templateCards.itemAt(was)
+        if (card) card.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    function templateCard(index) { return templateCards.itemAt(index) }
+
+    // Keyboard focus lands on the first template when the page is shown,
+    // unringed unless `ringed`: to the pointer the page opens with nothing
+    // chosen, and the ring shows as soon as the keyboard moves.
+    function focusStart(ringed) {
+        let card = templateCards.itemAt(Math.max(0, root.openType))
+        if (card) card.forceActiveFocus(ringed || root.openType >= 0 ? Qt.TabFocusReason : Qt.OtherFocusReason)
+    }
+
+    Keys.onEscapePressed: (event) => {
+        if (root.openType >= 0) root.closePresets()
+        else event.accepted = false
+    }
+
+    RecoveryStrip {
+        Layout.fillWidth: true
+        Layout.bottomMargin: 26
+        visible: root.recoveries.length > 0
+        entries: root.recoveries
+        onRestoreRequested: (entry) => root.restoreRequested(entry)
+        onDiscardRequested: (entry) => root.discardRequested(entry)
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 12
+
+        Label {
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignBottom
+            text: i18n("New project")
+            font.pixelSize: 24
+            font.weight: Font.DemiBold
+        }
+        Button {
+            Layout.alignment: Qt.AlignBottom
+            text: i18n("Open…")
+            icon.name: "document-open"
+            onClicked: root.openDialogRequested()
+            ToolTip.visible: hovered
+            ToolTip.text: Studio.Keymap.tip(i18n("Open a project or a file"), "document.open")
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+
+    // One row of templates; a narrow window folds them into even rows rather than
+    // squeezing their names, before any word of them would break.
+    GridLayout {
+        id: templateRow
+        Layout.fillWidth: true
+        Layout.topMargin: 22
+        columnSpacing: 12
+        rowSpacing: 12
+        readonly property real cardWidth: {
+            let least = Kirigami.Units.gridUnit * 5
+            for (let i = 0; i < templateCards.count; ++i) {
+                const card = templateCards.itemAt(i)
+                if (card) least = Math.max(least, card.narrowest)
+            }
+            return least
+        }
+        readonly property int fitting: Math.max(1, Math.floor((width + columnSpacing) / (cardWidth + columnSpacing)))
+        readonly property int rowCount: Math.ceil(templateCards.count / fitting)
+        columns: Math.max(1, Math.ceil(templateCards.count / rowCount))
+
+        Repeater {
+            id: templateCards
+            model: root.starter.types
+
+            TemplateCard {
+                required property var modelData
+                required property int index
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: 1
+                type: modelData
+                selected: root.openType === index
+                onClicked: root.toggleTemplate(index)
+                Keys.onReturnPressed: root.toggleTemplate(index)
+                Keys.onEnterPressed: root.toggleTemplate(index)
+                // The first arrow on an unringed card rings it where it is: Qt keeps the
+                // reason a card already holding focus got it, so that is said outright.
+                function step(delta) {
+                    if (!visualFocus) { focusReason = Qt.TabFocusReason; return }
+                    let n = templateCards.itemAt(index + delta)
+                    if (n) n.forceActiveFocus(delta < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
+                }
+                Keys.onRightPressed: step(1)
+                Keys.onLeftPressed: step(-1)
+                Keys.onDownPressed: {
+                    let below = templateCards.itemAt(index + templateRow.columns)
+                    if (below) below.forceActiveFocus(Qt.TabFocusReason)
+                    else if (root.openType >= 0) presets.focusPresets()
+                    else dropZone.forceActiveFocus(Qt.TabFocusReason)
+                }
+                Keys.onUpPressed: (event) => {
+                    let above = templateCards.itemAt(index - templateRow.columns)
+                    if (above) above.forceActiveFocus(Qt.BacktabFocusReason)
+                    else event.accepted = false
+                }
+            }
+        }
+    }
+
+    // The open template's presets, sliding out from under its card.
+    Item {
+        id: presetsHolder
+        Layout.fillWidth: true
+        Layout.preferredHeight: root.openType >= 0 ? presets.implicitHeight + 14 + 4 : 0
+        clip: true
+        opacity: root.openType >= 0 ? 1 : 0
+        visible: Layout.preferredHeight > 0
+
+        Behavior on Layout.preferredHeight {
+            NumberAnimation {
+                id: presetsSlide
+                duration: Kirigami.Units.longDuration
+                easing.type: Easing.OutCubic
+                onRunningChanged: if (!running && root.revealingPresets) root.followPresets()
+            }
+        }
+        onHeightChanged: if (root.revealingPresets) root.followPresets()
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+
+        TemplatePresets {
+            id: presets
+            x: 0
+            y: 14
+            width: parent.width
+            height: implicitHeight
+            starter: root.starter
+            pointAt: {
+                let card = templateCards.itemAt(Math.max(0, root.openType))
+                return card ? card.x + card.width / 2 : width / 2
+            }
+            onCloseRequested: root.closePresets()
+        }
+    }
+
+    MediaDropZone {
+        id: dropZone
+        Layout.fillWidth: true
+        Layout.topMargin: 18
+        pageDrag: root.pageDrag
+        onFilesDropped: (files) => root.filesDropped(files)
+        onClicked: root.openDialogRequested()
+        Keys.onUpPressed: root.focusStart(true)
+        Keys.onDownPressed: recent.focusFirst()
+    }
+
+    RecentProjects {
+        id: recent
+        Layout.fillWidth: true
+        Layout.topMargin: 34
+        projects: root.projects
+        limit: 5
+        columns: 5
+        mode: root.recentMode
+        onOpenRequested: (file) => root.openRequested(file)
+        onForgetRequested: (file) => root.forgetRequested(file)
+        onVersionsRequested: (file) => root.versionsRequested(file)
+        onModeChosen: (mode) => root.modeChosen(mode)
+    }
+}

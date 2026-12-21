@@ -1,0 +1,221 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The name column of one Keyframes row. An element: its twisty, colour and
+// name in bold. A property: its colour, name, value at the playhead and the
+// diamond that keys it there - filled on a key, hollow between keys, faint
+// while it is not animated at all. A property of a node other than the
+// element's own is named after it, "Transform · Position X": short of room,
+// the node's name is cut before the property's, so Position X and Y still
+// read apart, and the whole name shows on hover.
+Item {
+    id: label
+
+    required property Studio.Dopesheet sheet
+    required property int row
+    required property string kind
+    required property string name
+    // The node a property belongs to when it is not the element's own, else empty; `name` begins with it.
+    required property string owner
+    required property color rowColor
+    required property int depth
+    required property bool expanded
+    required property bool graph
+    required property string rowKey
+    required property var node
+    required property var animation
+    required property string propertyName
+    required property string valueKind
+    // The height of a plain row, which the label keeps to on a taller graph row.
+    required property real cellHeight
+
+    signal menuRequested(point pos)
+
+    readonly property bool isElement: kind === "element"
+    // A property lines up with its element; only nesting indents.
+    readonly property real indent: Math.max(0, isElement ? depth : depth - 1) * Kirigami.Units.largeSpacing * 1.5
+    readonly property real now: animation ? animation.time : 0
+    readonly property bool keyHere: !!animation && animation.keyframes.some(k => Math.round(k.t) === Math.round(label.now))
+    readonly property var value: animation ? animation.value : (node && propertyName ? node[propertyName] : undefined)
+    readonly property bool canGraph: !!animation && valueKind === "number"
+    readonly property string ownName: owner !== "" && name.startsWith(owner + " · ") ? name.slice(owner.length + 3) : name
+
+    // Under the pointer, the name cell tints as a lane header does: a click picks what it names.
+    Rectangle {
+        anchors.fill: parent
+        anchors.bottomMargin: 1
+        color: Kirigami.Theme.highlightColor
+        opacity: rowMouse.containsMouse && label.node ? 0.08 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    MouseArea {
+        id: rowMouse
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: (mouse) => {
+            if (mouse.button === Qt.RightButton) return label.menuRequested(mapToItem(null, mouse.x, mouse.y))
+            if (label.node) label.sheet.manager.clickSelect(label.node, mouse.modifiers)
+        }
+        onDoubleClicked: if (label.isElement || label.canGraph) label.sheet.toggleCollapsed(label.rowKey)
+        ToolTip.visible: containsMouse && nameCell.cut
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        ToolTip.text: label.name
+    }
+
+    RowLayout {
+        x: label.indent + Kirigami.Units.smallSpacing
+        width: parent.width - x - Kirigami.Units.smallSpacing * 1.5
+        height: label.cellHeight
+        y: label.graph ? Math.round(Kirigami.Units.smallSpacing * 0.5) : 0
+        spacing: Kirigami.Units.smallSpacing * 1.5
+
+        // An element folds; a property row opens into its graph, its twisty showing on hover.
+        Item {
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small - 4
+            Layout.fillHeight: true
+
+            Kirigami.Icon {
+                anchors.centerIn: parent
+                width: Kirigami.Units.iconSizes.small - 4
+                height: width
+                source: label.expanded ? "arrow-down" : "arrow-right"
+                color: twisty.containsMouse ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+                opacity: label.isElement || (label.canGraph && (rowMouse.containsMouse || twisty.containsMouse)) ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            }
+
+            MouseArea {
+                id: twisty
+                anchors.fill: parent
+                hoverEnabled: true
+                enabled: label.isElement || label.canGraph
+                onClicked: label.sheet.toggleCollapsed(label.rowKey)
+                ToolTip.visible: containsMouse && !label.isElement
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: label.graph ? i18n("Close the graph") : i18n("Open the curve graph")
+            }
+        }
+
+        Rectangle {
+            Layout.preferredWidth: 8
+            Layout.preferredHeight: 8
+            radius: 2
+            color: label.rowColor
+            Behavior on color { ColorAnimation { duration: Kirigami.Units.longDuration } }
+        }
+
+        // The owner's name takes what the property's leaves, and goes
+        // altogether below a few letters' room.
+        Item {
+            id: nameCell
+            objectName: "keyRowName"
+            // What it reads as laid out, short of what `cut` says is cut.
+            readonly property string shown: (ownerLabel.width > 0 ? ownerLabel.text + dot.text : "") + ownLabel.text
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            readonly property real ownerRoom: width - Math.ceil(ownMetrics.advanceWidth + 1) - dot.implicitWidth
+            readonly property bool ownerShown: label.owner !== "" && ownerRoom >= ownerLabel.minimum
+            readonly property bool cut: ownCut || ownerLabel.truncated || (label.owner !== "" && !ownerShown)
+            readonly property bool ownCut: ownLabel.truncated
+
+            TextMetrics { id: ownerMetrics; font: ownLabel.font; text: label.owner }
+            TextMetrics { id: ownMetrics; font: ownLabel.font; text: label.ownName }
+
+            Label {
+                id: ownerLabel
+                readonly property real minimum: Kirigami.Units.gridUnit * 1.5
+                anchors.verticalCenter: parent.verticalCenter
+                visible: nameCell.ownerShown
+                // Measured apart, a pixel over the advance the Label lays out a hair wider than: an
+                // eliding Text once laid out at no width reads no implicit width after.
+                width: nameCell.ownerShown ? Math.min(Math.ceil(ownerMetrics.advanceWidth + 1), nameCell.ownerRoom) : 0
+                text: label.owner
+                elide: Text.ElideRight
+                font: ownLabel.font
+                color: Kirigami.Theme.disabledTextColor
+            }
+
+            Label {
+                id: dot
+                anchors.verticalCenter: parent.verticalCenter
+                x: ownerLabel.width
+                visible: nameCell.ownerShown
+                text: " · "
+                font: ownLabel.font
+                color: Kirigami.Theme.disabledTextColor
+            }
+
+            Label {
+                id: ownLabel
+                anchors.verticalCenter: parent.verticalCenter
+                x: dot.visible ? dot.x + dot.implicitWidth : 0
+                width: Math.max(0, Math.min(Math.ceil(ownMetrics.advanceWidth + 1), parent.width - x))
+                text: label.ownName
+                elide: Text.ElideRight
+                font.weight: label.isElement ? Font.DemiBold : Font.Normal
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.94
+                color: label.isElement || label.animation ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
+            }
+        }
+
+        Label {
+            visible: !label.isElement && text !== ""
+            text: label.sheet.valueText(label.value, label.valueKind, label.node, label.propertyName)
+            font.family: Studio.SettingStyle.monoFamily
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.86
+            color: Kirigami.Theme.disabledTextColor
+        }
+
+        // A colour shows as its swatch.
+        Rectangle {
+            visible: !label.isElement && label.valueKind === "color"
+            Layout.preferredWidth: 12
+            Layout.preferredHeight: 12
+            radius: 3
+            color: label.value !== undefined ? label.value : "transparent"
+            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.2)
+        }
+
+        Item {
+            visible: !label.isElement
+            Layout.preferredWidth: 18
+            Layout.fillHeight: true
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: 6
+                height: 6
+                rotation: 45
+                antialiasing: true
+                color: label.keyHere ? Kirigami.Theme.neutralTextColor : "transparent"
+                border.width: label.keyHere ? 0 : 1.2
+                border.color: diamondMouse.containsMouse ? Kirigami.Theme.highlightColor
+                            : label.animation ? Kirigami.Theme.neutralTextColor : Qt.alpha(Kirigami.Theme.textColor, 0.35)
+                scale: diamondMouse.pressed ? 0.8 : 1
+                Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            }
+
+            MouseArea {
+                id: diamondMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: label.sheet.toggleKeyAtPlayhead(label.row)
+                ToolTip.visible: containsMouse
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: !label.animation ? i18n("Add a keyframe at the playhead")
+                            : label.keyHere ? i18n("Remove the keyframe at the playhead")
+                            : i18n("Add a keyframe at the playhead")
+            }
+        }
+    }
+}

@@ -1,0 +1,149 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Page dimensions, units, frame rate and colour for the welcome screen.
+RowLayout {
+    id: pageSettings
+    required property var setup
+    required property ProjectTypes catalog
+    signal colorRequested()
+    // A project that plays is a video, sized in pixels: the page and its
+    // print units are a poster's words.
+    readonly property bool timed: pageSettings.setup.currentTypeData.fps > 0
+
+    Layout.fillWidth: true
+    Layout.topMargin: Kirigami.Units.largeSpacing
+    spacing: 0
+
+    Kirigami.FormLayout {
+        Layout.fillWidth: false
+        Layout.maximumWidth: implicitWidth
+
+        RowLayout {
+            Kirigami.FormData.label: pageSettings.timed ? i18n("Video size:") : i18n("Page size:")
+            spacing: Kirigami.Units.smallSpacing
+            visible: !pageSettings.setup.pageless
+
+            // onValueModified, so a preset writing `value` does not un-choose itself. Values come
+            // through Binding: the desktop style assigns `value` while typing, ending a plain binding.
+            SizeBox {
+                objectName: "widthBox"
+                Binding on value { value: Math.round(pageSettings.setup.displayW * pageSettings.setup.sizeFactor) }
+                onValueModified: pageSettings.setup.setDisplaySize(value / pageSettings.setup.sizeFactor, pageSettings.setup.displayH)
+                ToolTip.text: pageSettings.timed ? i18n("Video width, in %1", pageSettings.setup.unit) : i18n("Page width, in %1", pageSettings.setup.unit)
+            }
+
+            Label { text: "×" }
+
+            SizeBox {
+                objectName: "heightBox"
+                Binding on value { value: Math.round(pageSettings.setup.displayH * pageSettings.setup.sizeFactor) }
+                onValueModified: pageSettings.setup.setDisplaySize(pageSettings.setup.displayW, value / pageSettings.setup.sizeFactor)
+                ToolTip.text: pageSettings.timed ? i18n("Video height, in %1", pageSettings.setup.unit) : i18n("Page height, in %1", pageSettings.setup.unit)
+            }
+
+            Label {
+                text: "px"
+                visible: !unitBox.visible
+            }
+
+            ComboBox {
+                id: unitBox
+                objectName: "unitBox"
+                visible: !pageSettings.timed || pageSettings.setup.unit !== "px"
+                model: pageSettings.catalog.units
+                currentIndex: pageSettings.catalog.units.indexOf(pageSettings.setup.unit)
+                onActivated: pageSettings.setup.setUnit(pageSettings.catalog.units[currentIndex])
+                implicitWidth: Kirigami.Units.gridUnit * 5
+            }
+        }
+
+        Studio.UnitSpinBox {
+            objectName: "dpiBox"
+            Kirigami.FormData.label: i18n("Resolution:")
+            visible: pageSettings.setup.physical && !pageSettings.setup.pageless
+            from: 1
+            to: 2400
+            Binding on value { value: Math.round(pageSettings.setup.dpi) }
+            withUnit: (number) => i18n("%1 DPI", number)
+            onValueModified: pageSettings.setup.setDpi(value)
+        }
+
+        Label {
+            objectName: "pixelSizeLabel"
+            Kirigami.FormData.label: i18n("In pixels:")
+            visible: pageSettings.setup.physical && !pageSettings.setup.pageless
+            text: i18n("%1 × %2 px", String(pageSettings.setup.pageW), String(pageSettings.setup.pageH))
+            opacity: 0.7
+        }
+
+        ComboBox {
+            id: fpsBox
+            objectName: "fpsBox"
+            Kirigami.FormData.label: i18n("Frame rate:")
+            visible: pageSettings.setup.currentTypeData.fps > 0
+            model: pageSettings.catalog.frameRates
+            currentIndex: pageSettings.catalog.frameRates.indexOf(pageSettings.setup.fps)
+            displayText: i18n("%1 fps", Studio.Timecode.rateText(pageSettings.setup.fps))
+            onActivated: pageSettings.setup.fps = pageSettings.catalog.frameRates[currentIndex]
+            implicitWidth: Kirigami.Units.gridUnit * 8
+            delegate: ItemDelegate {
+                required property var modelData
+                width: fpsBox.width
+                text: i18n("%1 fps", Studio.Timecode.rateText(modelData))
+            }
+        }
+
+        RowLayout {
+            Kirigami.FormData.label: pageSettings.timed ? i18n("Background:") : i18n("Page color:")
+            spacing: Kirigami.Units.smallSpacing
+            visible: !pageSettings.setup.pageless && !pageSettings.setup.currentTypeData.fixedPageColor
+
+            Rectangle {
+                objectName: "pageColorSwatch"
+                implicitWidth: Kirigami.Units.gridUnit * 2.5
+                implicitHeight: Kirigami.Units.gridUnit * 1.4
+                radius: Kirigami.Units.cornerRadius
+                color: pageSettings.setup.pageColor
+                border.width: 1
+                border.color: Kirigami.Theme.disabledTextColor
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    hoverEnabled: true
+                    onClicked: pageSettings.colorRequested()
+                    ToolTip.visible: containsMouse
+                    ToolTip.text: pageSettings.timed ? i18n("Choose the background color") : i18n("Choose the page color")
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+
+            Label { text: String(pageSettings.setup.pageColor); opacity: 0.7 }
+        }
+    }
+
+    Item { Layout.fillWidth: true }
+
+    component SizeBox: SpinBox {
+        from: 1
+        to: 16384 * pageSettings.setup.sizeFactor
+        editable: true
+        // No thousands separator: 1920 is a resolution, not money.
+        textFromValue: (v, locale) => pageSettings.setup.sizeFactor === 1 ? String(v) : (v / pageSettings.setup.sizeFactor).toFixed(1)
+        valueFromText: (text, locale) => Math.max(1, Math.round(parseFloat(String(text).replace(",", ".")) * pageSettings.setup.sizeFactor) || 1)
+        validator: DoubleValidator { bottom: 0; top: 16384; decimals: 2; notation: DoubleValidator.StandardNotation }
+        // Tabbed into, what is typed replaces the size, as in any form: it was
+        // put after it (640, Tab, 360 made a height of 16384).
+        onActiveFocusChanged: if (activeFocus && contentItem.selectAll) contentItem.selectAll()
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+}

@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Screen Capture
+ * @description A live screen or window.
+ * @keywords screencast window desktop record
+ * @typedef {LiveInput} ScreenCapture
+ * @category Multimedia
+ * @icon monitor-symbolic
+ * @weight 74
+ * @group Capture
+ */
+import QtQuick
+import QtMultimedia
+import Studio
+
+LiveInput {
+    id: root
+
+    width: root.sandboxed ? testSignal.implicitWidth : videoOutput.sourceRect.width
+    height: root.sandboxed ? testSignal.implicitHeight : videoOutput.sourceRect.height
+
+    // The system asks which screen or window to share when this turns on.
+    Loader {
+        id: captureLoader
+        active: !root.sandboxed
+        sourceComponent: ScreenCapture {
+            active: root.active
+        }
+    }
+
+    CaptureSession {
+        videoOutput: videoOutput
+        screenCapture: captureLoader.item
+    }
+
+    VideoOutput {
+        id: videoOutput
+        anchors.fill: parent
+        visible: !root.sandboxed
+    }
+
+    TestSignal {
+        id: testSignal
+        anchors.fill: parent
+        visible: root.sandboxed && root.active
+    }
+}

@@ -1,0 +1,102 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Slider
+ * @description A number picked by dragging or with the arrow keys.
+ * @keywords range value interactive
+ * @typedef {UIControl} UISlider
+ * @category Interface
+ * @icon adjustlevels
+ * @weight 98
+ * @param {number} value - Value
+ * @param {number} minimum - Minimum
+ * @param {number} maximum - Maximum
+ * @param {number} stepSize - Step
+ * @unit stepSize
+ * @param {bool} enabled - Enabled
+ * @param {number} width - Width
+ * @param {number} height - Height
+ * @param {color} accentColor - Accent
+ * @param {color} textColor - Text color
+ * @param {color} backgroundColor - Background
+ * @param {number} cornerRadius - Corner radius
+ * @param {font} fontFamily - Font
+ * @param {number} fontSize - Font size
+ */
+import QtQuick
+import QtQuick.Controls.Basic as Controls
+import Studio as Studio
+
+Studio.UIControl {
+    id: root
+    name: "Slider"
+    height: 32
+
+    property real value: 50
+    property real minimum: 0
+    property real maximum: 100
+    property real stepSize: 1
+
+    control: slider
+    role: "slider"
+    accessibleName: name
+
+    readonly property bool hot: pointerOver && enabled
+    readonly property real thickness: Math.max(4, Math.round(fontSize * 0.3))
+    // The knob, as large as the box allows room for its halo.
+    readonly property real knobSize: Math.max(thickness + 4, Math.min(Math.round(fontSize * 1.2), height - 10))
+
+    Controls.Slider {
+        id: slider
+        anchors.fill: parent
+        from: root.minimum
+        to: root.maximum
+        stepSize: Math.max(0, root.stepSize)
+        snapMode: Controls.Slider.SnapAlways
+        value: root.value
+        opacity: root.enabled ? 1 : 0.4
+        leftPadding: root.knobSize / 2 + 5
+        rightPadding: root.knobSize / 2 + 5
+        Accessible.name: root.accessibleName
+        onMoved: { root.value = value; root.edited() }
+
+        background: Rectangle {
+            x: slider.leftPadding
+            y: Math.round(slider.topPadding + slider.availableHeight / 2 - height / 2)
+            width: slider.availableWidth
+            height: root.thickness
+            radius: height / 2
+            color: root.track
+            Rectangle {
+                width: slider.visualPosition * parent.width
+                height: parent.height
+                radius: height / 2
+                color: root.accentColor
+            }
+        }
+        handle: Item {
+            x: slider.leftPadding + slider.visualPosition * (slider.availableWidth - width)
+            y: slider.topPadding + slider.availableHeight / 2 - height / 2
+            width: root.knobSize
+            height: root.knobSize
+
+            // A halo while the pointer is on it, it is held, or the keyboard is on the slider.
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width + 10
+                height: width
+                radius: width / 2
+                color: Qt.alpha(root.accentColor, slider.pressed ? 0.3 : 0.18)
+                visible: slider.pressed || root.hot || root.focused
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: width / 2
+                color: slider.pressed ? Qt.darker(root.accentColor, 1.18) : root.hot ? Qt.lighter(root.accentColor, 1.12) : root.accentColor
+                border.width: 2.5
+                border.color: root.knob
+            }
+        }
+    }
+}

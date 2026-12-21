@@ -1,0 +1,457 @@
+/**
+ * @scope Camera3D
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The preview once the user has stepped inside a 3D Camera: the view turns,
+// pans and dollies under the pointer, a press picks what is drawn there, and
+// the selection wears a gizmo that moves, turns and stretches it.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var cameraNode: node
+    // "move", "turn" or "stretch".
+    property string mode: "move"
+    // Whether the arms run along the selection's own sides rather than the scene's axes.
+    property bool localAxes: false
+    // Whether the floor grid is drawn over the picture.
+    property bool floorShown: true
+    readonly property var axisNames: [i18n("X"), i18n("Y, up"), i18n("Z")]
+    readonly property alias gizmo: handles
+
+    function pictureToScreen(px, py) { return cameraNode ? scopedToScreen(cameraNode.x + px, cameraNode.y + py) : Qt.point(0, 0) }
+
+    function screenToPicture(sx, sy) {
+        if (!cameraNode) return Qt.point(0, 0)
+        let e = scopedToElement(sx, sy)
+        return Qt.point(e.x - cameraNode.x, e.y - cameraNode.y)
+    }
+
+    // { screen, depth, front } for a scene point.
+    function scenePointOnScreen(scenePos) {
+        if (!cameraNode) return { screen: Qt.point(0, 0), depth: 0, front: false }
+        let p = cameraNode.project(scenePos)
+        return { screen: pictureToScreen(p.x, p.y), depth: p.z, front: p.z > 0 }
+    }
+
+    // The line a picture pixel looks along, as two scene points.
+    function rayAt(px, py) {
+        if (!cameraNode) return { from: Qt.vector3d(0, 0, 0), to: Qt.vector3d(0, 0, -1) }
+        return { from: cameraNode.unproject(px, py, 10), to: cameraNode.unproject(px, py, 1000) }
+    }
+
+    // A function: what it asks the view is not a property, so a binding would go stale.
+    function viewForward() {
+        let r = rayAt(cameraNode.width / 2, cameraNode.height / 2)
+        return r.to.minus(r.from).normalized()
+    }
+
+    // The point of the view-facing plane through `at` that this pixel looks at.
+    function planePointAt(px, py, at) {
+        let r = rayAt(px, py)
+        return Studio.Placement3D.onPlane(r.from, r.to, at, viewForward())
+    }
+
+    // The part of the segment in front of the lens, as two screen points, or null.
+    function segmentOnScreen(a, b) {
+        if (!cameraNode) return null
+        let pa = cameraNode.project(a), pb = cameraNode.project(b)
+        if (pa.z <= 1 && pb.z <= 1) return null
+        if (pa.z <= 1 || pb.z <= 1) {
+            let cut = cameraNode.project(a.plus(b.minus(a).times((1 - pa.z) / (pb.z - pa.z))))
+            if (pa.z <= 1) pa = cut; else pb = cut
+        }
+        return [pictureToScreen(pa.x, pa.y), pictureToScreen(pb.x, pb.y)]
+    }
+
+    // How much scene one pixel covers at `at`, so handles keep their screen size.
+    function worldPerPixel(at) {
+        if (!cameraNode) return 1
+        let p = cameraNode.project(at)
+        return cameraNode.unproject(p.x + 1, p.y, p.z).minus(cameraNode.unproject(p.x, p.y, p.z)).length()
+    }
+
+    readonly property rect pictureRect: {
+        if (framingNow.length < 0 || !cameraNode) return Qt.rect(0, 0, 0, 0)
+        let tl = pictureToScreen(0, 0), br = pictureToScreen(cameraNode.width, cameraNode.height)
+        return Qt.rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y)
+    }
+
+    // Everything that moves a scene point on screen; a binding that projects one reads this first.
+    readonly property var framingNow: !cameraNode ? []
+        : [cameraNode.orbitX, cameraNode.orbitY, cameraNode.distance, cameraNode.centreX, cameraNode.centreY, cameraNode.centreZ,
+           cameraNode.projection, cameraNode.fieldOfView, cameraNode.width, cameraNode.height, viewRect, scopeXform]
+
+    // Geometry uses stable directions; labels can be translated independently.
+    readonly property string viewDirection: {
+        if (!cameraNode) return ""
+        let square = v => Math.abs(v - Math.round(v / 90) * 90) < 0.5
+        let turn = ((cameraNode.orbitY % 360) + 360) % 360
+        return !square(cameraNode.orbitX) || !square(turn) ? "user"
+             : Math.abs(cameraNode.orbitX) > 45 ? (cameraNode.orbitX < 0 ? "top" : "bottom")
+             : turn < 45 || turn > 315 ? "front" : turn < 135 ? "right" : turn < 225 ? "back" : "left"
+    }
+    readonly property string directionName: ({
+        user: i18n("User"), front: i18n("Front"), right: i18n("Right"), back: i18n("Back"),
+        left: i18n("Left"), top: i18n("Top"), bottom: i18n("Bottom")
+    })[viewDirection] ?? ""
+    readonly property string viewName: !cameraNode ? ""
+        : flatLens ? i18n("%1 orthographic", directionName) : i18n("%1 perspective", directionName)
+
+    // The floor's line spacing: 1, 2 or 5 times a power of ten, keeping a cell at least 56px.
+    readonly property real gridStep: {
+        if (framingNow.length < 0 || !cameraNode) return 1
+        let want = Math.max(1e-6, worldPerPixel(Qt.vector3d(cameraNode.centreX, 0, cameraNode.centreZ)) * 56)
+        let mag = Math.pow(10, Math.floor(Math.log(want) / Math.LN10))
+        let n = want / mag
+        return mag * (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10)
+    }
+
+    // The camera's child whose chain holds `n`: a node picked in the tree or
+    // the sidebar (a material, a map) stands for the whole branch it is in.
+    function branchOf(n) {
+        if (!n || !cameraNode) return null
+        let b = Array.from(cameraNode.targets).find(t => t && Studio.SourceChain.contains(t, n)) ?? null
+        return b && b.shapes !== undefined ? b : null
+    }
+
+    // The selected branch, when it is one of this camera's objects.
+    readonly property var picked: branchOf(selection)
+
+    // Everything a branch puts in the scene, already through every placement to the camera.
+    function itemsOf(obj) { return obj ? Array.from(obj.shapes).concat(Array.from(obj.lights)) : [] }
+    function middleOf(obj) { return Studio.Placement3D.middle(itemsOf(obj)) }
+
+    readonly property var pickedItems: itemsOf(picked)
+    readonly property var alsoPicked: !manager ? [] : Array.from(manager.selectedNodes).map(n => branchOf(n))
+        .filter((b, i, all) => b && b !== picked && all.indexOf(b) === i)
+    readonly property var pickedBranches: picked ? [picked].concat(alsoPicked) : []
+    readonly property var allPickedItems: pickedBranches.reduce((all, b) => all.concat(itemsOf(b)), [])
+    readonly property vector3d pickedMiddle: Studio.Placement3D.middle(allPickedItems)
+    readonly property quaternion pickedTurn: pickedItems.length && cameraNode ? cameraNode.turnOf(pickedItems[0]) : Qt.quaternion(1, 0, 0, 0)
+    // The shape whose three sizes an arm stretches, when the branch bottoms out in one.
+    readonly property var stretchNode: picked
+        ? Studio.SourceChain.from(picked).find(n => Studio.JSDocParser.typeDerivesFrom(Studio.JSDocParser.getComponentName(n), "Shape3D")) ?? null : null
+
+    // The 3D Transform that places `obj`: the outermost one in its chain, or a new one spliced in above it.
+    function placementOf(obj) {
+        if (!obj || !manager || !cameraNode) return null
+        let own = Studio.SourceChain.from(obj).find(n => Studio.JSDocParser.getComponentName(n) === "Transform3D")
+        if (own) return own
+        let made = manager.createNode("Transform3D", 0, 0)
+        if (!made) return null
+        manager.connect(obj, made, "target", 0)
+        let slot = Array.from(cameraNode.targets).indexOf(obj)
+        if (slot >= 0) manager.connect(made, cameraNode, "targets", slot)
+        return made
+    }
+
+    // A spliced-in transform is what a click finds now, so it becomes the selection.
+    function placementFor(obj) {
+        let put = placementOf(obj)
+        if (put && !Studio.SourceChain.contains(obj, put)) manager.selectedNode = put
+        return put
+    }
+
+    // One placement per picked thing that is actually somewhere in the scene.
+    function placementsForAll() {
+        let branches = pickedBranches.filter(b => itemsOf(b).length)
+        let put = branches.map(b => placementOf(b))
+        if (put.some((p, i) => p && !Studio.SourceChain.contains(branches[i], p))) {
+            let live = put.filter(p => p)
+            manager.selectedNode = live[0]
+            for (let i = 1; i < live.length; ++i) manager.clickSelect(live[i], Qt.ControlModifier)
+        }
+        return put.filter(p => p)
+    }
+
+    // Which of the camera's children put the thing with this id in the scene.
+    function ownerOf(originId) {
+        if (!cameraNode || !originId) return null
+        return Array.from(cameraNode.targets).find(t => t && (t.shapes.some(m => m.originId === originId) || t.lights.some(l => l.originId === originId))) ?? null
+    }
+
+    // A 3D object made while the scene is open joins it, where the view is looking.
+    function adopt(made) {
+        if (!cameraNode || !manager || !made || made.shapes === undefined) return
+        let branch = branchOf(made)
+        if (!branch) {
+            if (made.consumer && made.consumer !== cameraNode) return
+            // Only what the camera films joins it: not the camera itself, just
+            // made and opened, nor another camera.
+            if (!manager.canConnect(made, cameraNode, "targets")) return
+            manager.connect(made, cameraNode, "targets", cameraNode.targets.length)
+            branch = made
+        }
+        manager.selectedNode = branch
+        // A modifier laid over something already in the scene (a material, a
+        // map, a transform) leaves it where it is.
+        if (made.target) return
+        if (!made.shapes.length && !made.lights.length) return
+        let put = placementFor(branch)
+        if (!put) return
+        setProp(put, "positionX", cameraNode.centreX)
+        // A light at the middle of what it should light would sit inside it: it goes up above.
+        setProp(put, "positionY", cameraNode.centreY + (made.shapes.length ? 0 : worldPerPixel(Qt.vector3d(cameraNode.centreX, cameraNode.centreY, cameraNode.centreZ)) * 400))
+        setProp(put, "positionZ", cameraNode.centreZ)
+        // A sun comes from above at an angle, as a 3D document's first light
+        // does, and a spot up there points down at what it lights: facing the
+        // lens, either would light only the fronts and leave the tops dark.
+        const kind = made.shapes.length ? "" : made.lights[0].kind
+        if (kind === "Directional") {
+            setProp(put, "rotationX", -35)
+            setProp(put, "rotationY", -35)
+        } else if (kind === "Spot") {
+            setProp(put, "rotationX", -90)
+        }
+    }
+
+    Connections {
+        target: tool.manager
+        function onNodeAdded(made) { tool.adopt(made) }
+    }
+
+    function pickAt(sx, sy) {
+        if (!cameraNode) return null
+        let p = screenToPicture(sx, sy)
+        let hit = cameraNode.getTargetFromPoint(p.x, p.y)
+        return hit && hit !== cameraNode ? hit : null
+    }
+
+    // What the pointer is over, asked of the picture at most once a frame.
+    property var hovered: null
+    property point hoverAt: Qt.point(-1, -1)
+
+    FrameAnimation {
+        running: tool.hoverAt.x >= 0
+        onTriggered: {
+            let at = tool.pickAt(tool.hoverAt.x, tool.hoverAt.y)
+            tool.hoverAt = Qt.point(-1, -1)
+            if (at !== tool.hovered) tool.hovered = at
+        }
+    }
+
+    // A plain drag slides the selection across the view, keeping its depth.
+    property var dragFrom: null
+    property var placement: null
+
+    function beginDragAt(sx, sy) {
+        placement = placementFor(picked)
+        if (!placement) return false
+        // A copy of the middle: the live property would move with the drag.
+        dragFrom = { mid: Qt.vector3d(pickedMiddle.x, pickedMiddle.y, pickedMiddle.z),
+                     picture: screenToPicture(sx, sy), atX: placement.positionX, atY: placement.positionY, atZ: placement.positionZ }
+        return true
+    }
+
+    function dragTo(sx, sy) {
+        if (!dragFrom) return
+        let now = screenToPicture(sx, sy)
+        let by = planePointAt(now.x, now.y, dragFrom.mid).minus(planePointAt(dragFrom.picture.x, dragFrom.picture.y, dragFrom.mid))
+        setProp(placement, "positionX", dragFrom.atX + by.x)
+        setProp(placement, "positionY", dragFrom.atY + by.y)
+        setProp(placement, "positionZ", dragFrom.atZ + by.z)
+    }
+
+    function endDrag() { dragFrom = null }
+
+    // The camera's framing when this session opened, so it can be put back.
+    property var framing: null
+
+    function keepFraming() {
+        if (!cameraNode || framing) return
+        framing = { orbitX: cameraNode.orbitX, orbitY: cameraNode.orbitY, distance: cameraNode.distance,
+                    centreX: cameraNode.centreX, centreY: cameraNode.centreY, centreZ: cameraNode.centreZ }
+    }
+
+    onCameraNodeChanged: keepFraming()
+    Component.onCompleted: keepFraming()
+
+    function resetView() {
+        if (!cameraNode || !framing) return
+        beginEdit(i18n("Reset the 3D View"))
+        for (let key in framing) setProp(cameraNode, key, framing[key])
+        endEdit()
+    }
+
+    // The unsnapped swing a turn has come to, so Ctrl can round the written
+    // angle without the dropped remainder stalling the next frame's step.
+    property bool orbiting: false
+    property real orbitRawX: 0
+    property real orbitRawY: 0
+
+    function beginOrbit() {
+        if (!cameraNode) return
+        orbitRawX = cameraNode.orbitX
+        orbitRawY = cameraNode.orbitY
+        orbiting = true
+    }
+
+    function endOrbit() { orbiting = false }
+
+    // How far a pixel of drag turns the view, in degrees.
+    readonly property real orbitPerPixel: 0.22
+
+    // Stopped short of overhead; Ctrl rests every fifteen degrees.
+    function orbitBy(dx, dy, snap) {
+        if (!cameraNode) return
+        if (!orbiting) { orbitRawX = cameraNode.orbitX; orbitRawY = cameraNode.orbitY }
+        orbitRawY -= dx * orbitPerPixel
+        orbitRawX = Math.max(-89, Math.min(89, orbitRawX - dy * orbitPerPixel))
+        let round = v => snap ? Math.round(v / 15) * 15 : v
+        setProp(cameraNode, "orbitY", round(orbitRawY))
+        setProp(cameraNode, "orbitX", round(orbitRawX))
+    }
+
+    readonly property bool flatLens: cameraNode && cameraNode.projection === "Orthographic"
+
+    // Closer or further by a proportion, toward whatever the pointer is over.
+    function dollyBy(steps, sx, sy) {
+        if (!cameraNode) return
+        let was = cameraNode.distance
+        let now = Math.max(10, was * Math.pow(0.9, steps))
+        setProp(cameraNode, "distance", now)
+        if (sx === undefined || steps <= 0) return
+        let by = 1 - now / was
+        let at = Qt.vector3d(cameraNode.centreX, cameraNode.centreY, cameraNode.centreZ)
+        let p = screenToPicture(sx, sy)
+        let to = planePointAt(p.x, p.y, at)
+        setProp(cameraNode, "centreX", at.x + (to.x - at.x) * by)
+        setProp(cameraNode, "centreY", at.y + (to.y - at.y) * by)
+        setProp(cameraNode, "centreZ", at.z + (to.z - at.z) * by)
+    }
+
+    function toggleProjection() {
+        if (!cameraNode) return
+        beginEdit(i18n("Change the 3D Projection"))
+        setProp(cameraNode, "projection", cameraNode.projection === "Orthographic" ? "Perspective" : "Orthographic")
+        endEdit()
+    }
+
+    function lookAlong(orbitX, orbitY) {
+        if (!cameraNode) return
+        beginEdit(i18n("Look Along a 3D Axis"))
+        setProp(cameraNode, "orbitX", orbitX)
+        setProp(cameraNode, "orbitY", orbitY)
+        endEdit()
+    }
+
+    // The centre moves against the drag, by what the drag covered on its plane.
+    function panBy(fromX, fromY, toX, toY) {
+        if (!cameraNode) return
+        let at = Qt.vector3d(cameraNode.centreX, cameraNode.centreY, cameraNode.centreZ)
+        let a = screenToPicture(fromX, fromY), b = screenToPicture(toX, toY)
+        let by = planePointAt(b.x, b.y, at).minus(planePointAt(a.x, a.y, at))
+        setProp(cameraNode, "centreX", at.x - by.x)
+        setProp(cameraNode, "centreY", at.y - by.y)
+        setProp(cameraNode, "centreZ", at.z - by.z)
+    }
+
+    // How far `items` reach from `mid`, their own boxes included; a light is a point.
+    function reachOf(items, mid) {
+        let r = 0
+        for (let m of items) {
+            if (!m.meshScale) { r = Math.max(r, m.pos.minus(mid).length()); continue }
+            let k = m.meshScale.times(m.scale)
+            let half = Qt.vector3d(m.extent.x * k.x, m.extent.y * k.y, m.extent.z * k.z)
+            let at = m.pos.plus(Studio.Placement3D.turnedVector(cameraNode.turnOf(m), m.middle.times(k)))
+            r = Math.max(r, at.minus(mid).length() + half.length())
+        }
+        return r
+    }
+
+    // Swing onto `items` and pull back until they fill a comfortable part of the picture.
+    function frame(items, text) {
+        if (!cameraNode || !items.length) return
+        let mid = Studio.Placement3D.middle(items)
+        let reach = Math.max(1, reachOf(items, mid))
+        beginEdit(text)
+        setProp(cameraNode, "centreX", mid.x)
+        setProp(cameraNode, "centreY", mid.y)
+        setProp(cameraNode, "centreZ", mid.z)
+        // Either lens shows as much across the orbit centre at a distance.
+        setProp(cameraNode, "distance", reach * 1.3 / Math.tan(cameraNode.fieldOfView * Math.PI / 360))
+        endEdit()
+    }
+
+    function frameSelection() { frame(allPickedItems, i18n("Frame the Selection in 3D")) }
+    function frameAll() { frame(itemsOf(cameraNode), i18n("Frame the Whole 3D Scene")) }
+
+    // A wheel gesture stays one undo step until the scrolling stops.
+    property string wheeling: ""
+
+    function beginWheel(text) {
+        if (wheeling !== text) { flushWheel(); beginEdit(text); wheeling = text }
+        wheelIdle.restart()
+    }
+
+    function flushWheel() {
+        if (wheeling === "") return
+        wheelIdle.stop()
+        wheeling = ""
+        endEdit()
+    }
+
+    Timer { id: wheelIdle; interval: 400; onTriggered: tool.flushWheel() }
+    Component.onDestruction: flushWheel()
+
+    function cancelDrag() {
+        if (dragFrom) {
+            setProp(placement, "positionX", dragFrom.atX)
+            setProp(placement, "positionY", dragFrom.atY)
+            setProp(placement, "positionZ", dragFrom.atZ)
+            dragFrom = null
+            return true
+        }
+        return !!gizmo && (gizmo.cancel() || gizmo.cancelPlane() || gizmo.cancelHub()) || focusTarget.cancel()
+    }
+
+    Studio.Scene3DInput { tool: tool; anchors.fill: parent }
+
+    // "Perspective · 35 mm · Camera 1": the view, its lens as a full-frame focal length, and whose it is.
+    readonly property string caption: {
+        if (framingNow.length < 0 || !cameraNode) return ""
+        let parts = viewDirection === "user" ? [] : [directionName]
+        if (flatLens) parts.push(i18nc("@info 3D projection", "Orthographic"))
+        else {
+            parts.push(i18nc("@info 3D projection", "Perspective"))
+            parts.push(i18nc("@info a lens focal length", "%1 mm", Math.round(12 / Math.tan(cameraNode.fieldOfView * Math.PI / 360))))
+        }
+        parts.push(cameraNode.name || Studio.JSDocParser.getNodeName(cameraNode))
+        return parts.join(" · ")
+    }
+
+    Text {
+        z: 12
+        x: tool.pictureRect.x + 16
+        y: tool.pictureRect.y + tool.pictureRect.height - height - 12
+        text: tool.caption
+        color: "white"
+        opacity: 0.55
+        font.pixelSize: 11
+        Studio.OverlayHint {
+            label: i18n("Drag to orbit, Shift+drag to pan, scroll to zoom")
+        }
+    }
+
+    Studio.SceneGrid3D { tool: tool; visible: tool.floorShown }
+    Studio.ViewAxes3D { tool: tool }
+    Studio.LightMarkers3D { tool: tool }
+    Studio.Bounds3D { tool: tool }
+
+    Studio.FocusTarget3D { id: focusTarget; tool: tool }
+
+    Studio.Gizmo3D {
+        id: handles
+        tool: tool
+        visible: tool.pickedItems.length > 0
+    }
+
+    Studio.Scene3DToolbar { tool: tool }
+}

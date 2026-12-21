@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The four numeric boxes under the picker, in whichever entry mode is on.
+RowLayout {
+    id: channels
+
+    required property Studio.ColorPicker picker
+
+    spacing: Kirigami.Units.largeSpacing
+
+    Repeater {
+        model: 4
+
+        RowLayout {
+            id: channel
+            required property int index
+            visible: channel.index < 3 || channels.picker.showAlpha
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+
+            // The picker's accessors are plain calls, so the colour and mode are read here to re-run on.
+            readonly property var reading: {
+                if (channels.picker.color.a < 0 || channels.picker.entryMode < 0) return ({})
+                return { name: channels.picker.channelName(channel.index), max: channels.picker.channelMax(channel.index), value: channels.picker.channelValue(channel.index) }
+            }
+
+            Label {
+                objectName: "channelLabel" + channel.index
+                text: channel.reading.name
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+            }
+
+            DraggableValueBox {
+                objectName: "channelBox" + channel.index
+                Accessible.name: channel.reading.name
+                Layout.fillWidth: true
+                from: 0
+                to: channel.reading.max
+                value: channel.reading.value
+                onValueEdited: (v) => channels.picker.setChannel(channel.index, Math.round(v))
+            }
+        }
+    }
+}

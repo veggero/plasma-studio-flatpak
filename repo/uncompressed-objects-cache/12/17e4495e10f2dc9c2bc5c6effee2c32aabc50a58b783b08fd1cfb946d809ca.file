@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a clip sounds like, as the waveform of its slice of the file: the
+// chain above it rendered once it settles, the file's own envelope at the
+// chain's level until then. The render is of the whole clip, so scrolling
+// and zooming read from it; only the stretch on screen is drawn. The audio
+// editor draws its pieces with it too, a channel per card.
+Item {
+    id: root
+
+    required property Item host
+    // Where the host starts on the track: a group's member sits inside its group's clip.
+    property real hostX: host.x
+    property bool active: true
+    property color tint: "white"
+    readonly property bool hasWaveform: wave.hasWaveform
+    readonly property bool showsChain: wave.showsChain
+    // One channel of the file, or all of them mixed (-1).
+    property int channel: -1
+    // Drawn as its file sounds, the chain left out: a file muted renders silence.
+    property bool asFile: false
+    // A stretch drawn in `highlightColor`, from and to in this item's coordinates.
+    property real highlightFrom: 0
+    property real highlightTo: 0
+    property color highlightColor: tint
+
+    required property Studio.TimeAxis axis
+    required property Studio.AudioChains chains
+    // A drag in flight: the render waits until it is let go.
+    property bool held: false
+    // Which slice of which media this clip's audio is.
+    readonly property var audioWindow: root.active && host.ref && root.chains.windowRevision >= 0 ? root.chains.mediaWindowOf(host.ref) : null
+
+    // Zoomed in, a clip is far wider than the view.
+    readonly property real visibleFrom: Math.max(0, root.axis.scrollX - root.hostX)
+    readonly property real visibleTo: Math.min(host.width, root.axis.scrollX + root.axis.viewWidth - root.hostX)
+    // Media time per ms of the clip, and per pixel of it.
+    readonly property real mediaRate: root.audioWindow && host.clipEnd > host.clipStart ? root.audioWindow.duration / (host.clipEnd - host.clipStart) : 1
+    readonly property real mediaPerPixel: root.audioWindow && host.timeScale > 0 ? root.mediaRate / host.timeScale : 0
+
+    // This clip as one piece of a recording, for the chain helper.
+    readonly property var audioPiece: root.audioWindow
+        ? { ref: host.ref, source: root.audioWindow.source, mediaStart: root.audioWindow.start, mediaDuration: root.audioWindow.duration } : null
+    // The stretch on screen in the clip's own clock, where the render runs from zero.
+    readonly property real chainFrom: root.visibleFrom / host.timeScale
+    readonly property real chainSpan: Math.max(0, (root.visibleTo - root.visibleFrom) / host.timeScale)
+    // What the chain is, worked out when it changes rather than on every
+    // scroll step; empty for a clip that sounds as its file does.
+    readonly property string chainKey: !root.asFile && root.chains.revision >= 0 && root.audioPiece && root.chains.shapesSound(host.ref) ? root.chains.keyFor(root.audioPiece) : ""
+
+    onChainKeyChanged: settle.kick()
+    Component.onCompleted: if (root.chainKey !== "") settle.kick()
+
+    Studio.SettleTimer {
+        id: settle
+        mayRender: root.chains.mayRender && !root.held
+        onSettled: if (root.chainKey !== "") root.chains.render(root.audioPiece, root.host.clipStart, root.host.clipEnd - root.host.clipStart)
+    }
+
+    Studio.AudioWaveform {
+        id: wave
+        x: root.visibleFrom
+        width: Math.max(0, root.visibleTo - root.visibleFrom)
+        height: parent.height
+        visible: width > 0 && root.audioWindow !== null
+        source: root.audioWindow ? root.audioWindow.source : ""
+        // A slip in progress moves the sound under the clip, and a trim the ends over it.
+        // Played backwards, the stretch on screen is counted from the window's end and drawn turned round.
+        windowStart: !root.audioWindow ? 0 : root.audioWindow.reversed
+            ? root.audioWindow.start + root.audioWindow.duration - root.host.slipShift - root.host.contentShift * root.mediaRate - root.visibleTo * root.mediaPerPixel
+            : root.audioWindow.start - root.host.slipShift + root.host.contentShift * root.mediaRate + root.visibleFrom * root.mediaPerPixel
+        windowDuration: Math.max(0, (root.visibleTo - root.visibleFrom) * root.mediaPerPixel)
+        reversed: !!root.audioWindow && root.audioWindow.reversed
+        chainKey: root.chainKey
+        chainWindowStart: root.chainFrom
+        // The render is of the clip as it was: a trim draws the file, from where its ends are now.
+        chainWindowDuration: root.host.trimming ? 0 : root.chainSpan
+        gain: !root.asFile && root.host.ref && root.chains.revision >= 0 ? root.chains.gainOf(root.host.ref) : 1
+        color: root.tint
+        channel: root.channel
+        highlightColor: root.highlightColor
+        highlightFrom: root.highlightFrom - wave.x
+        highlightTo: root.highlightTo - wave.x
+    }
+}

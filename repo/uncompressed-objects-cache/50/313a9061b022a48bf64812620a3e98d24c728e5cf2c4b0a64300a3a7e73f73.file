@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// This class manages the animation for a given property: it stores
+// the keyframes, interpolates the values, and drives the binding
+// using the same (time) coordinates as the target element.
+
+Studio.KeyframeTrack {
+    id: root
+
+    // The property of `element` being animated.
+    property string propertyName: ""
+
+    // A list of [{ t, v, e, b }, ...] where t is the timestamp of the keyframe,
+    // v is its value, e is the easing curve of the segment leaving it, and b
+    // the [x1, y1, x2, y2] of a custom Bezier ease, present only then.
+    property var keyframes: []
+
+    // How long this one animation runs, in ms - 0 derives it from the element
+    // (or the keyframes, see endTime).
+    property real duration: 0
+
+    readonly property real startTime: element ? element.t : 0
+
+    // By default, we make the animation 1s so that the animation UI
+    // can be dragged around still.
+    readonly property real endTime: {
+        if (duration > 0) return startTime + duration
+        if (element && element.duration > 0) return element.t + element.duration
+        let last = keyframes.length ? keyframes[keyframes.length - 1].t : 0
+        return Math.max(startTime + 1000, last)
+    }
+
+    property Binding driver: Binding {
+        target: root.element
+        property: root.propertyName
+        value: root.value
+        when: root.element && root.propertyName && root.keyframes.length > 0
+        restoreMode: Binding.RestoreBindingOrValue
+    }
+}

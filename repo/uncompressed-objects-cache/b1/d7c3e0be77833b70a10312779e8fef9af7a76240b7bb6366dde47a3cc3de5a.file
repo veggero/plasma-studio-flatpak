@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Array
+ * @description Repeats a 3D object in a line, a stack or a spiral.
+ * @keywords duplicate copies clone instances
+ * @typedef {Object3D} Array3D
+ * @category 3D
+ * @icon gnumeric-object-list
+ * @weight 33
+ * @param {Object3D} target - Object
+ * @param {slider<1,200>} count - Copies
+ * @param {number} stepX - Step X
+ * @param {number} stepY - Step Y, up
+ * @param {number} stepZ - Step Z
+ * @param {number} turnX - Turn X
+ * @param {number} turnY - Turn Y
+ * @param {number} turnZ - Turn Z
+ * @param {slider<0.1,2>} grow - Growth
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Modifier3D {
+    id: root
+
+    property int count: 5
+    property real stepX: 250
+    property real stepY: 0
+    property real stepZ: 0
+    property real turnX: 0
+    property real turnY: 0
+    property real turnZ: 0
+
+    // Multiplied on per copy, so 1 is a plain row and anything else a spiral in.
+    property real grow: 1
+
+    readonly property vector3d step: Qt.vector3d(stepX, stepY, stepZ)
+    readonly property vector3d turn: Qt.vector3d(turnX, turnY, turnZ)
+
+    shapes: root.target ? Studio.Placement3D.repeated(root.target.shapes, count, step, turn, grow) : []
+    lights: root.target ? Studio.Placement3D.repeated(root.target.lights, count, step, turn, grow) : []
+}

@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// The page lifted off the desk: a tight contact shadow under a soft wide one,
+// drawn beneath the rendered page at its place on screen.
+Item {
+    id: shadow
+
+    property rect rect
+    property color color: "white"
+
+    x: rect.x
+    y: rect.y
+    width: rect.width
+    height: rect.height
+
+    Kirigami.ShadowedRectangle {
+        anchors.fill: parent
+        color: shadow.color
+        shadow.size: 30
+        shadow.yOffset: 8
+        shadow.color: Qt.rgba(0, 0, 0, 0.12)
+    }
+
+    Kirigami.ShadowedRectangle {
+        anchors.fill: parent
+        color: shadow.color
+        shadow.size: 3
+        shadow.yOffset: 1
+        shadow.color: Qt.rgba(0, 0, 0, 0.15)
+    }
+}

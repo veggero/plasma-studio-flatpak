@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting combobox
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// The options come from the declaration, or from a member of the element named
+// `combobox<@member>` for a set only known at runtime. A zero-argument method
+// (the microphones plugged in) is re-asked each time the popup opens and
+// offers "" first as "System default"; a list property (the algorithms a
+// file allows) is followed as it changes. Either may hand back { value, text }
+// rows instead, shown by text and stored by value, its default among them.
+SettingRow {
+    id: root
+
+    readonly property string optionsMethod: {
+        let declared = root.propertyType ? root.propertyType.options : []
+        return declared.length === 1 && declared[0].startsWith("@") ? declared[0].substring(1) : ""
+    }
+    property int refreshCount: 0
+    readonly property string systemDefaultLabel: i18n("System default")
+    // A method is asked for devices, which the system may choose among.
+    readonly property bool offersDefault: root.optionsMethod !== "" && !!root.sourceItem && typeof root.sourceItem[root.optionsMethod] === "function"
+
+    // Every option as { value, text }; whatever is stored gets a row even when nothing offers it any more.
+    readonly property var rows: {
+        if (root.refreshCount < 0) return []
+        let offered = root.offersDefault ? root.sourceItem[root.optionsMethod]() ?? []
+            : root.optionsMethod ? root.sourceItem?.[root.optionsMethod] ?? [] : root.propertyType?.options ?? []
+        const plain = Array.from(offered).every(v => typeof v !== "object" || v === null)
+        let out = []
+        function add(row) { if (!out.some(r => String(r.value) === String(row.value))) out.push(row) }
+        if (root.offersDefault && plain) add({ value: "", text: root.systemDefaultLabel })
+        for (const v of offered) add(plain ? { value: String(v), text: String(v) } : v)
+        let stored = root.sourceValue
+        if (stored !== undefined && stored !== null) add({ value: stored, text: String(stored) })
+        return out
+    }
+    readonly property var options: root.rows.map(r => r.text)
+
+    readonly property int storedIndex: Math.max(0, root.rows.findIndex(r => String(r.value) === String(root.sourceValue)))
+
+    ChoiceControl {
+        name: root.visibleName
+        options: root.options
+        storedIndex: root.storedIndex
+        mixed: root.mixed
+        dynamic: root.optionsMethod !== ""
+        onRefresh: root.refreshCount++
+        onActivated: (index) => root.write(root.rows[index].value)
+    }
+}

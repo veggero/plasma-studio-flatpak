@@ -1,0 +1,329 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting AudioPlugin pluginControl
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Which VST3 effect an Audio Plugin runs, picked from those installed, and a
+// row for each of its parameters, worded as the plugin words them. A value
+// set is kept in `pluginValues`; one never touched stays at the plugin's
+// default. Picking another plugin starts it from its defaults.
+ColumnLayout {
+    id: root
+
+    property Item sourceItem
+    property string propKey
+    property var propertyType
+    property var manager
+    property var peers: []
+    // Draws its own names, one per row.
+    property bool showLabel: false
+
+    width: parent ? parent.width : 0
+    spacing: Studio.SettingStyle.rowGap
+
+    readonly property string plugin: root.sourceItem ? root.sourceItem.plugin : ""
+    readonly property string values: root.sourceItem ? root.sourceItem.pluginValues : ""
+    // The values set, by id, read once per edit rather than once per row.
+    readonly property var valueById: {
+        let out = {}
+        for (const pair of root.values.split(";")) {
+            const [id, value] = pair.split("=")
+            if (value !== undefined && isFinite(Number(value))) out[Number(id)] = Number(value)
+        }
+        return out
+    }
+    // The nodes picked with it that run the same plugin: a value set goes to each.
+    readonly property var nodes: [root.sourceItem, ...root.peers].filter(n => !!n && n.plugin === root.plugin)
+
+    Studio.AudioPluginInfo {
+        id: info
+        plugin: root.plugin
+    }
+
+    // One undo step however many nodes it goes to, each keeping its other values.
+    function setValue(id, value, undoName) {
+        if (!root.manager) {
+            for (const n of root.nodes) n.pluginValues = info.withValue(n.pluginValues, id, value)
+            return
+        }
+        root.manager.journal.beginGesture(undoName)
+        for (const n of root.nodes) root.manager.setNodesProperty([n], "pluginValues", info.withValue(n.pluginValues, id, value))
+        root.manager.journal.endGesture()
+    }
+    function choose(effect) {
+        const all = [root.sourceItem, ...root.peers].filter(n => !!n)
+        const name = effect.vendor ? effect.vendor + ": " + effect.name : effect.name
+        if (!root.manager) {
+            for (const n of all) { n.plugin = effect.plugin; n.pluginName = name; n.pluginValues = "" }
+            return
+        }
+        root.manager.journal.beginGesture(i18nc("@action an undo step, %1 a plugin's name", "Use %1", effect.name))
+        root.manager.setNodesProperty(all, "plugin", effect.plugin)
+        root.manager.setNodesProperty(all, "pluginName", name)
+        root.manager.setNodesProperty(all, "pluginValues", "")
+        root.manager.journal.endGesture()
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Studio.SettingStyle.columnGap
+        SettingLabel {
+            text: i18nc("@label an audio plugin's name", "Plugin")
+        }
+        Button {
+            id: pick
+            objectName: "audioPluginPick"
+            Layout.fillWidth: true
+            Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+            font: Studio.SettingStyle.font
+            // Drawn here and elided; the desktop style draws a button's own text under its content, so it has none.
+            readonly property string label: info.ready ? info.name : root.sourceItem && root.sourceItem.pluginName ? root.sourceItem.pluginName : i18nc("@action:button", "Choose a Plugin…")
+            Accessible.name: pick.label
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                Kirigami.Icon {
+                    source: "plugins"
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                }
+                Label {
+                    objectName: "audioPluginPickLabel"
+                    Layout.fillWidth: true
+                    text: pick.label
+                    font: pick.font
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+            onClicked: chooser.open()
+            ToolTip.text: info.ready && info.vendor ? i18nc("@info:tooltip %1 vendor, %2 plugin", "%2 by %1. Click to run another.", info.vendor, info.name)
+                                                    : i18n("Pick one of the VST3 effects installed on this computer.")
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+
+    // Why nothing is heard of it, when that is so, under the button.
+    RowLayout {
+        visible: problem.text !== ""
+        Layout.fillWidth: true
+        spacing: Studio.SettingStyle.columnGap
+        SettingLabel { text: "" }
+        Label {
+            id: problem
+            objectName: "audioPluginProblem"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            font: Studio.SettingStyle.smallFont
+            color: Kirigami.Theme.neutralTextColor
+            // Read with the plugin it names, not at each change of the settings.
+            readonly property var unreadable: info.plugin && !info.installed ? info.unreadable().map(u => u.name) : []
+            text: !root.plugin ? ""
+                : !info.installed && unreadable.length > 0
+                    ? i18np("Not found on this computer, so the sound passes through as it is. It may be %2, which is installed but could not be opened.",
+                            "Not found on this computer, so the sound passes through as it is. It may be one of those installed that could not be opened: %2.",
+                            unreadable.length, unreadable.join(", "))
+                : !info.installed ? i18n("Not installed on this computer, so the sound passes through as it is.")
+                : info.problem ? i18nc("@info %1 why", "This plugin does not run here (%1), so the sound passes through as it is.", info.problem)
+                : ""
+        }
+    }
+
+    // A plugin with many settings (some have thousands) is searched: those
+    // whose names have every word typed, else the first ones and any set.
+    // Which are set is read when the plugin or the search changes, not at
+    // each edit: a drag would filter thousands of settings at every step and
+    // hand the rows a new list.
+    readonly property int shownAtMost: 40
+    property var setWhenShown: ({})
+    function noteSet() { root.setWhenShown = root.valueById }
+    onPluginChanged: root.noteSet()
+    Component.onCompleted: root.noteSet()
+    readonly property var matching: {
+        const words = find.text.toLowerCase().split(/\s+/).filter(w => w !== "")
+        if (words.length > 0) return info.parameters.filter(p => words.every(w => p.name.toLowerCase().includes(w)))
+        return info.parameters.filter((p, k) => k < root.shownAtMost || root.setWhenShown[p.id] !== undefined)
+    }
+    RowLayout {
+        visible: info.parameters.length > 12
+        Layout.fillWidth: true
+        spacing: Studio.SettingStyle.columnGap
+        SettingLabel { text: "" }
+        Kirigami.SearchField {
+            id: find
+            objectName: "audioPluginFind"
+            Layout.fillWidth: true
+            font: Studio.SettingStyle.font
+            placeholderText: i18np("Find among its %1 setting", "Find among its %1 settings", info.parameters.length)
+            onTextChanged: root.noteSet()
+        }
+    }
+
+    Repeater {
+        model: root.matching
+        delegate: RowLayout {
+            id: row
+            required property var modelData
+            readonly property double paramId: modelData.id
+            readonly property double stored: root.valueById[row.paramId] ?? NaN
+            readonly property double value: isNaN(row.stored) ? modelData.defaultValue : row.stored
+            // A short list of choices (Off/On, a mode) as one; a long one is a number.
+            readonly property bool choices: modelData.steps > 0 && modelData.steps <= 12
+            Layout.fillWidth: true
+            spacing: Studio.SettingStyle.columnGap
+            SettingLabel {
+                text: row.modelData.units && row.modelData.name.indexOf(row.modelData.units) < 0 && !row.choices
+                      ? i18nc("@label %1 setting, %2 unit", "%1 (%2)", row.modelData.name, row.modelData.units) : row.modelData.name
+                color: isNaN(row.stored) ? Studio.SettingStyle.muted(Kirigami.Theme) : Kirigami.Theme.textColor
+            }
+            DraggableValueBox {
+                visible: !row.choices
+                objectName: "audioPluginValue"
+                Layout.fillWidth: true
+                manager: root.manager
+                from: 0
+                to: 1
+                value: row.value
+                textOf: v => info.text(row.paramId, v)
+                valueOf: t => info.parse(row.paramId, t)
+                onValueEdited: (v) => root.setValue(row.paramId, row.modelData.steps > 0 ? Math.round(v * row.modelData.steps) / row.modelData.steps : v,
+                                                    i18nc("@action an undo step, %1 a setting", "Change %1", row.modelData.name))
+                resettable: true
+                onResetRequested: root.setValue(row.paramId, NaN, i18nc("@action an undo step, %1 a setting", "Reset %1", row.modelData.name))
+                Accessible.name: row.modelData.name
+            }
+            ChoiceControl {
+                visible: row.choices
+                Layout.fillWidth: true
+                name: row.modelData.name
+                options: row.choices ? Array.from({ length: row.modelData.steps + 1 }, (_, k) => info.text(row.paramId, k / row.modelData.steps)) : []
+                storedIndex: Math.round(row.value * row.modelData.steps)
+                onActivated: (index) => root.setValue(row.paramId, index / row.modelData.steps,
+                                                      i18nc("@action an undo step, %1 a setting", "Change %1", row.modelData.name))
+            }
+        }
+    }
+
+    Label {
+        objectName: "audioPluginMore"
+        readonly property int unshown: info.parameters.length - root.matching.length
+        visible: find.text === "" && unshown > 0
+        Layout.fillWidth: true
+        Layout.leftMargin: Studio.SettingStyle.labelWidth + Studio.SettingStyle.columnGap
+        wrapMode: Text.Wrap
+        font: Studio.SettingStyle.smallFont
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+        text: i18np("%1 more setting: type its name above to find it.", "%1 more settings: type a name above to find one.", unshown)
+    }
+
+    // The effects installed, searched by name, maker or kind.
+    Popup {
+        id: chooser
+        objectName: "audioPluginChooser"
+        parent: pick
+        y: pick.height + 2
+        // Inside the window, however far right the button sits.
+        margins: Kirigami.Units.smallSpacing
+        width: Math.max(pick.width, Kirigami.Units.gridUnit * 16)
+        height: Math.min(Kirigami.Units.gridUnit * 20, implicitHeight)
+        padding: Kirigami.Units.smallSpacing
+        focus: true
+        property var effects: []
+        // Those installed that give no effect, and why.
+        property var unreadable: []
+        readonly property var shown: {
+            const words = search.text.toLowerCase().split(/\s+/).filter(w => w !== "")
+            return chooser.effects.filter(e => words.every(w => (e.name + " " + e.vendor + " " + e.kind).toLowerCase().includes(w)))
+        }
+        onAboutToShow: {
+            chooser.effects = info.effects()
+            chooser.unreadable = info.unreadable()
+            search.text = ""
+            search.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+            RowLayout {
+                Layout.fillWidth: true
+                Kirigami.SearchField {
+                    id: search
+                    objectName: "audioPluginSearch"
+                    Layout.fillWidth: true
+                    visible: chooser.effects.length > 0
+                    Keys.onReturnPressed: if (chooser.shown.length > 0) { root.choose(chooser.shown[0]); chooser.close() }
+                    Keys.onDownPressed: list.forceActiveFocus()
+                }
+                Button {
+                    icon.name: "view-refresh"
+                    display: AbstractButton.IconOnly
+                    text: i18nc("@action:button", "Look Again")
+                    onClicked: { info.rescan(); chooser.effects = info.effects(); chooser.unreadable = info.unreadable() }
+                    ToolTip.text: i18n("Look again for VST3 effects, after installing one")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+            Label {
+                visible: chooser.shown.length === 0
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.smallSpacing
+                wrapMode: Text.Wrap
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                text: chooser.effects.length > 0 ? i18n("No effect matches.")
+                    : info.flatpak ? i18n("No VST3 effects are installed. Effects installed as Flatpak audio plugins (org.freedesktop.LinuxAudio.Plugins), from Discover or the command line, show up here.")
+                    : i18n("No VST3 effects are installed. Effects put in ~/.vst3 or /usr/lib/vst3 show up here.")
+            }
+            ListView {
+                id: list
+                objectName: "audioPluginList"
+                visible: chooser.shown.length > 0
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredHeight: contentHeight
+                clip: true
+                model: chooser.shown
+                keyNavigationEnabled: true
+                delegate: ItemDelegate {
+                    required property var modelData
+                    required property int index
+                    width: ListView.view.width
+                    highlighted: modelData.plugin === root.plugin || ListView.isCurrentItem && list.activeFocus
+                    contentItem: ColumnLayout {
+                        spacing: 0
+                        Label { text: modelData.name; elide: Text.ElideRight; Layout.fillWidth: true }
+                        Label {
+                            text: [modelData.vendor, modelData.kind].filter(s => !!s).join(" · ")
+                            visible: text !== ""
+                            font: Studio.SettingStyle.smallFont
+                            color: Studio.SettingStyle.muted(Kirigami.Theme)
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+                    onClicked: { root.choose(modelData); chooser.close() }
+                    Keys.onReturnPressed: { root.choose(modelData); chooser.close() }
+                }
+                ScrollBar.vertical: ScrollBar {}
+            }
+            Label {
+                objectName: "audioPluginUnreadable"
+                visible: chooser.unreadable.length > 0
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.smallSpacing
+                wrapMode: Text.Wrap
+                font: Studio.SettingStyle.smallFont
+                color: Kirigami.Theme.neutralTextColor
+                text: i18np("Installed but could not be opened: %2", "Installed but could not be opened: %2",
+                            chooser.unreadable.length, chooser.unreadable.map(u => i18nc("@item %1 plugin, %2 why", "%1 (%2)", u.name, u.reason)).join("; "))
+            }
+        }
+    }
+}

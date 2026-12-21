@@ -1,0 +1,404 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The time side of the timeline: the ruler with its markers, the lanes with
+// their clips, and the playhead over both.
+Item {
+    id: area
+
+    required property Studio.NodeManager manager
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineEdits edits
+    required property Studio.TimeAxis axis
+    required property Studio.TimelineMarkers markers
+    required property Studio.AudioChains chains
+    required property TimelineThumbnails thumbs
+    required property Studio.TimelineClock clock
+    required property Studio.TimelineSelection selection
+    required property Studio.TimelineGesture gesture
+    required property Studio.LaneStack stack
+    required property Studio.TimelineCommands commands
+    required property Studio.TimelineLook look
+    // What takes the keys on a press.
+    required property Item keysTo
+    // Worked from the keyboard: the selected clips wear the focus mark.
+    property bool showsFocus: false
+    readonly property alias clipItems: clipRepeater
+    readonly property alias clipMenu: pointer.clipMenu
+    function cancelDrag() { pointer.cancel() }
+    readonly property alias timeScrollRoom: timeScroll.room
+    readonly property alias laneScrollRoom: laneScroll.room
+
+    clip: true
+
+    Studio.TimeRuler {
+        id: ruler
+        width: parent.width
+        height: area.look.rulerHeight
+        timeScale: area.axis.timeScale
+        scrollX: area.axis.scrollX
+        visible: !!area.clock.groupItem
+
+        RulerScrub {
+            anchors.fill: parent
+            axis: area.axis
+            tracks: area.tracks
+            clock: area.clock
+            keysTo: area.keysTo
+        }
+
+        MarkerFlags {
+            anchors.fill: parent
+            axis: area.axis
+            markers: area.markers
+            manager: area.manager
+            keysTo: area.keysTo
+            frameStep: area.clock.frameStep
+            playheadTime: area.clock.playheadTime
+            snapTime: area.clock.snapTime
+            onSeekRequested: (time) => area.clock.requestSeek(time)
+            onSnapShown: (time) => area.gesture.snapAt = time
+        }
+
+        // Over the flags: a bracket is the narrower grip.
+        RangeMarks {
+            id: rangeMarks
+            anchors.fill: parent
+            axis: area.axis
+            markers: area.markers
+            manager: area.manager
+            keysTo: area.keysTo
+            totalSpan: area.clock.totalSpan
+            frameStep: area.clock.frameStep
+            documentFps: area.clock.documentFps
+            snapTime: area.clock.snapTime
+            onSnapShown: (time) => area.gesture.snapAt = time
+        }
+    }
+
+    Item {
+        id: viewport
+        y: ruler.height
+        // Clear of the scroll bars, which have the strips beside and under it to themselves.
+        width: parent.width - laneScroll.room
+        height: parent.height - y - timeScroll.room
+        clip: true
+
+        Rectangle {
+            anchors.fill: parent
+            color: area.look.trackColor
+        }
+
+        // Scrolled both ways; everything in it is placed in group time and lane order.
+        Item {
+            id: content
+            x: -area.axis.scrollX
+            y: -area.stack.contentY
+            width: Math.max(viewport.width, area.axis.contentWidth)
+            height: area.tracks.contentHeight
+
+            Repeater {
+                model: area.tracks.lanes
+                Item {
+                    required property var modelData
+                    required property int index
+                    x: area.axis.scrollX
+                    y: area.stack.laneY(modelData.index)
+                    width: viewport.width
+                    height: modelData.height
+                    Behavior on y {
+                        enabled: area.stack.dragFrom >= 0 || area.gesture.moveRefs.length > 0 || area.gesture.settling
+                        NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        color: index % 2 ? area.look.trackAltColor : "transparent"
+                    }
+                    // Where a dragged lane or clip would land.
+                    Rectangle {
+                        anchors.fill: parent
+                        color: Kirigami.Theme.highlightColor
+                        opacity: area.stack.dragFrom === modelData.index ? 0.1
+                               : dropArea.containsDrag && !dropArea.effectOver && dropArea.lane === modelData.index ? 0.14 : 0
+                        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                    }
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: area.look.separatorColor
+                    }
+                }
+            }
+
+            // Between the in and out marks, the lanes are lit faintly too, following a bracket being dragged.
+            Rectangle {
+                visible: area.clock.hasRange
+                x: Math.round(rangeMarks.fromX + area.axis.scrollX)
+                y: area.stack.contentY
+                width: Math.max(0, Math.round(rangeMarks.toX - rangeMarks.fromX))
+                height: viewport.height
+                color: Qt.alpha(Kirigami.Theme.highlightColor, 0.07)
+                border.width: 0
+                Rectangle { width: 1; height: parent.height; color: Qt.alpha(Kirigami.Theme.highlightColor, 0.6); visible: area.clock.markIn >= 0 }
+                Rectangle { x: parent.width - 1; width: 1; height: parent.height; color: Qt.alpha(Kirigami.Theme.highlightColor, 0.6); visible: area.clock.markOut >= 0 }
+            }
+
+            Repeater {
+                id: clipRepeater
+
+                model: area.tracks.rowModel
+                TimelineClip {
+                    manager: area.manager
+                    tracks: area.tracks
+                    edits: area.edits
+                    axis: area.axis
+                    chains: area.chains
+                    thumbs: area.thumbs
+                    clock: area.clock
+                    selection: area.selection
+                    gesture: area.gesture
+                    stack: area.stack
+                    look: area.look
+                    showsFocus: area.showsFocus
+                    keysTo: area.keysTo
+                }
+            }
+
+            SpacerOverlay {
+                width: parent.width
+                height: parent.height
+                z: 80
+                visible: area.gesture.spacerDragging
+                from: area.gesture.pendingFrom
+                shift: area.gesture.pendingShift
+                timeScale: area.axis.timeScale
+                tracks: area.tracks
+                stack: area.stack
+            }
+
+            // The line a drag has caught on.
+            Rectangle {
+                visible: area.gesture.snapAt >= 0
+                x: Math.round(area.gesture.snapAt * area.axis.timeScale) - 1
+                y: area.stack.contentY
+                width: 2
+                height: viewport.height
+                z: 90
+                color: Kirigami.Theme.highlightColor
+                opacity: 0.9
+            }
+
+            // Where the armed razor would cut the clip under the pointer.
+            Rectangle {
+                readonly property var row: area.gesture.hoverClip >= 0 ? area.tracks.clip(area.gesture.hoverClip) : null
+                visible: area.gesture.razorArmed && area.gesture.razorAt >= 0 && !!row && !area.gesture.dragging
+                x: Math.round(area.gesture.razorAt * area.axis.timeScale) - 1
+                y: row ? area.stack.laneY(row.lane) + 2 : 0
+                width: 2
+                height: row ? area.stack.laneHeight(row.lane) - 4 : 0
+                z: 90
+                color: Kirigami.Theme.negativeTextColor
+            }
+
+            // Where a drop from the files would start: in the lane under the
+            // pointer, or in a new one under the last, drawn as a slot.
+            Item {
+                readonly property bool newLane: dropArea.lane < 0 && area.tracks.laneCount > 0
+                visible: dropArea.containsDrag && !dropArea.effectOver && (dropArea.lane >= 0 || newLane)
+                y: newLane ? area.tracks.contentHeight : area.stack.laneY(dropArea.lane)
+                width: parent.width
+                height: area.stack.laneHeight(newLane ? 0 : dropArea.lane)
+                z: 90
+
+                Rectangle {
+                    visible: parent.newLane
+                    anchors.fill: parent
+                    anchors.topMargin: 2
+                    anchors.bottomMargin: 2
+                    radius: Kirigami.Units.cornerRadius
+                    color: Qt.alpha(Kirigami.Theme.highlightColor, 0.1)
+                    border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.5)
+                }
+                Rectangle {
+                    x: Math.round(dropArea.time * area.axis.timeScale)
+                    y: 3
+                    width: 2
+                    height: parent.height - 6
+                    radius: 1
+                    color: Kirigami.Theme.highlightColor
+                }
+            }
+        }
+
+        TrackPointer {
+            id: pointer
+            anchors.fill: parent
+            manager: area.manager
+            tracks: area.tracks
+            edits: area.edits
+            axis: area.axis
+            clock: area.clock
+            selection: area.selection
+            gesture: area.gesture
+            stack: area.stack
+            commands: area.commands
+            keysTo: area.keysTo
+            clipItems: clipRepeater
+        }
+
+        // Dragged in from the files, the bin or the header: into the lane under
+        // the pointer, or - an effect, or a copy of one off the sidebar - onto the clip under it.
+        Studio.NodeDropArea {
+            id: dropArea
+            anchors.fill: parent
+            manager: area.manager
+            useDropCoordinates: false
+            takesEffectCopies: true
+            keysTo: area.keysTo
+            enabled: !!area.clock.groupItem && area.clock.groupItem.targets !== undefined
+            readonly property real time: area.clock.toFrame(Math.max(0, area.axis.timeAt(drag.x)))
+            readonly property int lane: Math.min(area.tracks.laneCount - 1, area.tracks.laneAt(drag.y + area.stack.contentY))
+            readonly property bool effectOver: containsDrag && (isEffect(componentOf(drag.source)) || !!drag.source?.payloadPreset || carriesEffectFiles)
+            readonly property int clipUnder: effectOver ? clipAtPoint(drag.x, drag.y) : -1
+            // An effect lights the clip it would land on instead of the whole area.
+            glowEnabled: !effectOver || refusing
+            presetOnto: (x, y) => {
+                let clip = dropArea.clipAtPoint(x, y)
+                return clip >= 0 ? area.tracks.clip(clip).targetRef : null
+            }
+
+            function componentOf(source) {
+                return !source ? "" : source.payloadComponent ? source.payloadComponent
+                     : source.payloadNode ? Studio.JSDocParser.getComponentName(source.payloadNode)
+                     : source.payloadEffect ? Studio.JSDocParser.getComponentName(source.payloadEffect) : ""
+            }
+            // Whether `comp` works on a picture handed to it rather than making one.
+            function isEffect(comp) {
+                return comp !== "" && Studio.JSDocParser.getNodeInputs(comp).some(p => p.name === "target") && !Studio.JSDocParser.isPinned(comp)
+                    && !["BaseGroup", "MaskBase", "RangeBase"].some(base => Studio.JSDocParser.typeDerivesFrom(comp, base))
+            }
+            // The unlocked clip at a point of the area, or -1.
+            function clipAtPoint(x, y) {
+                let index = area.tracks.clipAt(area.axis.timeAt(x), y + area.stack.contentY)
+                let clip = index >= 0 ? area.tracks.clip(index) : null
+                return clip && !area.edits.clipLocked(clip) ? index : -1
+            }
+            refusalAt: (source, x, y) => {
+                let comp = dropArea.componentOf(source)
+                if (!dropArea.isEffect(comp)) return ""
+                let clip = dropArea.clipAtPoint(x, y)
+                if (clip < 0) return i18n("Drop %1 onto a clip", Studio.JSDocParser.parse(comp).name)
+                // A copy goes onto another clip, not back where it came from.
+                return source.payloadEffect && Studio.SourceChain.contains(area.tracks.clip(clip).targetRef, source.payloadEffect)
+                    ? i18n("%1 is on this clip already", source.payloadEffect.name) : ""
+            }
+            // Where the last file of this drop landed, { lane, end }: the next one follows it.
+            property var landed: null
+            onNodeReady: (node, dropX, dropY, index) => {
+                let clip = dropArea.isEffect(Studio.JSDocParser.getComponentName(node)) ? dropArea.clipAtPoint(dropX, dropY) : -1
+                if (clip >= 0) {
+                    // Files after it land where it was let go, not after an earlier drop's.
+                    dropArea.landed = null
+                    return area.edits.applyEffect(node, area.tracks.clip(clip).targetRef)
+                }
+                let after = index > 0 ? dropArea.landed : null
+                dropArea.landed = area.edits.dropNode(node, after?.end ?? area.clock.toFrame(Math.max(0, area.axis.timeAt(dropX))),
+                                                      after?.lane ?? area.tracks.laneAt(dropY + area.stack.contentY))
+            }
+        }
+
+        // The clip an effect being dragged would land on, lit as any drop target is.
+        Studio.DropGlow {
+            // The last one, held while the glow fades.
+            property Item clip: null
+            readonly property Item under: dropArea.clipUnder >= 0 ? clipRepeater.itemAt(dropArea.clipUnder) : null
+            onUnderChanged: if (under) clip = under
+            target: clip
+            active: !!under
+        }
+
+        // The rubber band.
+        Rectangle {
+            visible: pointer.banding
+            x: Math.min(pointer.bandFrom.x, pointer.bandTo.x)
+            y: Math.min(pointer.bandFrom.y, pointer.bandTo.y)
+            width: Math.abs(pointer.bandTo.x - pointer.bandFrom.x)
+            height: Math.abs(pointer.bandTo.y - pointer.bandFrom.y)
+            color: Qt.alpha(Kirigami.Theme.highlightColor, 0.15)
+            border.color: Kirigami.Theme.highlightColor
+            border.width: 1
+            z: 95
+        }
+
+        // A trim's new length, beside the edge being dragged.
+        TrimReadout {
+            tracks: area.tracks
+            axis: area.axis
+            gesture: area.gesture
+            stack: area.stack
+            z: 96
+        }
+
+        // The frames either side of the edit being dragged, over the timeline.
+        TrimMonitor {
+            tracks: area.tracks
+            chains: area.chains
+            clock: area.clock
+            gesture: area.gesture
+            look: area.look
+        }
+
+
+        // Under the pointer area, which lets the wheel through: on top, it cancels drags.
+        Studio.WheelRail {
+            objectName: "timelineWheelRail"
+            anchors.fill: parent
+            axis: area.axis
+            vertical: area.stack
+            frozen: area.gesture.dragging
+            z: -1
+        }
+    }
+
+    Studio.TimePlayhead {
+        groupItem: area.clock.timeItem
+        timeScale: area.axis.timeScale
+        scrollX: area.axis.scrollX
+        height: area.height
+    }
+
+    Studio.AxisScrollBar {
+        id: timeScroll
+        axis: area.axis
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+    }
+
+    // Beside the lanes once there are more of them than the panel is tall.
+    Studio.GutterScrollBar {
+        id: laneScroll
+        objectName: "timelineLaneScroll"
+        readonly property Studio.LaneStack lanes: area.stack
+        orientation: Qt.Vertical
+        anchors.right: parent.right
+        y: viewport.y
+        height: viewport.height
+        // Half a pixel of slack, as the time scroll bar has.
+        policy: laneScroll.lanes.contentHeight > laneScroll.lanes.height + 0.5 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+        size: laneScroll.lanes.contentHeight > 0 ? laneScroll.lanes.height / laneScroll.lanes.contentHeight : 1
+        position: laneScroll.lanes.contentHeight > 0 ? laneScroll.lanes.contentY / laneScroll.lanes.contentHeight : 0
+        onPositionChanged: {
+            if (!pressed) return
+            laneScroll.lanes.contentY = position * laneScroll.lanes.contentHeight
+            laneScroll.lanes.clamp()
+        }
+    }
+}

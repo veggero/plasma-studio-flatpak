@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What the application is, who makes it, and how to support it.
+WelcomePageFrame {
+    id: root
+
+    readonly property string home: "https://invent.kde.org/niccolove/plasma-studio"
+
+    maximumContentWidth: Kirigami.Units.gridUnit * 40
+
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.topMargin: Kirigami.Units.gridUnit
+        spacing: Kirigami.Units.gridUnit
+        Image {
+            source: "qrc:/app/plasmastudio.png"
+            sourceSize.width: 96
+            sourceSize.height: 96
+            Layout.preferredWidth: 96
+            Layout.preferredHeight: 96
+            mipmap: true
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 2
+            Label { text: "Plasma Studio"; font.pixelSize: 28; font.weight: Font.DemiBold }
+            Label {
+                visible: Qt.application.version !== ""
+                text: i18n("Version %1", Qt.application.version)
+                color: Kirigami.Theme.disabledTextColor
+            }
+            Label {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                text: i18n("A node-based multimedia editor.")
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+
+    Kirigami.AbstractCard {
+        Layout.fillWidth: true
+        Layout.topMargin: Kirigami.Units.gridUnit * 1.5
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.largeSpacing
+            RowLayout {
+                spacing: Kirigami.Units.largeSpacing
+                Kirigami.Icon {
+                    source: "love"
+                    fallback: "emblem-favorite"
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.medium
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.medium
+                    color: Kirigami.Theme.negativeTextColor
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Label { text: i18n("Plasma Studio is free"); font.weight: Font.DemiBold }
+                    Label {
+                        Layout.fillWidth: true
+                        text: i18n("LibreNews supporters fund its development.")
+                        wrapMode: Text.Wrap
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                }
+                Button {
+                    text: i18n("Donate")
+                    icon.name: "help-donate"
+                    highlighted: true
+                    onClicked: Qt.openUrlExternally("https://thelibre.news/#/portal/signup")
+                }
+            }
+        }
+    }
+
+    Kirigami.AbstractCard {
+        Layout.fillWidth: true
+        Layout.topMargin: 16
+        contentItem: GridLayout {
+            columns: 2
+            columnSpacing: Kirigami.Units.gridUnit
+            rowSpacing: Kirigami.Units.smallSpacing
+            Label { text: i18n("Author"); color: Kirigami.Theme.disabledTextColor }
+            Label { text: "Niccolò Venerandi" }
+            Label { text: i18n("License"); color: Kirigami.Theme.disabledTextColor }
+            Label { text: "GPL-2.0-or-later" }
+            Label { text: i18n("Source code"); color: Kirigami.Theme.disabledTextColor }
+            Kirigami.UrlButton { url: root.home }
+            Label { text: i18n("Problems"); color: Kirigami.Theme.disabledTextColor }
+            RowLayout {
+                spacing: Kirigami.Units.largeSpacing
+                Kirigami.UrlButton { url: root.home + "/-/issues" }
+                // What a report needs to say about this computer, to paste into it.
+                Button {
+                    id: copyInfo
+                    objectName: "copySystemInfo"
+                    property bool copied: false
+                    text: copied ? i18n("Copied") : i18n("Copy System Information")
+                    icon.name: copied ? "checkmark" : "edit-copy"
+                    flat: true
+                    ToolTip.visible: hovered
+                    ToolTip.text: i18n("The version, Qt, the system and the graphics card, to paste into a problem report")
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    onClicked: {
+                        Studio.SystemInfo.copyReport()
+                        copied = true
+                        copiedTimer.restart()
+                    }
+                    Timer { id: copiedTimer; interval: 2000; onTriggered: copyInfo.copied = false }
+                }
+            }
+            Label { text: i18n("Built with"); color: Kirigami.Theme.disabledTextColor }
+            Label { text: i18n("Qt, Kirigami, FFmpeg, LibRaw and miniaudio"); wrapMode: Text.Wrap; Layout.fillWidth: true }
+        }
+    }
+}

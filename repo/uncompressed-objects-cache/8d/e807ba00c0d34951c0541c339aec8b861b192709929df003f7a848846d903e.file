@@ -1,0 +1,15 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtCore
+
+// How the time panels, the timeline and the keyframes, edit. The user's, not the document's.
+Settings {
+    category: "Timeline"
+
+    // Whether a drag catches on clip edges, keys, markers, the marks and the playhead
+    // and lands on frames; Ctrl held drags the other way.
+    property bool snapping: true
+}

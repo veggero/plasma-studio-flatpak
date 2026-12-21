@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Image Gallery
+ * @description Plays a folder of images as a slideshow.
+ * @keywords slideshow photos folder
+ * @typedef {Element2D} Gallery
+ * @category Multimedia
+ * @icon folder-pictures
+ * @weight 94
+ * @param {path<dir>} folder - Folder
+ * @param {number<100>} imageMs - Time per image
+ * @param {combobox<Name,Date,Random>} order - Sort by
+ */
+import QtQuick
+import Studio
+
+Element2D {
+    id: root
+
+    property string folder: ""
+    // How long each image holds the frame, in milliseconds. A tenth of a
+    // second at least, wherever it comes from: at 0 every image lasted 1 ms
+    // and the whole gallery went from the timeline without a word.
+    property real imageMs: 3000
+    readonly property real holdMs: Math.max(100, root.imageMs)
+    // One of: "Name", "Date" (oldest first), "Random" (the same on every run).
+    property string order: "Name"
+
+    // The images, as absolute paths in play order.
+    readonly property var images: FileSaver.listImages(root.folder, root.order)
+
+    contentDuration: root.images.length * root.holdMs
+
+    readonly property int currentIndex: root.images.length
+        ? Math.max(0, Math.min(root.images.length - 1,
+                               Math.floor(root.timestamp / root.holdMs)))
+        : -1
+
+    // An empty or missing folder keeps a frame to stand in, like Image does.
+    width: shown.width > 0 ? shown.width : 1920
+    height: shown.height > 0 ? shown.height : 1080
+
+    ImageHelper {
+        id: shown
+        source: root.currentIndex >= 0 ? root.images[root.currentIndex] : ""
+    }
+
+    // The next image, loaded while the current one shows.
+    ImageHelper {
+        visible: false
+        source: root.currentIndex >= 0 && root.currentIndex + 1 < root.images.length
+                ? root.images[root.currentIndex + 1] : ""
+    }
+}

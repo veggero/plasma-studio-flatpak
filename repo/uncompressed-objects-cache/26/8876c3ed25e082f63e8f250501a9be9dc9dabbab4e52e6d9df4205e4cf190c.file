@@ -1,0 +1,207 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtCore
+import QtQuick
+import Studio as Studio
+
+// The colour language every view shares: which kind of node something is,
+// and the colour, name and icon that kind is drawn with - in the sidebar, the
+// graph, the tree, the timeline and the Add node palette alike.
+QtObject {
+    id: root
+
+    // In palette order. `color` is the kind's hue, `icon` stands in for a
+    // node that has none of its own.
+    readonly property var kinds: [
+        { key: "media",   name: i18n("Media"),            color: "#3daee9", icon: "video-x-generic" },
+        { key: "color",   name: i18n("Color"),            color: "#f67400", icon: "color-management" },
+        { key: "mask",    name: i18n("Masks"),            color: "#5b7083", icon: "edit-select-lasso" },
+        { key: "effect",  name: i18n("Effects"),          color: "#9b59b6", icon: "blurfx" },
+        { key: "geo",     name: i18n("Geometry & Layout"),color: "#16a085", icon: "transform-move" },
+        { key: "interface", name: i18n("Interface"),      color: "#16a085", icon: "insert-button" },
+        { key: "vector",  name: i18n("Vector"),           color: "#e93a9a", icon: "draw-bezier-curves" },
+        { key: "text",    name: i18n("Text"),             color: "#d6317f", icon: "draw-text" },
+        { key: "texture", name: i18n("Textures"),         color: "#a1745a", icon: "games-config-board" },
+        { key: "time",    name: i18n("Time"),             color: "#c0392b", icon: "chronometer" },
+        { key: "audio",   name: i18n("Audio"),            color: "#27ae60", icon: "audio-x-generic" },
+        { key: "scope",   name: i18n("Scopes"),           color: "#7f8c8d", icon: "view-statistics" },
+        { key: "capture", name: i18n("Capture & Live"),   color: "#da4453", icon: "media-record" },
+        { key: "d3",      name: i18n("3D"),               color: "#7b6ff0", icon: "draw-cuboid" },
+        { key: "output",  name: i18n("Output"),           color: "#d68910", icon: "document-export" },
+        { key: "assist",  name: i18n("Assist"),           color: "#1d99f3", icon: "tools-wizard" }
+    ]
+    readonly property var byKey: {
+        let m = {}
+        for (const k of root.kinds) m[k.key] = k
+        return m
+    }
+
+    // Components whose kind is not their category's.
+    readonly property var componentKinds: ({
+        Render: "output", Export: "output", ExportSink: "output", Record: "capture", Stream: "capture", Audio: "audio",
+        AutoSubtitles: "assist", Subtitles: "text", Text: "text",
+        Checkerboard: "texture", GradientNoise: "texture", Grid: "texture", Stripes: "texture", WhiteNoise: "texture",
+        AlongPath: "time", Group: "geo", Canvas: "output"
+    })
+    readonly property var groupKinds: ({ "Capture": "capture", "Mask": "mask", "Mask Ops": "mask", "Texture": "texture" })
+    readonly property var categoryKinds: ({
+        "Multimedia": "media", "Color Grading": "color", "Graphical Effects": "effect",
+        "Position and Geometry": "geo", "Vector Graphics": "vector", "Audio Effects": "audio",
+        "Scopes": "scope", "3D": "d3", "Video Elements": "time", "Interface": "interface"
+    })
+
+    // The name a node goes by, as NodeProperty::shownName gives it: a lane's
+    // Group not named by hand goes by the lane's name on the timeline.
+    function nameOf(node) {
+        if (!node) return ""
+        return node._laneName || node.name || ""
+    }
+
+    // A node, or a component name.
+    // A name put in a control's label, its "&" shown rather than taken for a
+    // mnemonic. Kirigami reads the two kinds of label differently: a menu
+    // item, check box or switch shows "& " as it is and "&& " doubled, while a
+    // button or toolbar action needs every "&" doubled ("R&D" loses its "&" on
+    // a button either way).
+    function menuText(name) { return String(name ?? "").replace(/&(?!\s)/g, "&&") }
+    function buttonText(name) { return String(name ?? "").replace(/&/g, "&&") }
+
+    function componentOf(nodeOrName) {
+        if (!nodeOrName) return ""
+        return typeof nodeOrName === "string" ? nodeOrName : Studio.JSDocParser.getComponentName(nodeOrName)
+    }
+    function kindOf(nodeOrName) {
+        let comp = root.componentOf(nodeOrName)
+        if (comp === "") return "geo"
+        if (comp in root.componentKinds) return root.componentKinds[comp]
+        let doc = Studio.JSDocParser.parse(comp)
+        if (doc.group in root.groupKinds) return root.groupKinds[doc.group]
+        // The mask a shape tool or a drop assembles is a plain one, with no group of its own.
+        if (Studio.JSDocParser.typeDerivesFrom(comp, "MaskBase")) return "mask"
+        return root.categoryKinds[doc.category] || "geo"
+    }
+    function kind(nodeOrName) { return root.byKey[root.kindOf(nodeOrName)] }
+    function color(nodeOrName) { return root.kind(nodeOrName).color }
+    // The node's own @icon, else its kind's.
+    function icon(nodeOrName) {
+        let comp = root.componentOf(nodeOrName)
+        let doc = comp === "" ? null : Studio.JSDocParser.parse(comp)
+        return doc && doc.icon ? doc.icon : root.kind(nodeOrName).icon
+    }
+
+    // What an element is where it stands for the whole chain, heading the
+    // sidebar: captions are text, whichever node writes them.
+    function isCaptions(nodeOrName) {
+        let comp = root.componentOf(nodeOrName)
+        return comp !== "" && Studio.JSDocParser.typeDerivesFrom(comp, "Subtitles")
+    }
+    function elementColor(nodeOrName) { return root.isCaptions(nodeOrName) ? root.byKey.text.color : root.color(nodeOrName) }
+    function elementIcon(nodeOrName) { return root.isCaptions(nodeOrName) ? "text-field" : root.icon(nodeOrName) }
+
+    // A file's path as the sidebar writes it: no file://, the home folder as ~.
+    function readablePath(source) {
+        let p = String(source ?? "")
+        if (p.startsWith("file://")) p = decodeURIComponent(p.substring(7))
+        let home = String(StandardPaths.writableLocation(StandardPaths.HomeLocation)).replace("file://", "")
+        return home && (p === home || p.startsWith(home + "/")) ? "~" + p.substring(home.length) : p
+    }
+    // A name a save dialog was given bare takes the first extension `filter`
+    // offers: the file's format goes by it, and a bare name was written as none.
+    function withExtension(file, filter) {
+        const named = String(file), ext = /\*\.(\w+)/.exec(filter || "")
+        return !ext || /\.[^\/.]+$/.test(named) ? named : named + "." + ext[1]
+    }
+    // The file a node reads, its plain `path` setting, readable; "" for a node
+    // that reads none or has none picked yet.
+    function fileOf(node) {
+        let comp = node ? root.componentOf(node) : ""
+        if (comp === "") return ""
+        let ui = Studio.JSDocParser.parse(comp).ui_node || {}
+        let key = Object.keys(ui).find(k => /^path\b/.test(ui[k]) && !/^path<(save|dir)/.test(ui[k]))
+        return key ? root.readablePath(node[key]) : ""
+    }
+
+    // What a node does with what it takes, in a newcomer's words: "Changes a
+    // picture", "Makes sound", "Measures sound"; not the sockets' types.
+    function flowOf(component) {
+        let kind = root.kindOf(component)
+        let derives = (base) => Studio.JSDocParser.typeDerivesFrom(component, base)
+        let hears = kind === "audio" || derives("AutoSubtitles") || ["AudioLevels", "Spectrogram"].includes(component)
+        let out = kind === "audio" || component === "AudioCapture" ? "audio" : kind === "scope" ? "readout"
+                : derives("Stream") ? "stream" : derives("ExportSink") || derives("Export") ? "file"
+                : kind === "mask" ? "mask" : kind === "d3" && !derives("Camera3D") ? "3d" : "visual"
+        // What it takes: the chain's target, else its first input of any kind.
+        let ui = Studio.JSDocParser.parse(component).ui_node
+        let typeOf = (key) => String(ui[key]).replace(/^list<(.*)>$/, "$1")
+        let ports = Object.keys(ui).filter(k => Studio.JSDocParser.isNodeType(typeOf(k)))
+        let port = ports.includes("target") ? "target" : ports[0]
+        if (/Light3D$|^Environment3D$/.test(component)) return i18n("Lights a 3D scene")
+        if (!port) return out === "audio" ? i18n("Makes sound") : out === "readout" ? i18n("Gives a reading")
+                        : kind === "interface" ? i18n("Makes a control")
+                        : out === "stream" ? i18n("Streams live") : out === "file" ? i18n("Writes a file")
+                        : out === "mask" ? i18n("Makes a mask") : out === "3d" ? i18n("Makes a 3D object") : i18n("Makes a picture")
+        let type = typeOf(port)
+        let input = Studio.JSDocParser.typeDerivesFrom(type, "Object3D") ? "3d" : hears ? "audio"
+                  : derives("MaskOp") ? "mask" : Studio.JSDocParser.typeDerivesFrom(type, "Path") ? "shape" : "visual"
+        let many = /^list</.test(String(ui[port]))
+        // Those of Time that are not about timing.
+        if (derives("FadeIn") || derives("FadeOut")) return i18n("Fades it")
+        if (derives("Transition")) return i18n("Blends two clips")
+        if (derives("AlongPath")) return i18n("Moves it along a path")
+        if (derives("Concatenate")) return i18n("Plays clips one after another")
+        if (derives("Scenes")) return i18n("Switches between scenes")
+        // A time edit goes on a sound as on a picture.
+        if (kind === "time" && out === "visual") return i18n("Changes its timing")
+        if (derives("AutoSubtitles")) return i18n("Writes down what is said")
+        if (derives("Subtitles")) return i18n("Adds subtitles")
+        if (derives("SafeArea")) return i18n("Shows what apps cover")
+        if (out === "3d" && input === "3d" && many) return i18n("Puts 3D objects together")
+        if (out === "mask" && input === "visual") return i18n("Masks a picture")
+        // A group, page or layout, of many.
+        if (out === "visual" && input === "visual" && many) return i18n("Puts pictures together")
+        if (out === "file") return i18n("Saves it to a file")
+        if (out === "stream") return i18n("Streams it live")
+        if (out === "readout") return input === "audio" ? i18n("Measures sound") : i18n("Measures a picture")
+        if (out === input) return out === "audio" ? i18n("Changes sound") : out === "mask" ? i18n("Changes a mask")
+                                : out === "3d" ? i18n("Changes a 3D object") : i18n("Changes a picture")
+        if (out === "visual") return input === "audio" ? i18n("Draws sound") : input === "shape" ? i18n("Draws a shape")
+                                   : input === "3d" ? i18n("Draws a 3D scene") : i18n("Draws a mask")
+        if (out === "mask") return i18n("Makes a mask from a shape")
+        if (out === "3d") return input === "shape" ? i18n("Makes a 3D object from a shape") : i18n("Makes a 3D object from a picture")
+        return i18n("Makes sound from it")
+    }
+
+    // What flows through a port, by the type it declares: the wire and socket colour.
+    readonly property color visualWire: "#3daee9"
+    readonly property color audioWire: "#27ae60"
+    readonly property color numberWire: "#9aa3ab"
+    readonly property color colorWire: "#fdbc4b"
+    readonly property color textWire: "#e93a9a"
+    readonly property color maskWire: "#d9dde1"
+    readonly property color d3Wire: "#7b6ff0"
+    readonly property color errorWire: "#da4453"
+
+    // A flow as the node graph names it - "visual", "audio", "number",
+    // "color", "text", "mask", "d3" - to its wire colour, and to its name.
+    function wireColor(flow) {
+        switch (flow) {
+        case "audio": return root.audioWire
+        case "number": return root.numberWire
+        case "color": return root.colorWire
+        case "text": return root.textWire
+        case "mask": return root.maskWire
+        case "d3": return root.d3Wire
+        case "error": return root.errorWire
+        default: return root.visualWire
+        }
+    }
+    readonly property var flows: [
+        { key: "visual", name: i18n("Visual") }, { key: "audio", name: i18n("Audio") },
+        { key: "number", name: i18n("Number") }, { key: "color", name: i18n("Color") },
+        { key: "text", name: i18n("Text") }, { key: "mask", name: i18n("Mask") }, { key: "d3", name: i18n("3D") }
+    ]
+    function flowName(flow) { return (root.flows.find(f => f.key === flow) ?? { name: "" }).name }
+}

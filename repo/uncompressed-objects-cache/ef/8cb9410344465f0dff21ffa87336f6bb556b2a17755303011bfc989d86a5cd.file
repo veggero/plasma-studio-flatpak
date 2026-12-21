@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The row every *Setting.qml renders one @param on: the name column and the
+// write that goes through the manager, so the edit is an undo step. NodeSettings
+// draws the name itself and turns the label off; a widget used alone keeps it.
+RowLayout {
+    id: root
+    property Item sourceItem
+    property string propKey
+    property string visibleName: propKey
+    property var propertyType
+    property var manager
+    readonly property var sourceValue: sourceItem?.[propKey]
+    // Off for a button, which carries its name as its own text.
+    property bool showLabel: true
+    property int labelVerticalAlignment: Text.AlignVCenter
+    property int labelLayoutAlignment: 0
+    // Keyframed: the control wears the keyframe tint.
+    property bool animated: false
+    // Other nodes edited together with sourceItem, and whether they disagree.
+    property var peers: []
+    // One of several controls sharing a row, whose own name only a tooltip gives.
+    property bool inGroup: false
+    // Every node an edit goes to.
+    readonly property var nodes: [root.sourceItem, ...root.peers]
+    readonly property bool mixed: Studio.SettingRows.mixed(root.nodes.filter(n => !!n).map(n => n[root.propKey]))
+
+    width: parent ? parent.width : 0
+    spacing: Studio.SettingStyle.columnGap
+
+    // One step for the whole selection, or part of the drag already open.
+    function write(value) {
+        if (root.manager) root.manager.setNodesProperty(root.nodes, root.propKey, value)
+        else if (root.sourceItem) root.sourceItem[root.propKey] = value
+    }
+
+    SettingLabel {
+        visible: root.showLabel
+        text: root.visibleName
+        verticalAlignment: root.labelVerticalAlignment
+        Layout.alignment: root.labelLayoutAlignment
+        // A widget alone on its row resets, copies and pastes from its own name.
+        node: root.sourceItem
+        peers: root.peers
+        manager: root.manager
+        keys: root.showLabel && !!root.propertyType && root.propertyType.isSaved && !root.propertyType.isPort ? [root.propKey] : []
+    }
+}

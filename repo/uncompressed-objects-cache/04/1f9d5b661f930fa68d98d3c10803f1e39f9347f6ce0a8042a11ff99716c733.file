@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+
+// One footer toggle. The tooltip lives on this always-enabled wrapper so it
+// still works while the button is disabled, which is the state it explains;
+// the checked pill is drawn behind the button, as the style owns its background.
+// The tooltip says what the panel shows, and then why it cannot be opened
+// when it cannot; a compact one shows only its icon, and its name joins the tooltip.
+Item {
+    id: root
+
+    property alias icon: button.icon
+    property alias text: button.text
+    property bool checked: false
+    property bool buttonEnabled: true
+    // What the panel holds, and the state that explains it: shown one under the other.
+    property string description
+    property string baseTip
+    property bool compact: false
+    readonly property string tip: [compact ? "<b>" + text + "</b>" : "", description, baseTip].filter(line => line !== "").join("<br>")
+    signal clicked()
+
+    implicitWidth: button.implicitWidth
+    implicitHeight: button.implicitHeight
+
+    Rectangle {
+        anchors.fill: parent
+        radius: 4
+        opacity: root.checked ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+        color: Qt.alpha(palette.highlight, 0.35)
+        border.width: 1
+        border.color: Qt.alpha(palette.highlight, 0.6)
+    }
+
+    ToolButton {
+        id: button
+        anchors.fill: parent
+        enabled: root.buttonEnabled
+        display: root.compact ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+        // Tab reaches it; a click leaves the focus in the view, so Space still plays.
+        focusPolicy: Qt.TabFocus
+        Accessible.checkable: true
+        Accessible.checked: root.checked
+        Accessible.description: root.tip
+        onClicked: root.clicked()
+    }
+
+    HoverHandler { id: hoverProbe }
+    ToolTip.text: root.tip
+    ToolTip.visible: hoverProbe.hovered && root.tip !== ""
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+}

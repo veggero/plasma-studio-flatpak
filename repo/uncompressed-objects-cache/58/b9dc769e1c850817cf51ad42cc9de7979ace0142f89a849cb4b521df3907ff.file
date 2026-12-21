@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// The row the export, record and stream controls are drawn on: a setting
+// that reads and writes several of its node's properties at once, as one
+// undo step.
+SettingRow {
+    id: root
+
+    readonly property var node: root.sourceItem
+    // Its settings in words, kept current.
+    readonly property alias summary: summaryObject
+    Studio.ExportSummary {
+        id: summaryObject
+        node: root.sourceItem
+    }
+
+    // `values` is { property: value }; unchanged ones are left alone.
+    function writeValues(values, what) {
+        if (!root.node) return
+        const changed = Object.keys(values).filter(k => String(root.node[k]) !== String(values[k]))
+        if (changed.length === 0) return
+        if (!root.manager) {
+            for (const k of changed) root.node[k] = values[k]
+            return
+        }
+        root.manager.journal.beginGesture(what || root.manager.changeText(root.sourceItem, root.propKey))
+        for (const k of changed) root.manager.setNodeProperty(root.node, k, values[k])
+        root.manager.journal.endGesture()
+    }
+}

@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.components
+import Studio as Studio
+import StudioEditor as Studio
+
+// "Find node", floating at the canvas's top-left: typing dims every card
+// that does not match and brings the first that does into view; Enter
+// selects it, and the next Enter moves on (Shift+Enter back); Escape lets go.
+FloatingToolBar {
+    id: root
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphScope scope
+    required property Studio.GraphChips chips
+    required property Studio.GraphCamera camera
+    // What takes the keys back when the find is let go.
+    required property Item keysTo
+
+    // What is being looked for, the nodes that match, top to bottom, and the one in view.
+    readonly property string text: field.text.trim()
+    property var matches: []
+    property var current: null
+
+    z: 90
+    padding: 3
+
+    function focusField() {
+        field.forceActiveFocus()
+        field.selectAll()
+    }
+    function clear() {
+        field.text = ""
+        root.keysTo.forceActiveFocus()
+    }
+
+    // The titles of the frames each card is in, by node id.
+    function frameTitles() {
+        let out = {}
+        for (let i = 0; i < root.manager.frames.count; ++i) {
+            let f = root.manager.frames.get(i)
+            for (const s of root.cards.cardsInFrame(Qt.rect(f.frameX, f.frameY, f.frameWidth, f.frameHeight)))
+                out[s.slotId] = (out[s.slotId] || "") + " " + f.title
+        }
+        return out
+    }
+    // Matched as Add node matches, by a card's name, its node's and its
+    // frames' titles, among the cards inside the group entered; again as
+    // the canvas goes in or out of a group.
+    onTextChanged: root.refresh()
+    Connections {
+        target: root.scope
+        function onScopeIdsChanged() { if (root.text !== "") root.refresh() }
+    }
+    function refresh() {
+        let slots = root.text === "" ? [] : root.cards.allCards().filter(s => s.sourceItem && root.scope.inScope(s.sourceItem))
+        let framed = root.text !== "" ? root.frameTitles() : {}
+        let items = slots.map(s => ({ name: Studio.NodeStyle.nameOf(s.sourceItem), keywords: Studio.JSDocParser.getNodeName(s.sourceItem) + (framed[s.slotId] || "") }))
+        let found = Studio.FuzzyMatch.rank(root.text, items).map(i => slots[i])
+        found.sort((a, b) => a.y - b.y || a.x - b.x)
+        root.matches = found.map(s => s.sourceItem)
+        root.current = null
+        if (found.length) root.show(0)
+    }
+
+    // Moves `delta` matches on and brings that one into view, opening it if it rides a wire.
+    function show(delta) {
+        let n = root.matches.length
+        if (!n) return
+        let at = root.matches.indexOf(root.current)
+        root.current = root.matches[at < 0 ? 0 : (at + delta + n) % n]
+        let s = root.cards.cardOf(root.current)
+        if (!s) return
+        if (s.chip) root.chips.open(s.sourceItem, true)
+        let cam = root.camera
+        if (!cam.showsClear(Qt.rect(s.x, s.y, s.width, s.height), 40)) cam.centreClear(s.x + s.width / 2, s.y + s.height / 2, cam.zoom, true)
+    }
+    // The first Enter selects the match already in view; the next ones move on.
+    function step(delta) {
+        root.show(root.manager.selectedNode !== root.current ? 0 : delta)
+        if (root.current) root.manager.selectedNode = root.current
+    }
+
+    contentItem: RowLayout {
+        spacing: Kirigami.Units.smallSpacing
+
+        Kirigami.Icon {
+            source: "search"
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+            Layout.preferredHeight: Kirigami.Units.iconSizes.small
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+            color: Kirigami.Theme.disabledTextColor
+        }
+
+        Controls.TextField {
+            id: field
+            objectName: "graphFindField"
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 9
+            placeholderText: i18n("Find node")
+            background: null
+            leftPadding: 0
+            rightPadding: 0
+            Keys.onReturnPressed: (event) => root.step((event.modifiers & Qt.ShiftModifier) ? -1 : 1)
+            Keys.onEnterPressed: (event) => root.step((event.modifiers & Qt.ShiftModifier) ? -1 : 1)
+            Keys.onEscapePressed: root.clear()
+            Keys.onDownPressed: root.step(1)
+            Keys.onUpPressed: root.step(-1)
+        }
+
+        // How many match, and which one is in view.
+        Controls.Label {
+            visible: root.text !== ""
+            text: root.matches.length === 0 ? i18n("None")
+                : i18n("%1 of %2", root.matches.indexOf(root.current) + 1, root.matches.length)
+            color: root.matches.length === 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+            font: Kirigami.Theme.smallFont
+        }
+
+        Studio.KeyCap {
+            visible: !field.activeFocus && field.text === ""
+            text: "/"
+            Layout.rightMargin: Kirigami.Units.smallSpacing
+        }
+    }
+}

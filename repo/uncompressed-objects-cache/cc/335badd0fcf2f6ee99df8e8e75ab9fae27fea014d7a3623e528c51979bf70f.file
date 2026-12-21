@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting matrix4x4
+ */
+import QtQuick
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// The sixteen cells of a matrix. A matrix is a value type, so an edit writes the whole thing.
+SettingRow {
+    id: root
+    labelVerticalAlignment: Text.AlignTop
+    labelLayoutAlignment: Qt.AlignTop
+
+    GridLayout {
+        Layout.fillWidth: true
+        columns: 4
+        rowSpacing: Kirigami.Units.smallSpacing
+        columnSpacing: Kirigami.Units.smallSpacing
+
+        Repeater {
+            model: ["m11", "m12", "m13", "m14", "m21", "m22", "m23", "m24", "m31", "m32", "m33", "m34", "m41", "m42", "m43", "m44"]
+
+            delegate: DraggableValueBox {
+                required property string modelData
+                Accessible.name: root.visibleName + " " + modelData
+                Layout.fillWidth: true
+                font.pixelSize: Kirigami.Theme.smallFont.pixelSize
+                manager: root.manager
+                value: Number(root.sourceValue?.[modelData] ?? 0)
+                onValueEdited: (newValue) => {
+                    let mat = root.sourceValue
+                    if (mat === undefined) return
+                    mat[modelData] = newValue
+                    root.write(mat)
+                }
+            }
+        }
+    }
+}

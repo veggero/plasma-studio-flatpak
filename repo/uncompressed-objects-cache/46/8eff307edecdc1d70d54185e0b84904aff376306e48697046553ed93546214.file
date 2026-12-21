@@ -1,0 +1,92 @@
+{
+  "id" : "love.nicco.plasmastudio",
+  "runtime" : "org.kde.Platform",
+  "runtime-version" : "6.10",
+  "runtime-commit" : "31742ff0f905913c512ea732960bbdeffa8306dcbebca45eeee62bfed0ca03a3",
+  "sdk" : "org.kde.Sdk",
+  "sdk-commit" : "58a3c36a9e2cbd3fb3507d88d9195b3dcb8e8cde7bce86a0a0a5700a28a0ea18",
+  "command" : "plasmastudio",
+  "modules" : [
+    {
+      "name" : "nv-codec-headers",
+      "no-autogen" : true,
+      "make-install-args" : [
+        "PREFIX=/app"
+      ],
+      "sources" : [
+        {
+          "url" : "https://github.com/FFmpeg/nv-codec-headers.git",
+          "commit" : "157becbf51c8b813425572b75c06c370bd43d8fd",
+          "type" : "git"
+        }
+      ]
+    },
+    {
+      "name" : "libraw",
+      "buildsystem" : "simple",
+      "sources" : [
+        {
+          "url" : "https://github.com/LibRaw/LibRaw.git",
+          "commit" : "24fa7e5463cbf8b8615dbd2b16c933a294d52400",
+          "type" : "git"
+        }
+      ],
+      "build-commands" : [
+        "autoreconf -fiv",
+        "./configure --prefix=/app --disable-static --disable-examples",
+        "make -j$FLATPAK_BUILDER_N_JOBS",
+        "make install"
+      ]
+    },
+    {
+      "name" : "plasmastudio",
+      "buildsystem" : "cmake-ninja",
+      "config-opts" : [
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_INSTALL_LIBDIR=lib"
+      ],
+      "sources" : [
+        {
+          "url" : "https://invent.kde.org/niccolove/plasma-studio.git",
+          "commit" : "84f1827e0de05daca3a2db58e0a1e2b18580560f",
+          "type" : "git"
+        }
+      ],
+      "post-install" : [
+        "install -d /app/extensions/Plugins"
+      ]
+    }
+  ],
+  "cleanup" : [
+    "/include",
+    "/lib/pkgconfig",
+    "/lib/cmake",
+    "/share/man",
+    "/share/doc",
+    "*.a",
+    "*.la"
+  ],
+  "finish-args" : [
+    "--share=ipc",
+    "--share=network",
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--device=all",
+    "--socket=pulseaudio",
+    "--filesystem=xdg-run/pipewire-0",
+    "--filesystem=home",
+    "--filesystem=/run/media",
+    "--filesystem=/media",
+    "--filesystem=/mnt"
+  ],
+  "add-extensions" : {
+    "org.freedesktop.LinuxAudio.Plugins" : {
+      "directory" : "extensions/Plugins",
+      "add-ld-path" : "lib",
+      "merge-dirs" : "vst3;lv2;ladspa;clap;vst",
+      "no-autodownload" : true,
+      "version" : "25.08"
+    }
+  },
+  "source-date-epoch" : 1796935173
+}

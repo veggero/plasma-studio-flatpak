@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting progress
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// How far through something long the node has got, read only: -1 is not
+// running, and then the row asks to be left out altogether.
+SettingRow {
+    id: root
+
+    readonly property real value: Number(sourceValue ?? -1)
+    readonly property bool running: root.value >= 0
+    readonly property bool idle: !root.running
+
+    ProgressBar {
+        Layout.fillWidth: true
+        from: 0
+        to: 1
+        value: root.running ? root.value : 0
+    }
+
+    // Fixed to the widest thing it says, so the bar does not resize as "9%" becomes "10%".
+    Label {
+        text: Math.round(Math.max(0, root.value) * 100) + "%"
+        font: Studio.SettingStyle.font
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+        Layout.preferredWidth: percentMetrics.advanceWidth
+        horizontalAlignment: Text.AlignRight
+    }
+
+    TextMetrics {
+        id: percentMetrics
+        font: Studio.SettingStyle.font
+        text: "100%"
+    }
+}

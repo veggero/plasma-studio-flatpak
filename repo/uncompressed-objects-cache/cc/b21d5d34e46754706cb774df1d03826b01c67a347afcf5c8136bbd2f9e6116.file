@@ -1,0 +1,80 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Noise Reduction
+ * @description Removes sensor and compression noise while keeping edges and texture.
+ * @keywords denoise grain cleanup
+ * @typedef {Effect} NoiseReduction
+ * @category Graphical Effects
+ * @icon noisereduction
+ * @weight 94
+ * @group Detail
+ * @param {slider<0,100>} luminance - Luminance
+ * @param {slider<0,100>} detail - Detail
+ * @param {slider<0,100>} color - Color
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    // How much luminance noise is taken out; 40 suits a high-ISO photo.
+    property real luminance: 40
+    // How much of the finest luminance texture is spared.
+    property real detail: 50
+    // How much colour noise is taken out.
+    property real color: 50
+
+    // The deviation of the finest scale's noise taken out, in encoded values.
+    readonly property real lumaNoise: 0.1 * Math.pow(luminance / 100, 2)
+    readonly property real colorNoise: 0.1 * Math.pow(color / 100, 2)
+    readonly property real keep: detail / 100
+    readonly property bool denoising: lumaNoise > 0 || colorNoise > 0
+
+    // Five scales, each twice as wide as the one before: 2 * (1 + 2 + 4 + 8 + 16) pixels.
+    sourcePadding: 62
+    sourcePadsWithin: true
+
+    readonly property size workSize: root.source.textureSize
+    readonly property int levelFormat: root.bitDepth > 16 ? ShaderEffectSource.RGBA32F : ShaderEffectSource.RGBA16F
+
+    // One scale at the picture's own resolution, drawn only into its `output`.
+    component Level: ShaderEffect {
+        id: pass
+        required property int level
+        required property Item source
+        // The noise left at this scale, a share of the finest scale's: how unlike two neighbours may be and still be averaged.
+        readonly property real lumaSpread: [1.098, 0.6, 0.6, 0.6, 0.6][level]
+        readonly property real colorSpread: [1.635, 1.294, 0.821, 0.6, 0.6][level]
+        readonly property vector2d tap: Qt.vector2d(root.texelSize.x * (1 << level), root.texelSize.y * (1 << level))
+        readonly property real reachY: 4 * Math.max(root.lumaNoise, 1e-4) * lumaSpread
+        readonly property real reachYC: 4 * Math.max(root.lumaNoise, root.colorNoise, 1e-4) * lumaSpread
+        readonly property real reachC: 4 * Math.max(root.colorNoise, 1e-4) * colorSpread
+        width: root.workSize.width
+        height: root.workSize.height
+        blending: false
+        fragmentShader: "qrc:/shaders/denoiselevel.frag.qsb"
+        readonly property var output: ShaderEffectSource {
+            sourceItem: pass
+            hideSource: true
+            visible: false
+            live: root.denoising
+            format: root.levelFormat
+            textureSize: root.workSize
+        }
+    }
+    Level { id: scale1; level: 0; source: root.source }
+    Level { id: scale2; level: 1; source: scale1.output }
+    Level { id: scale3; level: 2; source: scale2.output }
+    Level { id: scale4; level: 3; source: scale3.output }
+    Level { id: scale5; level: 4; source: scale4.output }
+    readonly property var level1: scale1.output
+    readonly property var level2: scale2.output
+    readonly property var level3: scale3.output
+    readonly property var level4: scale4.output
+    readonly property var level5: scale5.output
+
+    fragmentShader: "qrc:/shaders/noisereduction.frag.qsb"
+}

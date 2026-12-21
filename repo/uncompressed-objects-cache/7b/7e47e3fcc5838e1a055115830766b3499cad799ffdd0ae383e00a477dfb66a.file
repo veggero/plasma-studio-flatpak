@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Texture Pattern
+ * @description Abstract base for the procedural textures - a fragment shader filling the box you drew, moving with the document's time.
+ * @typedef {Placeable} TexturePattern
+ * @hide fillColor
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Placeable {
+    id: root
+
+    path: `M 0,0 L ${drawnWidth},0 L ${drawnWidth},${drawnHeight} L 0,${drawnHeight} Z`
+    fillColor: "transparent"
+    // Smooth patterns are drawn at the working precision, or they band once graded.
+    bitDepth: Studio.RenderPrecision.effectDepth
+
+    property real animationSpeed: 0
+    property bool animated: root.animationSpeed !== 0
+    // Seconds of the document's time, at the speed: a preview, an export and
+    // a second export of the same frame show the same pattern.
+    readonly property real patternSeconds: root.animated ? root.timestamp / 1000 * root.animationSpeed : 0
+
+    // The shader over the whole box, positioned like Path's Shape: the local
+    // origin is the bounding-box corner.
+    component Frame: ShaderEffect {
+        x: -root.x
+        y: -root.y
+        width: root.width
+        height: root.height
+        property vector2d texSize: Qt.vector2d(root.width, root.height)
+    }
+}

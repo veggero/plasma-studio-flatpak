@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtQuick
+
+// What the last press on a clip picked, in the timeline or the audio editor,
+// which share one document's selection while each keeps a view of its own.
+// A clip's top node is an effect once it has a fade, a level or a silence:
+// picked by a press on the clip, it stands for the clip, where the same node
+// picked anywhere else (its section in the sidebar, or just added) stands for
+// the effect alone.
+QtObject {
+    id: picks
+
+    property var manager: null
+    property var nodes: []
+
+    // The manager's selection, as a press on a clip left it.
+    function record(manager) {
+        picks.manager = manager
+        picks.nodes = manager.selectedNodes
+    }
+    // Whether `manager`'s selection is still what a press on a clip picked.
+    function holds(manager) {
+        const picked = manager.selectedNodes
+        return picks.manager === manager && picked.length > 0 && picked.length === picks.nodes.length
+            && picked.every(n => picks.nodes.indexOf(n) >= 0)
+    }
+    // Let go once the selection has moved on: a turn later, as an edit may
+    // pick a node in passing and put the selection back.
+    function recheck(manager) {
+        Qt.callLater(() => { if (picks.manager === manager && !picks.holds(manager)) { picks.manager = null; picks.nodes = [] } })
+    }
+}

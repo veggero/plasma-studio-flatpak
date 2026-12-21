@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Crop
+ * @description Cuts the frame down to a rectangle.
+ * @keywords trim edges cut reframe straighten level horizon tilt aspect ratio
+ * @typedef {InheritElement} Crop
+ * @category Position and Geometry
+ * @icon transform-crop
+ * @weight 60
+ * @param {number} cropX - Crop position X
+ * @param {number} cropY - Crop position Y
+ * @param {number} cropWidth - Crop width
+ * @param {number} cropHeight - Crop height
+ * @param {widget} aspectControl - Aspect
+ * @param {slider<-45,45>} straighten - Straighten
+ * @unit straighten °
+ * @internal {string} aspect - Aspect
+ */
+import QtQuick
+import Studio
+
+InheritElement {
+    id: root
+
+    property real cropX: 0
+    property real cropY: 0
+    property real cropWidth: target ? target.width : 0
+    property real cropHeight: target ? target.height : 0
+    // The shape of the part kept: Free, Original (the target's own) or a width:height ratio such as 16:9.
+    property string aspect: "Free"
+    // Degrees the picture turns about its middle; the part kept shrinks about its own to stay inside it.
+    property real straighten: 0
+
+    readonly property real aspectRatio: CropMath.ratio(aspect, target?.width ?? 0, target?.height ?? 0)
+    // The part kept, in the target's pixels: the crop box at its aspect, inside the turned picture.
+    readonly property rect kept: CropMath.keptBox(Qt.rect(cropX, cropY, cropWidth, cropHeight), target?.width ?? 0, target?.height ?? 0,
+                                                  aspectRatio, straighten)
+    readonly property bool turned: !!target && !bypassed && straighten % 360 !== 0
+
+    // Bypassed, the whole target shows through.
+    x: (target?.x ?? 0) + (bypassed ? 0 : kept.x)
+    y: (target?.y ?? 0) + (bypassed ? 0 : kept.y)
+    width: bypassed ? (target?.width ?? 0) : kept.width
+    height: bypassed ? (target?.height ?? 0) : kept.height
+    clip: turned
+
+    // A shape's outline turned and cut down with its picture.
+    path: !target || !target.path ? "" : bypassed ? target.path
+        : SvgHelper.clippedPath(turned ? SvgHelper.transformPath4x4(target.path, turnMatrix) : target.path, Qt.rect(x, y, width, height))
+    // The turn about the target's middle, in the coordinates its outline is in.
+    readonly property matrix4x4 turnMatrix: {
+        let m = Qt.matrix4x4(), c = Qt.vector3d((target?.x ?? 0) + (target?.width ?? 0) / 2, (target?.y ?? 0) + (target?.height ?? 0) / 2, 0)
+        m.translate(c)
+        m.rotate(straighten, Qt.vector3d(0, 0, 1))
+        m.translate(c.times(-1))
+        return m
+    }
+
+    TextureHelper {
+        id: helper
+        rootItem: root
+        targetItem: root.target
+        // Turned, it holds as much of the picture as the turn brings into the box.
+        padding: root.turned ? CropMath.turnedReach(root.kept, root.target?.width ?? 0, root.target?.height ?? 0, root.straighten) : 0
+        transform: Rotation {
+            origin.x: (root.target?.width ?? 0) / 2 - root.kept.x - helper.x
+            origin.y: (root.target?.height ?? 0) / 2 - root.kept.y - helper.y
+            angle: root.turned ? root.straighten : 0
+        }
+    }
+}

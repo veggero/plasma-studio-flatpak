@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Mono to Stereo
+ * @description Copies one channel, or both mixed, to each side.
+ * @keywords channels dual duplicate
+ * @typedef {AudioEffect} AudioMonoToStereo
+ * @category Audio Effects
+ * @icon channelmixer
+ * @weight 10
+ * @group Channels
+ * @param {combobox<Sum, Left, Right>} channel - From
+ */
+import Studio
+
+AudioEffect {
+    effectName: "monotostereo"
+
+    property string channel: "Sum"
+}

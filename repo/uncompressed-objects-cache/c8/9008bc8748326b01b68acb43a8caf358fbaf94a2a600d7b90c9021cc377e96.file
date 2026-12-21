@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The wheel and pinch surface under the canvas: a gesture-free Flickable that
+// Kirigami's handler glides, and whose position the camera follows. The canvas
+// has no edges, so the sheet is far larger than any scroll travels, and it is
+// re-centred on the camera whenever anything else moves the camera: a drag, a
+// zoom, a fit, a glide to a card.
+Flickable {
+    id: rail
+
+    required property Studio.GraphCamera camera
+    // Sheet pixels each way from the middle.
+    readonly property real room: 1e6
+    // The canvas point the sheet's middle stands for.
+    property real anchorX: 0
+    property real anchorY: 0
+    // Writing the camera from the sheet, or the sheet from the camera: neither echoes.
+    property bool settling: false
+
+    interactive: false
+    clip: true
+    boundsBehavior: Flickable.StopAtBounds
+    contentWidth: rail.width + 2 * rail.room
+    contentHeight: rail.height + 2 * rail.room
+
+    function recentre() {
+        if (rail.settling) return
+        rail.settling = true
+        rail.anchorX = rail.camera.viewX
+        rail.anchorY = rail.camera.viewY
+        rail.contentX = rail.room
+        rail.contentY = rail.room
+        rail.settling = false
+    }
+    Component.onCompleted: rail.recentre()
+
+    onContentXChanged: if (!rail.settling) {
+        rail.settling = true
+        rail.camera.viewX = rail.anchorX + (rail.contentX - rail.room) / rail.camera.zoom
+        rail.settling = false
+    }
+    onContentYChanged: if (!rail.settling) {
+        rail.settling = true
+        rail.camera.viewY = rail.anchorY + (rail.contentY - rail.room) / rail.camera.zoom
+        rail.settling = false
+    }
+
+    Connections {
+        target: rail.camera
+        function onViewXChanged() { rail.recentre() }
+        function onViewYChanged() { rail.recentre() }
+        function onZoomChanged() { rail.recentre() }
+    }
+
+    Studio.ScrollGestures {
+        flickable: rail
+        shiftPansSideways: true
+        // A mouse notch eases the zoom; a touchpad or a pinch follows the fingers.
+        onZoomRequested: (factor, x, y, notches) => {
+            if (notches !== 0) rail.camera.zoomSmoothly(rail.camera.zoomTarget * Math.pow(1.2, notches), x, y)
+            else rail.camera.zoomAbout(rail.camera.zoom * factor, x, y)
+        }
+    }
+}

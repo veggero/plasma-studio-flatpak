@@ -1,0 +1,71 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// What the user clicked on in the preview: the direct child of the group in
+// scope under a point, asked of the group itself since a laid-out group or a
+// 3D camera places its children somewhere other than their boxes say.
+QtObject {
+    id: resolver
+
+    // The node the preview shows, possibly effects wrapping the group.
+    property var node: null
+    readonly property var groupNode: Studio.SourceChain.firstWith(node, "targets") || node
+    // The group the user has stepped into, or null for the outermost.
+    property var scopeGroup: null
+    readonly property var searchGroup: scopeGroup || groupNode
+    // When set, the locks it keeps apply.
+    property var manager: null
+
+    // From `node`'s zero-based space into the outermost group's.
+    function toGroupPoint(x, y) {
+        let px = x, py = y
+        for (let n = node; n && n !== groupNode && n.target; n = n.target) {
+            px += n.x - n.target.x
+            py += n.y - n.target.y
+        }
+        return Qt.point(px, py)
+    }
+
+    // Every matrix on the way down from `from` to `goal`, outermost first, or null when there is no way.
+    function placementsBetween(from, goal, depth) {
+        if (!from || depth > 32) return null
+        if (from === goal) return []
+        const own = from.matrix !== undefined && from !== groupNode ? [from.matrix] : []
+        if (from.target) {
+            const sub = resolver.placementsBetween(from.target, goal, depth + 1)
+            if (sub) return own.concat(sub)
+        }
+        for (const t of Array.from(from.targets ?? [])) {
+            const sub = resolver.placementsBetween(t, goal, depth + 1)
+            if (sub) return own.concat(sub)
+        }
+        return null
+    }
+
+    // A locked element is not picked on the canvas.
+    function unlocked(hit) { return hit && resolver.manager && resolver.manager.isLocked(hit) ? null : hit }
+
+    function childAt(x, y) {
+        let g = searchGroup
+        if (!g) return null
+        if (g.targets === undefined) return resolver.unlocked(node ? node.getTargetFromPoint(x, y) : null)
+        let p = toGroupPoint(x, y)
+        // An entered group is placed: undo the transforms between it and the outer group.
+        if (g !== groupNode && groupNode) {
+            for (const placement of resolver.placementsBetween(groupNode, g, 0) || []) {
+                let l = placement.inverted().times(Qt.vector4d(p.x, p.y, 0, 1))
+                p = Qt.point(l.x / l.w, l.y / l.w)
+            }
+            p = Qt.point(p.x + groupNode.x - g.x, p.y + groupNode.y - g.y)
+        }
+        // A group naming itself means its empty backdrop: from inside, a click on nothing.
+        let hit = resolver.unlocked(g.getTargetFromPoint(p.x, p.y))
+        // A timeline lane is seen through to the clip in it, through what is on
+        // the lane; a page's screen to the element on it.
+        if (Studio.SourceChain.seenThrough(hit)) hit = resolver.unlocked(hit.getTargetFromPoint(p.x + g.x - hit.x, p.y + g.y - hit.y))
+        return hit === g ? null : hit
+    }
+}

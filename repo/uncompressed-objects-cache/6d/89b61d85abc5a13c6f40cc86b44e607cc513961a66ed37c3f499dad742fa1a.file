@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Lens Distortion
+ * @description Bends the picture like a wide or fisheye lens, or straightens it.
+ * @keywords fisheye barrel pincushion wide angle undistort
+ * @typedef {Effect} LensDistortion
+ * @category Position and Geometry
+ * @icon lensdistortion
+ * @weight 50
+ * @param {slider<-1,1>} distortion - Distortion
+ * @param {slider<-1,1>} edgeDistortion - Edge distortion
+ * @param {slider<0,1>} centerX - Center X
+ * @param {slider<0,1>} centerY - Center Y
+ * @param {combobox<Fit,Clip,Fill>} edges - Edges
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    // Negative bulges, positive pinches; the edge term acts mostly toward the corners.
+    property real distortion: 0.0
+    property real edgeDistortion: 0.0
+    // The lens's axis, as fractions of the target.
+    property real centerX: 0.5
+    property real centerY: 0.5
+    // Fit: the box follows the bent picture. Clip: the box stays. Fill: it stays, with the picture zoomed to cover it.
+    property string edges: "Fit"
+
+    // The coefficients LensMath bends by, over the distance from the centre in half-diagonals.
+    readonly property real k1: bypassed ? 0 : distortion * 0.5
+    readonly property real k2: bypassed ? 0 : edgeDistortion * 0.5
+    readonly property bool bent: k1 !== 0 || k2 !== 0
+    readonly property real fold: LensMath.foldRadius(k1, k2)
+
+    readonly property real frameW: target ? target.width : 0
+    readonly property real frameH: target ? target.height : 0
+    readonly property vector2d frameSize: Qt.vector2d(frameW, frameH)
+    readonly property vector2d lensCenter: Qt.vector2d(centerX * frameW, centerY * frameH)
+    readonly property real halfDiagonal: Math.max(1e-6, Math.hypot(frameW, frameH) / 2)
+
+    // The box drawn into, in the target's pixels, and the magnification about the centre.
+    readonly property rect bounds: bent && edges === "Fit"
+        ? LensMath.fitBounds(frameW, frameH, lensCenter.x, lensCenter.y, k1, k2) : Qt.rect(0, 0, frameW, frameH)
+    readonly property real zoom: bent && edges === "Fill" ? LensMath.fillZoom(frameW, frameH, lensCenter.x, lensCenter.y, k1, k2) : 1
+    readonly property vector4d lensBox: Qt.vector4d(bounds.x, bounds.y, bounds.width, bounds.height)
+
+    x: (target?.x ?? 0) + bounds.x
+    y: (target?.y ?? 0) + bounds.y
+    width: bounds.width
+    height: bounds.height
+
+    // Bent, a pixel may draw from anywhere in the target, so the texture holds all of it.
+    sourcePadding: bent ? LensMath.reach(renderRect, Qt.rect(-bounds.x, -bounds.y, frameW, frameH)) + 1 : 0
+    fragmentShader: "qrc:/shaders/lensdistortion.frag.qsb"
+}

@@ -1,0 +1,328 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The window's one toolbar: the document's own actions, Add node and the
+// nodes worth one click right now, and the three views of the document. As
+// the window narrows the suggestions give way first; once they are gone, the
+// header's own buttons keep only their icons.
+ToolBar {
+    id: header
+
+    required property var manager
+    required property NodeSuggestions suggestions
+    // The view of the document shown: a View.
+    property int currentGlobalView: 1
+    enum View { Nodes, Preview, Code }
+    // The component armed for draw-to-create, or "".
+    property string activeTool: ""
+    property bool paletteOpen: false
+    // Whether the project has a file, which its versions are kept under.
+    property bool hasFile: false
+    // The Files panel, whose marks and turns of files Undo and Redo take
+    // back in turn with the project's edits while it has the focus.
+    property var files: null
+
+    signal newRequested()
+    signal openRequested()
+    signal saveRequested()
+    signal saveAsRequested()
+    signal saveAsTemplateRequested()
+    signal versionsRequested()
+    signal addNodeRequested()
+    signal settingsRequested(string category)
+    // The welcome screen's page `page` ("learn", "about"), over the project.
+    signal welcomePageRequested(string page)
+    // A suggested node was clicked.
+    signal suggestionActivated(string component, bool combine)
+    // A suggested node was dragged out and dropped somewhere that took it.
+    signal suggestionDropped(string component)
+
+    readonly property alias addButton: addButton
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.Header
+    Kirigami.Theme.inherit: false
+    leftPadding: Kirigami.Units.smallSpacing * 2
+    rightPadding: Kirigami.Units.smallSpacing * 2
+    topPadding: Kirigami.Units.smallSpacing * 1.5
+    bottomPadding: Kirigami.Units.smallSpacing * 1.5
+
+    // Whether the header's own buttons show only their icons, the labelled ones not fitting.
+    readonly property bool iconsOnly: fit.level > 0
+    Studio.WidthFit {
+        id: fit
+        // The suggestions take what is left, so the row needs only its own buttons.
+        needed: row.implicitWidth
+        available: header.availableWidth
+    }
+
+    // Tab reaches the header's buttons; a click leaves the focus in the view.
+    component Action: ToolButton {
+        property string tip
+        display: header.iconsOnly ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+        focusPolicy: Qt.TabFocus
+        // With the label gone its name is in the tooltip.
+        Tip {
+            text: header.iconsOnly && parent.tip !== "" ? "<b>" + parent.text + "</b><br>" + parent.tip : parent.tip
+            visible: parent.hovered && text !== ""
+        }
+    }
+    // Below its button: at the window's top edge a tip opening above is pushed
+    // down over the pointer, which unhovers the button and hides it again.
+    component Tip: ToolTip {
+        y: parent ? parent.height + Kirigami.Units.smallSpacing : 0
+        delay: Kirigami.Units.toolTipDelay
+    }
+    component Divider: Kirigami.Separator {
+        Layout.fillHeight: true
+        Layout.topMargin: Kirigami.Units.smallSpacing
+        Layout.bottomMargin: Kirigami.Units.smallSpacing
+        Layout.leftMargin: Kirigami.Units.smallSpacing
+        Layout.rightMargin: Kirigami.Units.smallSpacing
+    }
+
+    contentItem: RowLayout {
+        id: row
+        spacing: Kirigami.Units.smallSpacing
+
+        Action {
+            objectName: "newButton"
+            icon.name: "document-new"
+            text: i18n("New")
+            tip: Studio.Keymap.tip(i18n("New project"), "document.new")
+            onClicked: header.newRequested()
+        }
+        Action {
+            objectName: "openButton"
+            icon.name: "document-open"
+            text: i18n("Open")
+            tip: Studio.Keymap.tip(i18n("Open a project or a file"), "document.open")
+            onClicked: header.openRequested()
+        }
+        // Save, its arrow beside it holding the other ways to save; a right-click on it too.
+        Row {
+            Action {
+                objectName: "saveButton"
+                icon.name: "document-save"
+                text: i18n("Save")
+                tip: Studio.Keymap.tip(i18n("Save"), "document.save")
+                onClicked: header.saveRequested()
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: saveMenuLoader.load().popup(saveArrow, 0, saveArrow.height)
+                }
+            }
+            ToolButton {
+                id: saveArrow
+                objectName: "saveMenuButton"
+                icon.name: "arrow-down"
+                icon.width: Kirigami.Units.iconSizes.small
+                icon.height: Kirigami.Units.iconSizes.small
+                text: i18n("Other ways to save")
+                display: AbstractButton.IconOnly
+                focusPolicy: Qt.TabFocus
+                down: pressed || (saveMenuLoader.item && saveMenuLoader.item.visible)
+                onClicked: saveMenuLoader.item && saveMenuLoader.item.visible ? saveMenuLoader.item.close() : saveMenuLoader.load().popup(saveArrow, 0, saveArrow.height)
+                Tip {
+                    text: i18nc("%1 Save As and its key", "%1, as a template, or earlier versions", Studio.Keymap.tip(i18n("Save As"), "document.saveAs"))
+                    visible: parent.hovered && !(saveMenuLoader.item && saveMenuLoader.item.visible)
+                }
+                Studio.MenuLoader {
+                    id: saveMenuLoader
+                    sourceComponent: Menu {
+                        id: saveMenu
+                        // Its button's, as made with it: a press on the button is inside it, so the close policy below holds.
+                        parent: saveArrow
+                        // Pressing the arrow again closes it rather than closing and reopening it.
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                        MenuItem {
+                            objectName: "saveAs"
+                            text: i18n("Save As…")
+                            icon.name: "document-save-as"
+                            onTriggered: header.saveAsRequested()
+                        }
+                        MenuItem {
+                            objectName: "saveAsTemplate"
+                            text: i18n("Save as Template…")
+                            icon.name: "document-save-as-template"
+                            onTriggered: header.saveAsTemplateRequested()
+                        }
+                        MenuSeparator {}
+                        MenuItem {
+                            objectName: "versions"
+                            text: header.hasFile ? i18n("Versions…") : i18n("Versions… (save the project first)")
+                            icon.name: "view-history"
+                            enabled: header.hasFile
+                            onTriggered: header.versionsRequested()
+                        }
+                    }
+                }
+            }
+        }
+
+        Divider {}
+
+        Action {
+            objectName: "undoButton"
+            icon.name: "edit-undo"
+            text: i18n("Undo")
+            readonly property var fileEdit: header.files?.nextFileUndo ?? null
+            enabled: header.manager.canUndo || fileEdit !== null
+            tip: enabled ? Studio.Keymap.tip(i18n("Undo %1", fileEdit ? fileEdit.name : header.manager.undoText), "edit.undo") : ""
+            onClicked: fileEdit ? header.files.undoFileEdit() : header.manager.undo()
+        }
+        Action {
+            objectName: "redoButton"
+            icon.name: "edit-redo"
+            text: i18n("Redo")
+            readonly property var fileEdit: header.files?.nextFileRedo ?? null
+            enabled: header.manager.canRedo || fileEdit !== null
+            tip: enabled ? Studio.Keymap.tip(i18n("Redo %1", fileEdit ? fileEdit.name : header.manager.redoText), "edit.redo") : ""
+            onClicked: fileEdit ? header.files.redoFileEdit() : header.manager.redo()
+        }
+
+        Divider {}
+
+        Button {
+            id: addButton
+            objectName: "addNodeButton"
+            icon.name: "list-add"
+            text: i18n("Add node")
+            checkable: true
+            checked: header.paletteOpen
+            focusPolicy: Qt.TabFocus
+            onClicked: header.addNodeRequested()
+            Tip {
+                text: Studio.Keymap.tip(i18n("Add a node"), "node.add")
+                visible: addButton.hovered && !header.paletteOpen
+            }
+            // It opens the palette below it, as a menu button its menu: the
+            // desktop style, which draws the label itself in the background
+            // and gives no room to anything laid beside it, draws the arrow
+            // there too, with room for it. A style that lays the label out
+            // as content has this one after it.
+            Accessible.role: Accessible.ButtonMenu
+            rightPadding: arrow.visible ? arrow.width + arrow.anchors.rightMargin + Kirigami.Units.smallSpacing * 1.5 : leftPadding
+            Kirigami.Icon {
+                id: arrow
+                visible: !!addButton.contentItem
+                anchors.right: parent.right
+                anchors.rightMargin: Kirigami.Units.smallSpacing * 2
+                anchors.verticalCenter: parent.verticalCenter
+                width: Kirigami.Units.iconSizes.small * 0.75
+                height: width
+                source: "arrow-down"
+                opacity: 0.7
+            }
+        }
+
+        // The suggestions, dropping from the end when the window is narrow.
+        Studio.SuggestionStrip {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            suggestions: header.suggestions
+            activeTool: header.activeTool
+            onActivated: (component, combine) => header.suggestionActivated(component, combine)
+            onDropped: (component) => header.suggestionDropped(component)
+        }
+
+        // The three views of the one document.
+        Repeater {
+            model: [
+                { icon: "node", text: i18n("Nodes"), tip: Studio.Keymap.tip(i18n("Nodes view"), "view.nodes") },
+                { icon: "view-preview", text: i18n("Preview"), tip: Studio.Keymap.tip(i18n("Preview view"), "view.preview") },
+                { icon: "code-context", text: i18n("Code"), tip: Studio.Keymap.tip(i18n("Code view"), "view.code") }
+            ]
+            delegate: Action {
+                required property int index
+                required property var modelData
+                objectName: "view_" + index
+                icon.name: modelData.icon
+                text: modelData.text
+                tip: modelData.tip
+                checkable: true
+                checked: header.currentGlobalView === index
+                onClicked: { header.currentGlobalView = index; checked = Qt.binding(() => header.currentGlobalView === index) }
+            }
+        }
+
+        Divider {}
+        ToolButton {
+            objectName: "settingsButton"
+            icon.name: "configure"
+            text: i18n("Settings")
+            display: AbstractButton.IconOnly
+            focusPolicy: Qt.TabFocus
+            onClicked: header.settingsRequested("")
+            Tip {
+                text: Studio.Keymap.tip(i18n("Settings"), "app.settings")
+                visible: parent.hovered
+            }
+        }
+        // What the welcome screen's Learn and About hold, reachable with a project open.
+        ToolButton {
+            id: helpButton
+            objectName: "helpButton"
+            icon.name: "help-contents"
+            text: i18n("Help")
+            display: AbstractButton.IconOnly
+            focusPolicy: Qt.TabFocus
+            down: pressed || (helpMenuLoader.item && helpMenuLoader.item.visible)
+            onClicked: header.toggleHelp()
+            Tip {
+                text: Studio.Keymap.tip(i18n("Help"), "app.help")
+                visible: parent.hovered && !(helpMenuLoader.item && helpMenuLoader.item.visible)
+            }
+            Studio.MenuLoader {
+                id: helpMenuLoader
+                sourceComponent: Menu {
+                    id: helpMenu
+                    // Its button's, as made with it: a press on the button is inside it, so the close policy below holds.
+                    parent: helpButton
+                    objectName: "helpMenu"
+                    readonly property string home: "https://invent.kde.org/niccolove/plasma-studio"
+                    // Pressing the button again closes it rather than closing and reopening it.
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                    MenuItem {
+                        objectName: "helpLearn"
+                        text: i18n("Learn and Examples")
+                        icon.name: "games-hint"
+                        onTriggered: header.welcomePageRequested("learn")
+                    }
+                    MenuItem {
+                        objectName: "helpShortcuts"
+                        text: i18n("Keyboard Shortcuts")
+                        icon.name: "configure-shortcuts"
+                        onTriggered: header.settingsRequested("shortcuts")
+                    }
+                    MenuSeparator {}
+                    MenuItem {
+                        objectName: "helpReport"
+                        text: i18n("Report a Problem")
+                        icon.name: "tools-report-bug"
+                        onTriggered: Qt.openUrlExternally(helpMenu.home + "/-/issues")
+                    }
+                    MenuItem {
+                        objectName: "helpAbout"
+                        text: i18n("About Plasma Studio")
+                        icon.name: "help-about"
+                        onTriggered: header.welcomePageRequested("about")
+                    }
+                }
+            }
+        }
+    }
+
+    // The Help menu under its button, or closed again; what F1 does too.
+    function toggleHelp() {
+        const menu = helpMenuLoader.load()
+        if (menu.visible) menu.close()
+        else menu.popup(helpButton, 0, helpButton.height)
+    }
+}

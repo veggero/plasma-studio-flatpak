@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick3D
+
+// What a 3D Camera's lens does once the scene is drawn: depth of field, glow,
+// exposure, the backdrop and the tone mapping, in that order. The scene leaves
+// its tone mapping to this whenever the camera uses it.
+Effect {
+    id: lens
+
+    // Multiplies the scene's light before it is toned.
+    property real gain: 1
+    // A SceneEnvironment tonemap mode, as a number the shader reads.
+    property real tonemap: SceneEnvironment.TonemapModeLinear
+    // What is behind the scene, in linear light and premultiplied; all zero for nothing.
+    property vector4d backdrop: Qt.vector4d(0, 0, 0, 0)
+
+    property bool focusing: false
+    // How far in front of the camera the picture is sharp.
+    property real focusDistance: 1000
+    // The widest blur, far behind the focus, in percent of the picture's height.
+    property real blurAmount: 1
+    property real orthographic: 0
+
+    property bool glowing: false
+    property real strength: 1
+    // How bright light has to be to glow, in linear light.
+    property real threshold: 1
+    // 0 keeps the glow close to what glows, 1 spreads it as wide as it goes.
+    property real spread: 0.7
+    // Set by each pass of the glow's chain: 1 on the step that picks out the bright light.
+    property real first: 0
+
+    readonly property TextureInput level: TextureInput { texture: Texture {} }
+    readonly property TextureInput glow: TextureInput { texture: Texture {} }
+
+    Shader { id: focusFrag; stage: Shader.Fragment; shader: "qrc:/shaders/3d/lens_focus.frag" }
+    Shader { id: downFrag; stage: Shader.Fragment; shader: "qrc:/shaders/3d/lens_glow_down.frag" }
+    Shader { id: upFrag; stage: Shader.Fragment; shader: "qrc:/shaders/3d/lens_glow_up.frag" }
+    Shader { id: finishFrag; stage: Shader.Fragment; shader: "qrc:/shaders/3d/lens_finish.frag" }
+
+    // Light, so a highlight keeps its strength through the blurs.
+    component Light: Buffer {
+        format: Buffer.RGBA16F
+        textureFilterOperation: Buffer.Linear
+        textureCoordOperation: Buffer.ClampToEdge
+    }
+    Light { id: focused; name: "focused"; sizeMultiplier: 1 }
+    // The glow's chain, each level half the last, and the way back up.
+    Light { id: d1; name: "d1"; sizeMultiplier: 1 / 2 }
+    Light { id: d2; name: "d2"; sizeMultiplier: 1 / 4 }
+    Light { id: d3; name: "d3"; sizeMultiplier: 1 / 8 }
+    Light { id: d4; name: "d4"; sizeMultiplier: 1 / 16 }
+    Light { id: d5; name: "d5"; sizeMultiplier: 1 / 32 }
+    Light { id: u4; name: "u4"; sizeMultiplier: 1 / 16 }
+    Light { id: u3; name: "u3"; sizeMultiplier: 1 / 8 }
+    Light { id: u2; name: "u2"; sizeMultiplier: 1 / 4 }
+    Light { id: u1; name: "u1"; sizeMultiplier: 1 / 2 }
+
+    BufferInput { id: fromFocused; buffer: focused }
+    BufferInput { id: fromD1; buffer: d1 }
+    BufferInput { id: fromD2; buffer: d2 }
+    BufferInput { id: fromD3; buffer: d3 }
+    BufferInput { id: fromD4; buffer: d4 }
+    BufferInput { id: fromD5; buffer: d5 }
+    BufferInput { id: fromU4; buffer: u4 }
+    BufferInput { id: fromU3; buffer: u3 }
+    BufferInput { id: fromU2; buffer: u2 }
+    BufferInput { id: besideD4; buffer: d4; sampler: "level" }
+    BufferInput { id: besideD3; buffer: d3; sampler: "level" }
+    BufferInput { id: besideD2; buffer: d2; sampler: "level" }
+    BufferInput { id: besideD1; buffer: d1; sampler: "level" }
+    BufferInput { id: glowIn; buffer: u1; sampler: "glow" }
+    SetUniformValue { id: firstStep; target: "first"; value: 1 }
+    SetUniformValue { id: laterStep; target: "first"; value: 0 }
+
+    // The picture as it comes out of the focus blur, or straight from the scene.
+    readonly property var sharpened: lens.focusing ? [fromFocused] : []
+
+    Pass { id: focusPass; shaders: [focusFrag]; output: focused }
+    Pass { id: down1; shaders: [downFrag]; output: d1; commands: lens.sharpened.concat([firstStep]) }
+    Pass { id: down2; shaders: [downFrag]; output: d2; commands: [fromD1, laterStep] }
+    Pass { id: down3; shaders: [downFrag]; output: d3; commands: [fromD2, laterStep] }
+    Pass { id: down4; shaders: [downFrag]; output: d4; commands: [fromD3, laterStep] }
+    Pass { id: down5; shaders: [downFrag]; output: d5; commands: [fromD4, laterStep] }
+    Pass { id: up4; shaders: [upFrag]; output: u4; commands: [fromD5, besideD4] }
+    Pass { id: up3; shaders: [upFrag]; output: u3; commands: [fromU4, besideD3] }
+    Pass { id: up2; shaders: [upFrag]; output: u2; commands: [fromU3, besideD2] }
+    Pass { id: up1; shaders: [upFrag]; output: u1; commands: [fromU2, besideD1] }
+    Pass { id: finish; shaders: [finishFrag]; commands: lens.sharpened.concat(lens.glowing ? [glowIn] : []) }
+
+    passes: (focusing ? [focusPass] : [])
+        .concat(glowing ? [down1, down2, down3, down4, down5, up4, up3, up2, up1] : [])
+        .concat([finish])
+}

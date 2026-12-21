@@ -1,0 +1,87 @@
+/**
+ * @edit LinearBlur
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// The ramp of a Linear Blur drawn on the picture: a dashed axis from where the
+// blur starts to where it is strongest. The far handle also swings the angle.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var blurNode: editTarget
+
+    function clamp01(v) { return Math.max(0, Math.min(1, v)) }
+
+    // The shader walks 0..1 across the element along `angle`, through its centre.
+    function axisPoint(p) {
+        let a = blurNode.angle * Math.PI / 180
+        return Qt.point(blurNode.x + blurNode.width * (0.5 + (p - 0.5) * Math.cos(a)),
+                        blurNode.y + blurNode.height * (0.5 + (p - 0.5) * Math.sin(a)))
+    }
+
+    function axisScreen(p) {
+        if (!blurNode) return Qt.point(0, 0)
+        let e = axisPoint(p)
+        return editToScreen(e.x, e.y)
+    }
+
+    // A screen point as the element's 0..1 offsets from its centre.
+    function offsetAt(sx, sy) {
+        let l = tool.editToLocal(sx, sy)
+        return Qt.point((l.x - blurNode.x) / blurNode.width - 0.5, (l.y - blurNode.y) / blurNode.height - 0.5)
+    }
+
+    readonly property point startScreen: axisScreen(blurNode ? blurNode.start : 0)
+    readonly property point endScreen: axisScreen(blurNode ? blurNode.end : 0)
+
+    Studio.OverlayShape {
+        visible: tool.blurNode !== null
+        z: 4
+        ShapePath {
+            strokeColor: palette.highlight
+            strokeWidth: 2
+            strokeStyle: ShapePath.DashLine
+            fillColor: "transparent"
+            startX: tool.startScreen.x
+            startY: tool.startScreen.y
+            PathLine { x: tool.endScreen.x; y: tool.endScreen.y }
+        }
+    }
+
+    // Slides along the current axis, leaving the angle alone.
+    DragHandle {
+        tool: tool
+        visible: tool.blurNode !== null
+        pos: tool.startScreen
+        editText: i18n("Where the Blur Starts")
+        dragged: p => {
+            let d = tool.offsetAt(p.x, p.y)
+            let a = tool.blurNode.angle * Math.PI / 180
+            tool.setProp(tool.blurNode, "start", tool.clamp01(d.x * Math.cos(a) + d.y * Math.sin(a) + 0.5))
+        }
+
+        Rectangle { anchors.centerIn: parent; width: 12; height: 12; radius: width / 2; color: palette.base; border.color: palette.highlight; border.width: 2 }
+    }
+
+    // Swings the axis and sets how far along it the blur reaches full radius.
+    DragHandle {
+        tool: tool
+        visible: tool.blurNode !== null
+        pos: tool.endScreen
+        editText: i18n("Aim the Blur")
+        dragged: p => {
+            let d = tool.offsetAt(p.x, p.y)
+            tool.setProp(tool.blurNode, "angle", Math.atan2(d.y, d.x) * 180 / Math.PI)
+            tool.setProp(tool.blurNode, "end", tool.clamp01(Math.hypot(d.x, d.y) + 0.5))
+        }
+
+        Rectangle { anchors.centerIn: parent; width: 12; height: 12; radius: width / 2; color: palette.highlight; border.color: palette.base; border.width: 2 }
+    }
+}

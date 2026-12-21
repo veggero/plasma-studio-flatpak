@@ -1,0 +1,335 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Video
+ * @description Loads a video file to edit.
+ * @keywords footage clip movie mp4 import
+ * @typedef {Element2D} Video
+ * @category Multimedia
+ * @icon video-x-generic
+ * @weight 100
+ * @param {path} source - File
+ * @param {widget} audioSwitch - Audio
+ * @internal {bool} audio - Sound on
+ * @internal {bool} muted - Muted
+ * @param {widget} proxySwitch - Proxy
+ * @param {widget} hdrSwitch - HDR
+ * @param {widget} turnControl - Turn
+ * @internal {int} turn - Turn
+ * @internal {bool} mirror - Mirror
+ * @internal {real} sequenceRate - Image sequence frame rate
+ * @internal {string} proxy - Proxy file
+ */
+import QtQuick
+import Studio
+
+Element2D {
+    id: root
+
+    // A file that will not play stands in at its size when it was read, else a common one, as a missing one does.
+    width: root.sourceMissing || (root.loadError !== "" && !mediaPlayer.videoWidth) ? root._knownWidth || 1920 : mediaPlayer.videoWidth
+    height: root.sourceMissing || (root.loadError !== "" && !mediaPlayer.videoHeight) ? root._knownHeight || 1080 : mediaPlayer.videoHeight
+    // Its length and size while its file could be read: gone since (a drive
+    // unplugged, its folder renamed), it keeps them, not a stand-in's second,
+    // so the timeline does not close up around it.
+    property int _knownDuration: 0
+    property int _knownWidth: 0
+    property int _knownHeight: 0
+    readonly property bool _read: !root.sourceMissing && root.loadError === ""
+    readonly property int _readDuration: root._read ? mediaPlayer.duration : 0
+    readonly property size _readSize: root._read ? Qt.size(mediaPlayer.videoWidth, mediaPlayer.videoHeight) : Qt.size(0, 0)
+    on_ReadDurationChanged: if (root._readDuration > 0) root._knownDuration = root._readDuration
+    on_ReadSizeChanged: if (root._readSize.width > 0 && root._readSize.height > 0) {
+        root._knownWidth = root._readSize.width
+        root._knownHeight = root._readSize.height
+    }
+    onSourceChanged: {
+        root._knownDuration = 0
+        root._knownWidth = 0
+        root._knownHeight = 0
+    }
+
+    bitDepth: mediaPlayer.mediaBitDepth > 8 ? 16 : 8
+    readonly property int mediaBitDepth: mediaPlayer.mediaBitDepth
+    // The Color Space its file is tagged as, "Rec. 2100 PQ" or "Rec. 2100 HLG";
+    // empty for SDR. Its pictures stay in it until a Color Space converts them.
+    readonly property string hdrSpace: mediaPlayer.mediaTransfer === "PQ" ? "Rec. 2100 PQ"
+                                     : mediaPlayer.mediaTransfer === "HLG" ? "Rec. 2100 HLG" : ""
+
+    property string source
+    // A turn of its file's picture, for a file shot sideways or upside down:
+    // mirrored left to right when `mirror`, then turned `turn` degrees
+    // clockwise, after what the file itself says. Its size turns with it.
+    property int turn: 0
+    property bool mirror: false
+    // Frames a second a numbered run of pictures `source` starts plays at,
+    // kept from when it came in, so a later change of the setting (Settings ›
+    // Media & cache) or another machine's does not re-time it; 0 for a file
+    // that is not a run. A run plays at one rate, its first clip's: one taken
+    // in another's place, or another clip of it, plays at that too.
+    property real sequenceRate: 0
+    readonly property real _runRate: mediaPlayer.runRate
+    on_RunRateChanged: if (root._runRate > 0 && root.sequenceRate !== root._runRate) root.sequenceRate = root._runRate
+
+    readonly property string resolvedSource: MediaResolver.generation >= 0 ? MediaResolver.resolve(root.source, root) : ""
+    readonly property bool sourceMissing: root.source !== "" && root.resolvedSource === ""
+    // Why its file, which is there, gives no video: empty, damaged, not a video; empty while it plays.
+    readonly property string loadError: root.sourceMissing ? "" : mediaPlayer.readError
+
+    // A smaller copy of the footage the preview draws instead, "" to look for
+    // one beside it or among the ones made here. An export, a still and
+    // what measures the drawn picture read the footage itself.
+    property string proxy
+    readonly property ProxyFile proxyFile: ProxyFile {
+        source: root.resolvedSource
+        chosen: root.proxy
+    }
+    readonly property bool proxyShown: Proxies.enabled && root.proxyFile.path !== "" && !root.exactTextureSizing
+
+    property int duration: root.sourceMissing || (root.loadError !== "" && !mediaPlayer.duration) ? root._knownDuration || 1000 : mediaPlayer.duration
+    // How many pictures a second its footage holds.
+    readonly property real frameRate: mediaPlayer.fps
+    // Footage ends where it does.
+    lasting: false
+    property real _prevTimestamp: -1
+    readonly property bool newFrameDrawn: mediaPlayer.newFrameDrawn && (!root._between || nextPlayer.newFrameDrawn)
+    // The time of the picture on show, which trails `timestamp` while its frame
+    // decodes: what follows the picture frame by frame reads this.
+    readonly property real shownTime: mediaPlayer.shownPosition
+    pictureReady: root.sourceMissing || root.loadError !== "" || (mediaPlayer.hasPicture && (!root._between || nextPlayer.hasPicture))
+
+    signal fileLoaded()
+
+    onPlayingChanged: {
+        for (const player of root._players) {
+            if (playing) player.play()
+            else {
+                player.pause()
+                // The paused picture follows scene time even when it is unchanged.
+                player.position = root._timeOf(player)
+            }
+        }
+    }
+
+    // A small forward step while playing is the clock itself. A small backward
+    // one is reversed playback: the player is held paused and told each step,
+    // which it reads backwards.
+    property bool _reversed: false
+    onTimestampChanged: {
+        let step = _prevTimestamp >= 0 ? timestamp - _prevTimestamp : NaN
+        _prevTimestamp = timestamp
+        let reversed = _reversed
+        for (const player of root._players) reversed = root._follow(player, root._timeOf(player), step)
+        _reversed = reversed
+    }
+    function _follow(player, time, step) {
+        if (playing && step >= 0 && step < 300) {
+            if (_reversed) player.play()
+            player.followClock(time)
+            return false
+        }
+        if (timestamp < 0 || (duration > 0 && timestamp > duration)) return _reversed
+        player.position = time
+        const reversed = playing && step < 0 && step > -300
+        if (playing && !reversed) {
+            player.play()
+            player.followClock(time)
+        } else if (reversed) player.pause()
+        return reversed
+    }
+
+    // Slowed under a time node asking for it, the times between two frames
+    // are drawn from both: a second player shows the frame after the one on
+    // show, and the picture is worked out from the two.
+    readonly property bool _between: root.betweenFrames !== TimedElement.RepeatFrames && !root.sourceMissing
+                                     && root.resolvedSource !== "" && root.frameRate > 0
+    readonly property bool _flow: root._between && root.betweenFrames === TimedElement.OpticalFlow
+    readonly property var _players: root._between ? [mediaPlayer, nextPlayer] : [mediaPlayer]
+    readonly property real _frameMs: root.frameRate > 0 ? 1000 / root.frameRate : 0
+    // The frame the playhead is in, counted from the footage's first, and how far it is through it.
+    readonly property real _frameAt: root._frameMs > 0 ? Math.floor(Math.max(0, root.timestamp) / root._frameMs + 1e-4) : 0
+    // Nothing of the next frame until it is the one on show there: a picture
+    // still decoding is another frame, which would be blended or followed as if it were next.
+    readonly property bool _nextShown: root.exactTextureSizing || Math.abs(nextPlayer.shownPosition - root._nextTime) < root._frameMs / 2
+    readonly property real _progress: root._frameMs > 0 && (root._frameAt + 1) * root._frameMs < root.duration && root._nextShown
+                                      ? Math.min(1, Math.max(0, root.timestamp / root._frameMs - root._frameAt)) : 0
+    // The middle of the frame after the one `time` is in, or of the last one
+    // past it. Worked out afresh for the handlers below: one of
+    // timestampChanged runs before the bindings that follow the playhead, and
+    // _nextTime would send the second player after the time before.
+    function _nextTimeAt(time) {
+        const ms = root.frameRate > 0 ? 1000 / root.frameRate : 0
+        const frame = ms > 0 ? Math.floor(Math.max(0, time) / ms + 1e-4) : 0
+        return Math.min((frame + 1.5) * ms, root.duration - ms / 2)
+    }
+    readonly property real _nextTime: root._nextTimeAt(root.timestamp)
+    function _timeOf(player) { return player === nextPlayer ? root._nextTimeAt(root.timestamp) : root.timestamp }
+    on_BetweenChanged: {
+        if (!root._between) {
+            // A player left playing counts as playing for every other one.
+            nextPlayer.pause()
+            return
+        }
+        nextPlayer.position = root._nextTimeAt(root.timestamp)
+        if (root.playing) {
+            nextPlayer.play()
+            nextPlayer.followClock(root._nextTimeAt(root.timestamp))
+        }
+    }
+
+    VideoPlayer {
+        id: mediaPlayer
+        objectName: "videoPlayer"
+        anchors.fill: parent
+        sequenceRate: root.sequenceRate
+        source: root.resolvedSource
+        pictureSource: root.proxyShown ? root.proxyFile.path : ""
+        turn: root.turn
+        mirror: root.mirror
+        // The decoder keeps the picture's shape inside its surface, so it sizes the surface from what is asked.
+        demand: Qt.size(root.textureWidth, root.textureHeight)
+        painted: root.painters.length > 0
+        exactSizing: root.exactTextureSizing
+        opacity: root.timestamp >= 0 && root.timestamp <= root.duration ? 1 : 0
+        speed: root.speed
+        onFileLoaded: root.fileLoaded()
+    }
+
+    // The frame after the one on show; the export finds it by its name and waits for it too.
+    VideoPlayer {
+        id: nextPlayer
+        objectName: "videoPlayer"
+        anchors.fill: parent
+        sequenceRate: root.sequenceRate
+        source: root._between ? root.resolvedSource : ""
+        pictureSource: root._between ? mediaPlayer.pictureSource : ""
+        turn: root.turn
+        mirror: root.mirror
+        demand: Qt.size(root.textureWidth, root.textureHeight)
+        painted: root.painters.length > 0
+        exactSizing: root.exactTextureSizing
+        opacity: mediaPlayer.opacity
+        speed: root.speed
+        reportsFailures: false
+        visible: root._between
+    }
+
+    // What the two players draw, as textures, at the size the picture is drawn at.
+    readonly property size _pictureSize: Qt.size(Math.max(1, Math.round(root.textureWidth || root.width)),
+                                                 Math.max(1, Math.round(root.textureHeight || root.height)))
+    readonly property int _pictureFormat: root.bitDepth > 8 ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
+    // Optical flow's motion estimate, worked out on a pyramid of the two
+    // frames' luma at most 512 px across, coarse to fine, every level a pass
+    // drawn only into its texture.
+    readonly property real _flowScale: Math.min(1, 512 / Math.max(root._pictureSize.width, root._pictureSize.height))
+    function _levelSize(level) {
+        const scale = root._flowScale / Math.pow(2, level)
+        return Qt.size(Math.max(1, Math.round(root._pictureSize.width * scale)), Math.max(1, Math.round(root._pictureSize.height * scale)))
+    }
+    component FlowPass: ShaderEffect {
+        id: pass
+        required property size workSize
+        readonly property vector2d texel: Qt.vector2d(1 / workSize.width, 1 / workSize.height)
+        width: workSize.width
+        height: workSize.height
+        visible: root._flow
+        blending: false
+        readonly property var output: ShaderEffectSource {
+            sourceItem: pass
+            hideSource: true
+            visible: false
+            live: root._flow
+            format: ShaderEffectSource.RGBA16F
+            textureSize: pass.workSize
+            wrapMode: ShaderEffectSource.ClampToEdge
+        }
+    }
+    component Level: FlowPass {
+        required property int stage
+        required property var finer
+        required property var frameA
+        required property var frameB
+        fragmentShader: "qrc:/shaders/flowpyramid.frag.qsb"
+    }
+    component Step: FlowPass {
+        required property var level
+        // The estimate it starts from; the coarsest level's starts from no motion.
+        required property var coarser
+        property bool coarsest: false
+        readonly property int hasCoarser: coarsest ? 0 : 1
+        fragmentShader: "qrc:/shaders/flowstep.frag.qsb"
+    }
+    // The passes run only while the times between frames are drawn.
+    Loader {
+        anchors.fill: parent
+        active: root._between
+        sourceComponent: Item {
+            ShaderEffectSource {
+                id: shownFrame
+                sourceItem: root._between ? mediaPlayer : null
+                hideSource: true
+                visible: false
+                textureSize: root._pictureSize
+                format: root._pictureFormat
+                // The pyramid's first level averages up to four texels each way of these.
+                mipmap: root._flow && root._flowScale < 0.25
+            }
+            ShaderEffectSource {
+                id: nextFrame
+                sourceItem: root._between ? nextPlayer : null
+                hideSource: true
+                visible: false
+                textureSize: root._pictureSize
+                format: root._pictureFormat
+                // The pyramid's first level averages up to four texels each way of these.
+                mipmap: root._flow && root._flowScale < 0.25
+            }
+
+            Level { id: level0; workSize: root._levelSize(0); stage: 0; finer: shownFrame; frameA: shownFrame; frameB: nextFrame }
+            Level { id: level1; workSize: root._levelSize(1); stage: 1; finer: level0.output; frameA: shownFrame; frameB: nextFrame }
+            Level { id: level2; workSize: root._levelSize(2); stage: 1; finer: level1.output; frameA: shownFrame; frameB: nextFrame }
+            Level { id: level3; workSize: root._levelSize(3); stage: 1; finer: level2.output; frameA: shownFrame; frameB: nextFrame }
+            Level { id: level4; workSize: root._levelSize(4); stage: 1; finer: level3.output; frameA: shownFrame; frameB: nextFrame }
+            Step { id: step4; workSize: level4.workSize; level: level4.output; coarser: level4.output; coarsest: true }
+            Step { id: step3; workSize: level3.workSize; level: level3.output; coarser: step4.output }
+            Step { id: step2; workSize: level2.workSize; level: level2.output; coarser: step3.output }
+            Step { id: step1; workSize: level1.workSize; level: level1.output; coarser: step2.output }
+            Step { id: step0; workSize: level0.workSize; level: level0.output; coarser: step1.output }
+            Step { id: refined; workSize: level0.workSize; level: level0.output; coarser: step0.output }
+
+            ShaderEffect {
+                anchors.fill: parent
+                visible: root._between
+                readonly property var frameA: shownFrame
+                readonly property var frameB: nextFrame
+                readonly property var flow: root._flow ? refined.output : shownFrame
+                readonly property real progress: root._progress
+                readonly property int motion: root._flow ? 1 : 0
+                readonly property vector2d flowTexel: refined.texel
+                fragmentShader: "qrc:/shaders/betweenframes.frag.qsb"
+            }
+        }
+    }
+
+    MissingMedia {
+        objectName: "missingMedia"
+        anchors.fill: parent
+        source: root.source
+        visible: root.sourceMissing || root.loadError !== ""
+    }
+
+    // Whether the file's own sound plays: false leaves it out of the mix, as the Audio switch does.
+    property bool audio: true
+    // Out of the mix, every clip of it, the export included, its sound still
+    // there to draw and unmute: a file's M in the audio editor, as on an Audio.
+    property bool muted: false
+    readonly property real volume: root.muted ? 0 : 1
+    audioPart: mediaPlayer.hasAudio && root.audio ? sourceAudio : null
+
+    MiniAudioNode {
+        id: sourceAudio
+        effectName: "source"
+        uri: MediaResolver.generation >= 0 ? MediaResolver.uriFor(root.source, root) : ""
+    }
+}

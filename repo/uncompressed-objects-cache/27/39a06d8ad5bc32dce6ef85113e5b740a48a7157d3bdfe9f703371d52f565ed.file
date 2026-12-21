@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Gradient Noise
+ * @description Soft clouds blending two colors.
+ * @keywords perlin clouds pattern
+ * @typedef {TexturePattern} GradientNoise
+ * @category Multimedia
+ * @icon weather-many-clouds
+ * @weight 68
+ * @group Texture
+ * @param {color} colorA - First color
+ * @param {color} colorB - Second color
+ * @param {number} noiseScale - Detail
+ * @param {number} seed - Seed
+ * @param {slider<0,10>} animationSpeed - Drift speed
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.TexturePattern {
+    id: root
+
+    property string colorA: "white"
+    property string colorB: "black"
+    property real noiseScale: 8
+    property real seed: 0
+
+    readonly property real driftX: root.patternSeconds * 0.5
+    readonly property real driftY: root.patternSeconds * 0.31
+
+    Studio.TexturePattern.Frame {
+
+        property color colorA: root.colorA
+        property color colorB: root.colorB
+        property real noiseScale: Math.max(0.0001, root.noiseScale)
+        property real seed: root.seed
+        property vector2d driftWhole: Qt.vector2d(Math.floor(root.driftX), Math.floor(root.driftY))
+        property vector2d driftFraction: Qt.vector2d(root.driftX - Math.floor(root.driftX),
+                                                     root.driftY - Math.floor(root.driftY))
+
+        vertexShader: "qrc:/shaders/tex_hash.vert.qsb"
+        fragmentShader: "qrc:/shaders/tex_gradientnoise.frag.qsb"
+    }
+}

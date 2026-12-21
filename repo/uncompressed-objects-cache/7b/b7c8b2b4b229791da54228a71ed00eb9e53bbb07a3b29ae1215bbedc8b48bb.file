@@ -1,0 +1,38 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Polygon
+ * @description A regular polygon filling the box you draw.
+ * @keywords triangle hexagon star shape
+ * @typedef {Placeable} Polygon
+ * @category Vector Graphics
+ * @icon draw-polygon
+ * @weight 88
+ * @group Shape
+ * @param {number<3>} sides - Sides
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Placeable {
+    property int sides: 5
+
+    path: {
+        if (sides < 3) return "";
+        let cx = drawnWidth / 2;
+        let cy = drawnHeight / 2;
+        let rx = drawnWidth / 2;
+        let ry = drawnHeight / 2;
+        let p = "";
+
+        for (let i = 0; i < sides; i++) {
+            let angle = (i * 2 * Math.PI / sides) - (Math.PI / 2);
+            let x = cx + rx * Math.cos(angle);
+            let y = cy + ry * Math.sin(angle);
+            p += (i === 0 ? "M " : " L ") + x + " " + y;
+        }
+        p += " Z";
+        return p;
+    }
+}

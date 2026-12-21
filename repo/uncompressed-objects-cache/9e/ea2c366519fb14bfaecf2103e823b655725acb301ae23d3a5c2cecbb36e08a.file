@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import Studio as Studio
+import StudioEditor as Studio
+
+// A ruler's context menu, for the instant it was opened on: the in and out
+// marks and a marker there, on a frame.
+Menu {
+    id: rulerMenu
+
+    required property Studio.TimelineMarkers markers
+    required property Studio.NodeManager manager
+    required property real frameStep
+    property real time: 0
+
+    function openAt(time) {
+        time = Math.max(0, time)
+        rulerMenu.time = rulerMenu.frameStep > 0 ? Math.round(time / rulerMenu.frameStep) * rulerMenu.frameStep : time
+        popup()
+    }
+
+    MenuItem {
+        objectName: "rulerSetIn"
+        text: i18n("Set In Here")
+        icon.name: "align-horizontal-left-to-anchor"
+        onTriggered: rulerMenu.markers.markInAt(rulerMenu.manager, rulerMenu.time)
+    }
+    MenuItem {
+        objectName: "rulerSetOut"
+        text: i18n("Set Out Here")
+        icon.name: "align-horizontal-right-to-anchor"
+        onTriggered: rulerMenu.markers.markOutAt(rulerMenu.manager, rulerMenu.time)
+    }
+    MenuItem {
+        text: i18n("Clear In and Out")
+        icon.name: "edit-clear"
+        enabled: rulerMenu.markers.markIn >= 0 || rulerMenu.markers.markOut >= 0
+        onTriggered: rulerMenu.markers.writeMarks(rulerMenu.manager, -1, -1)
+    }
+    MenuSeparator {}
+    MenuItem {
+        objectName: "rulerAddMarker"
+        text: i18n("Add Marker Here")
+        icon.name: "bookmark-new"
+        onTriggered: rulerMenu.markers.addAt(rulerMenu.manager, rulerMenu.time)
+    }
+}

@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Layout Group
+ * @description Base for the layouts that place every copy themselves, for the arrangements a QtQuick positioner cannot express.
+ * @typedef {BaseGroup} LayoutGroup
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.BaseGroup {
+    id: root
+
+    // One painted copy per entry, in paint order, as LayoutPlacement spells
+    // them: { i, x, y, angle, scale }. Subclasses compute it.
+    property var placements: []
+
+    // Each target's size as { w, h }, in `targets` order.
+    readonly property var sizes: Array.from(root.targets)
+        .map(t => ({ w: t ? t.width : 0, h: t ? t.height : 0 }))
+
+    // The largest target either way, for defaults that want to clear one.
+    readonly property real cellWidth: Math.max(0, ...root.sizes.map(s => s.w))
+    readonly property real cellHeight: Math.max(0, ...root.sizes.map(s => s.h))
+
+    // Everything the copies cover. `x`/`y` stay BaseGroup's.
+    readonly property rect contentBox: Studio.LayoutPlacement.box(root.placements, root.sizes)
+
+    width: contentBox.width
+    height: contentBox.height
+
+    // A target the playhead is outside is laid out but not painted, so it cannot be hit.
+    function getTargetFromPoint(x, y) {
+        for (let k = root.placements.length - 1; k >= 0; --k) {
+            let p = root.placements[k]
+            let t = root.targets[p.i]
+            if (!t || !elementIsPlaying(t) || !shows(t)) continue
+            let l = Studio.LayoutPlacement.unplace(p, root.sizes[p.i],
+                                                   x + root.contentBox.x, y + root.contentBox.y)
+            if (l && t.getTargetFromPoint(l.x, l.y)) return t
+        }
+        return null
+    }
+
+    // One texture per target, shared by every copy of it. Faint rather than
+    // invisible, since Qt culls a fully transparent item.
+    Repeater {
+        id: sources
+        model: root.targets
+
+        Studio.LayoutCopy {
+            required property var modelData
+            rootItem: root
+            targetItem: modelData
+            opacity: 0.001
+        }
+    }
+
+    // Where each copy goes: position and turn only, drawing nothing. The
+    // compositor takes the picture from the shared texture beside it. One
+    // spot per placement, kept while their number holds: a moving layout
+    // moves its spots rather than making them anew each frame.
+    Item {
+        id: spots
+        Repeater {
+            id: spotRepeater
+            model: root.placements.length
+
+            Item {
+                id: spot
+                required property int index
+                readonly property var place: root.placements[index]
+                readonly property int targetIndex: place.i
+                readonly property Item t: root.targets[targetIndex] ?? null
+                x: place.x - root.contentBox.x
+                y: place.y - root.contentBox.y
+                width: t ? t.width : 0
+                height: t ? t.height : 0
+                transform: [
+                    Scale {
+                        origin.x: spot.width / 2; origin.y: spot.height / 2
+                        xScale: spot.place.scale; yScale: spot.place.scale
+                    },
+                    Rotation {
+                        origin.x: spot.width / 2; origin.y: spot.height / 2
+                        angle: spot.place.angle
+                    }
+                ]
+            }
+        }
+    }
+
+    // Every copy through the one compositor, in placement order.
+    // `sources.count` re-aims the textures across a target list rewrite.
+    Studio.BlendCompositor {
+        anchors.fill: parent
+
+        readonly property var spotItems: spots.children.length >= 0 ? Array.from({ length: spotRepeater.count }, (_, k) => spotRepeater.itemAt(k)).filter(s => s) : []
+        readonly property var copyOf: spotItems.map(s => sources.count >= 0 ? sources.itemAt(s.targetIndex) : null)
+
+        layers: spotItems
+        sources: copyOf
+        modes: spotItems.map(s => s.t && s.t.blendMode !== undefined ? s.t.blendMode : "normal")
+        opacities: spotItems.map(s => s.t && s.t.blendOpacity !== undefined ? s.t.blendOpacity : 1)
+        visibles: spotItems.map(s => s.t ? root.elementIsPlaying(s.t) && root.shows(s.t) : 0)
+        density: root.width > 0 ? root.textureWidth / root.width : 1
+        bitDepth: root.bitDepth
+        exactSize: root.exactTextureSizing
+    }
+}

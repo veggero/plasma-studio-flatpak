@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// The drag handle the editor modules share: a 26px press target at a screen
+// point whose drag runs `dragged(pointInTool, modifiers)` through the tool's
+// coalesced drag slot, inside a gesture named `editText`. `began` is handed
+// the point pressed, in the tool's pixels, which a drag is measured from.
+Item {
+    id: handle
+
+    required property var tool
+    required property point pos
+    required property string editText
+    property var dragged: null
+    property var began: null
+    property var ended: null
+    property bool verticalOnly: false
+
+    width: 26
+    height: 26
+    z: 10
+    x: Math.round(pos.x - width / 2)
+    y: Math.round(pos.y - height / 2)
+
+    DragHandler {
+        target: null
+        xAxis.enabled: !handle.verticalOnly
+        // A handle sits over the selection's own drag body, so it has to be
+        // able to take the drag from it.
+        grabPermissions: PointerHandler.CanTakeOverFromHandlersOfSameType | PointerHandler.CanTakeOverFromItems
+
+        onActiveChanged: {
+            handle.tool.setInteracting(active)
+            if (active) {
+                handle.tool.beginEdit(handle.editText)
+                if (handle.began) handle.began(handle.mapToItem(handle.tool, centroid.pressPosition.x, centroid.pressPosition.y))
+            } else {
+                // The last move, still waiting for a frame, lands before the drag closes.
+                handle.tool.flushDrag()
+                if (handle.ended) handle.ended()
+                handle.tool.endEdit()
+            }
+        }
+
+        onTranslationChanged: {
+            if (!active || !handle.dragged) return
+            let p = handle.mapToItem(handle.tool, centroid.position.x, centroid.position.y)
+            let mods = centroid.modifiers
+            handle.tool.scheduleDrag(() => handle.dragged(p, mods))
+        }
+    }
+}

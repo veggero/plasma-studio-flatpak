@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// What is picked in the timeline. A clip is selected when anything in its
+// chain is, and so are the clips linked to it - unless the selection was made
+// with Alt, to work on one of them alone. The manager holds only the clips
+// picked, so the sidebar shows the one that was clicked. A lane can be picked
+// by its header instead, for its effects and volume in the sidebar.
+QtObject {
+    id: selection
+
+    required property Studio.NodeManager manager
+    required property Studio.TimelineTracks tracks
+    // What takes the keys once a lane is picked.
+    required property Item keysTo
+
+    property bool alone: false
+    property bool selecting: false
+    // The clips picked themselves, without those linked to them.
+    readonly property var picked: {
+        // Asked again whenever the clips change (laneCount is notified with them, and cheaper to read).
+        if (selection.tracks.laneCount < 0) return []
+        return selection.tracks.refsHolding(selection.manager.selectedNodes)
+    }
+    readonly property var refs: selection.alone ? selection.picked : selection.tracks.linkedRefs(selection.picked)
+    readonly property var clip: selection.refs.length ? selection.tracks.clipFor(selection.refs[0]) : null
+    function isSelected(ref) { return selection.refs.indexOf(ref) >= 0 }
+    // Where a Shift-click range starts.
+    property var anchorRef: null
+    // From the first selected clip to the end of the last, or null.
+    readonly property var span: {
+        let picked = selection.tracks.clips.filter(c => selection.refs.indexOf(c.targetRef) >= 0)
+        return picked.length ? { from: Math.min(...picked.map(c => c.start)), to: Math.max(...picked.map(c => c.end)) } : null
+    }
+
+    // A clip is selected with the clips linked to it, unless `alone` (Alt held).
+    function select(refs, add, alone) {
+        selection.selecting = true
+        if (!add) selection.alone = !!alone
+        selection.manager.selectNodes(refs, add)
+        Studio.LanePicks.record(selection.manager)
+        selection.selecting = false
+        if (!add || !selection.anchorRef) selection.anchorRef = refs.length ? refs[0] : null
+    }
+    // Ctrl-click: the clip - and the clips linked to it - in or out of the selection.
+    function toggle(ref, alone) {
+        let held = selection.tracks.refsHolding(selection.manager.selectedNodes)
+        let set = alone || selection.alone ? [ref] : selection.tracks.linkedRefs([ref])
+        selection.selecting = true
+        if (selection.isSelected(ref)) selection.manager.selectNodes(held.filter(r => set.indexOf(r) < 0), false)
+        else selection.manager.selectNodes([ref], true)
+        Studio.LanePicks.record(selection.manager)
+        selection.selecting = false
+        selection.anchorRef = ref
+    }
+    // A press on a clip, the same in the timeline and the audio editor: Shift
+    // picks everything from the anchor clip to it, across the lanes between,
+    // Ctrl takes it in or out, a plain press picks it unless it already is, so
+    // the selection drags whole. `alone` (Alt) works on it without its links.
+    // Answers whether it was picked before.
+    function pick(ref, modifiers, alone) {
+        const was = selection.isSelected(ref)
+        if (modifiers & Qt.ShiftModifier) selection.selectRange(ref, alone)
+        else if (modifiers & Qt.ControlModifier) selection.toggle(ref, alone)
+        else if (!was || alone) selection.select([ref], false, alone)
+        // Already picked or not, what it now holds stands for the clips: Delete takes them whole.
+        Studio.LanePicks.record(selection.manager)
+        return was
+    }
+    function selectRange(ref, alone) {
+        const anchor = selection.anchorRef ? selection.tracks.clipFor(selection.anchorRef) : null
+        const clip = selection.tracks.clipFor(ref)
+        if (!anchor || !anchor.targetRef) return selection.select([ref], false, alone)
+        selection.select(selection.tracks.clipsIn(Math.min(anchor.start, clip.start), Math.max(anchor.end, clip.end) - 0.01, anchor.lane, clip.lane), false, alone)
+    }
+    function selectAll() { selection.select(selection.tracks.clips.map(c => c.targetRef), false) }
+    // Every clip starting at or after `time`, in every lane.
+    function selectAfter(time) { selection.select(selection.tracks.clips.filter(c => c.start >= time - 0.5).map(c => c.targetRef), false, true) }
+    function clear() { selection.manager.selectedNode = null; selection.anchorRef = null; selection.lane = -1 }
+
+    // The lane picked by its header, in place of any clip; -1 for none.
+    property int lane: -1
+    readonly property var laneInfo: selection.lane >= 0 ? selection.tracks.lanes.find(l => l.index === selection.lane) || null : null
+    // Its Group, which the preview puts its handles on; null for a lane of the group's own targets.
+    readonly property var laneNode: selection.laneInfo ? selection.tracks.laneGroup(selection.lane) : null
+    function selectLane(index) {
+        selection.manager.selectedNode = null
+        selection.anchorRef = null
+        selection.lane = index
+        selection.keysTo.forceActiveFocus()
+    }
+
+    readonly property Connections nodeWatch: Connections {
+        target: selection.manager
+        function onSelectedNodesChanged() {
+            if (!selection.selecting) selection.alone = false
+            Studio.LanePicks.recheck(selection.manager)
+            // Asked a turn later: an edit to the lane's clips may pick a node in passing and put the selection back.
+            Qt.callLater(() => { if (selection.manager.selectedNodes.length > 0) selection.lane = -1 })
+        }
+        function onActiveNodeChanged() { selection.lane = -1 }
+    }
+    readonly property Connections laneWatch: Connections {
+        target: selection.tracks
+        function onChanged() { if (selection.lane >= selection.tracks.laneCount) selection.lane = -1 }
+    }
+}

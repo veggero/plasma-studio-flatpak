@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The motion path's diamonds, one at each key that moves the selection, over
+// the handles: under them, the selection's own drag took a press on one and
+// moved it at the playhead. A diamond on a keyed Position drags where the
+// selection is at that key, one undo step, Shift keeping to one axis; a click
+// on any asks for the playhead there. The one at the playhead is left to the
+// selection's drag, which does the same and snaps.
+Item {
+    id: keys
+
+    // The MotionOverlays drawing the path, which says where and edits.
+    required property MotionOverlays overlays
+
+    visible: overlays.visible
+    opacity: overlays.opacity
+
+    Repeater {
+        id: marks
+        // By count: the marks move as a drag writes, and a new array would take the dragged one away.
+        model: overlays.keyMarks.length
+        delegate: Rectangle {
+            id: mark
+            required property int index
+            readonly property var modelData: overlays.keyMarks[index] ?? { t: 0, centre: Qt.point(0, 0) }
+            readonly property point s: overlays.toScreen(modelData.centre)
+            // What a drag would move; null for a key that moves it some other way (an Along Path's progress).
+            readonly property var key: overlays.revision >= 0 ? Studio.MotionTrail.keyedPosition(overlays.mover, modelData.t) : null
+            readonly property bool draggable: !!key && !!key.node && !overlays.playing
+            // The key under the playhead is where the selection is: its own drag moves it there, snapping.
+            readonly property bool atPlayhead: Math.abs(modelData.t - overlays.now) <= 500 / Math.max(1, overlays.fps)
+            readonly property bool hot: markMouse.containsMouse || markMouse.pressed
+            width: hot ? 13 : 10
+            height: width
+            x: s.x - width / 2
+            y: s.y - height / 2
+            rotation: 45
+            antialiasing: true
+            color: hot ? Kirigami.Theme.highlightColor : Kirigami.Theme.neutralTextColor
+            border.color: "white"
+            border.width: 1.5
+            Behavior on width { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+            MouseArea {
+                id: markMouse
+                // Wider than the diamond, which is small to aim at.
+                anchors.centerIn: parent
+                width: 20
+                height: 20
+                rotation: -45
+                enabled: !mark.atPlayhead
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: mark.draggable ? (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor) : Qt.PointingHandCursor
+                property bool moved: false
+                onPressed: (mouse) => {
+                    moved = false
+                    if (!mark.draggable) return
+                    let at = mapToItem(keys.overlays, mouse.x, mouse.y)
+                    overlays.dragging = { key: mark.key, from: overlays.scopedToElement(at.x, at.y), press: at }
+                }
+                onPositionChanged: (mouse) => {
+                    if (!pressed || !overlays.dragging) return
+                    let at = mapToItem(keys.overlays, mouse.x, mouse.y)
+                    if (!moved) {
+                        if (Math.hypot(at.x - overlays.dragging.press.x, at.y - overlays.dragging.press.y) < Qt.styleHints.startDragDistance) return
+                        moved = true
+                        overlays.beginEdit(i18nc("@action:undo", "Move Keyframe"))
+                    }
+                    let modifiers = mouse.modifiers
+                    overlays.scheduleDrag(() => overlays.dragKeyTo(at.x, at.y, modifiers))
+                }
+                onReleased: {
+                    if (moved) overlays.endEdit()
+                    else overlays.requestSeek(mark.modelData.t)
+                    overlays.dragging = null
+                    moved = false
+                }
+                onCanceled: {
+                    if (moved) overlays.cancelEdit()
+                    overlays.dragging = null
+                    moved = false
+                }
+            }
+            // Taken away mid-drag (the marks counted again, the path turned off), the
+            // press neither ends nor is cancelled: what it wrote is kept, and the step closed.
+            Component.onDestruction: {
+                if (!markMouse.pressed) return
+                if (markMouse.moved) keys.overlays.endEdit()
+                keys.overlays.dragging = null
+            }
+        }
+    }
+
+    Studio.CanvasTip {
+        readonly property var hovered: {
+            for (let i = 0; i < marks.count; ++i) {
+                let m = marks.itemAt(i)
+                if (m && m.hot) return m
+            }
+            return null
+        }
+        text: !hovered || overlays.dragging ? ""
+            : hovered.draggable ? i18nc("@info:tooltip a motion path keyframe", "Drag to move it at this keyframe; click to go there")
+            : i18nc("@info:tooltip a motion path keyframe", "Click to go to this keyframe")
+        shown: !!hovered && !overlays.dragging
+        x: hovered ? Math.round(hovered.x + hovered.width + 8) : 0
+        y: hovered ? Math.round(hovered.y + hovered.height + 4) : 0
+    }
+}

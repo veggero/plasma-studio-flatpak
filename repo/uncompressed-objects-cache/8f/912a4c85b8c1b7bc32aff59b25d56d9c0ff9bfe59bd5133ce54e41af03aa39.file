@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A compact scrubber for a whole group's time: press anywhere to go there,
+// drag to scrub. Cuts between clips are notches on the groove and markers
+// are coloured ticks above it; hovering shows the time under the pointer.
+Item {
+    id: scrubber
+
+    // The group being played, or any element with a duration.
+    property var node: null
+    readonly property real span: node ? Math.max(1, node.t + node.duration) : 1
+    readonly property real position: node ? Math.max(0, Math.min(1, node.timestamp / span)) : 0
+
+    signal seekRequested(real time)
+
+    implicitHeight: 24
+    implicitWidth: Kirigami.Units.gridUnit * 10
+
+    // Nothing to mark while it is not on screen, so nothing is followed.
+    Studio.TimelineTracks {
+        id: tracks
+        groupItem: scrubber.visible && scrubber.node && scrubber.node.targets !== undefined ? scrubber.node : null
+    }
+    Studio.TimelineMarkers {
+        id: markers
+        groupItem: tracks.groupItem
+    }
+    // Every place one clip meets another, once.
+    readonly property var cuts: {
+        let seen = new Set()
+        for (let c of tracks.clips) for (let t of [c.start, c.end]) if (t > 1 && t < scrubber.span - 1) seen.add(Math.round(t))
+        return Array.from(seen)
+    }
+
+    readonly property real grooveX: 7
+    readonly property real grooveWidth: Math.max(1, width - grooveX * 2)
+    function xOf(time) { return grooveX + time / span * grooveWidth }
+    function timeAt(x) { return Math.max(0, Math.min(span, (x - grooveX) / grooveWidth * span)) }
+
+    readonly property color outline: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.2)
+
+    Rectangle {
+        id: groove
+        x: scrubber.grooveX
+        width: scrubber.grooveWidth
+        height: 4
+        anchors.verticalCenter: parent.verticalCenter
+        radius: 2
+        color: Qt.alpha(Kirigami.Theme.textColor, 0.16)
+
+        Rectangle {
+            width: scrubber.position * parent.width
+            height: parent.height
+            radius: 2
+            color: Kirigami.Theme.highlightColor
+        }
+    }
+
+    Repeater {
+        model: scrubber.cuts
+        Rectangle {
+            required property real modelData
+            x: Math.round(scrubber.xOf(modelData))
+            anchors.verticalCenter: parent.verticalCenter
+            width: 1
+            height: 10
+            color: Qt.alpha(Kirigami.Theme.textColor, 0.4)
+        }
+    }
+
+    Repeater {
+        model: markers.markers
+        Rectangle {
+            required property var modelData
+            x: Math.round(scrubber.xOf(modelData.time)) - 1
+            y: groove.y - 7
+            width: 2
+            height: 6
+            radius: 1
+            color: modelData.color
+        }
+    }
+
+    // A handle the way Breeze draws a slider's.
+    Rectangle {
+        x: scrubber.xOf(scrubber.node ? scrubber.node.timestamp : 0) - width / 2
+        anchors.verticalCenter: parent.verticalCenter
+        width: 14
+        height: 14
+        radius: 7
+        color: Kirigami.Theme.backgroundColor
+        border.color: area.pressed || area.containsMouse ? Kirigami.Theme.highlightColor : scrubber.outline
+        border.width: 1
+        Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    MouseArea {
+        id: area
+        anchors.fill: parent
+        hoverEnabled: true
+        preventStealing: true
+        enabled: !!scrubber.node
+        onPressed: (mouse) => scrubber.seekRequested(scrubber.timeAt(mouse.x))
+        onPositionChanged: (mouse) => { if (pressed) scrubber.seekRequested(scrubber.timeAt(mouse.x)) }
+
+        ToolTip {
+            id: tip
+            visible: area.containsMouse
+            x: area.mouseX - Kirigami.Units.gridUnit * 2
+            y: -height - Kirigami.Units.smallSpacing
+            text: Studio.Timecode.format(scrubber.timeAt(area.mouseX))
+            // One line, measured here: the style's own measure, made for wrapped
+            // text, is a binding that loops on the label it sizes.
+            contentWidth: Math.ceil(tipText.advanceWidth) + 1
+            TextMetrics {
+                id: tipText
+                font: tip.font
+                text: tip.text
+            }
+        }
+    }
+}

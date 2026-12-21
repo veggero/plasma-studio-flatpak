@@ -1,0 +1,312 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Hosts the preview's editor modules (views/Playback/editors/*), resolved from
+// @edit/@create/@scope declarations against the armed tool and the selection:
+// the transform editor by default; an armed tool's @create module, whatever is
+// selected; and on double-click (or creation) every @edit module along the hit
+// node's chain, or a step into the group when there is none left to open.
+Item {
+    id: host
+
+    required property var manager
+    property var node: null
+    property rect viewRect: node ? Qt.rect(node.x, node.y, node.width, node.height) : Qt.rect(0, 0, 0, 0)
+    property string activeTool: ""
+    // The armed tool's @create module while it is loaded.
+    property Item createTool: null
+    // Arming a tool is a fresh gesture: whatever was open for editing steps
+    // aside, or the create module never gets the preview, and the canvas is
+    // back on the page, which is where the tools draw. Putting it down opens
+    // what the selection it left behind opens on its own, as a mask just
+    // drawn arrives with its edge and feather handles.
+    onActiveToolChanged: {
+        if (activeTool !== "") {
+            editSessions = []
+            if (scope) scope.clear()
+        } else if (manager) openOnSelect(manager.selectedNode)
+    }
+    signal requestClearTool()
+    property bool snapEnabled: true
+    property var snapGuides: []
+    property var snapTargets: null
+    property real snapDistance: 8
+    property real topInset: 0
+    // How far in from the left the view's own chips reach along the top; 0 while there are none.
+    property real leftInset: 0
+    // The boxes of the view's chips over the page's top-left corner, those on show.
+    property var cornerChips: []
+    // How much of the bottom of the view its own chips take, for what is placed along it to keep clear.
+    property real bottomInset: 0
+    // Whether a node created right now opens its editors here.
+    property bool autoEdit: false
+    property bool viewActive: true
+    // The view's SelectionScope; a host on its own stays outermost.
+    property SelectionScope scope: null
+
+    // A lane picked in the timeline: its Group, which has the handles while no node is selected.
+    property var laneNode: null
+    // An empty lane has nothing on the page to move: no box, not a lone handle at the page's corner.
+    readonly property var laneShown: host.laneNode && host.laneNode.width > 0 && host.laneNode.height > 0 ? host.laneNode : null
+    // A locked node keeps its handles off the canvas.
+    readonly property var selection: selectionLock.node && !selectionLock.locked ? selectionLock.node : null
+    Studio.NodeLock {
+        id: selectionLock
+        manager: host.manager
+        node: host.manager ? host.manager.selectedNode || host.laneShown : null
+    }
+    readonly property var rootGroup: Studio.SourceChain.firstWith(node, "targets") || node
+    // The node whose children the editor modules act on.
+    readonly property var groupNode: scope && scope.group ? scope.group : rootGroup
+    // Where the group in scope is placed inside the composition on screen.
+    readonly property matrix4x4 scopeXform: {
+        let m = Qt.matrix4x4()
+        if (!scope || !scope.group || groupNode === rootGroup) return m
+        for (const step of scopeHitTest.placementsBetween(rootGroup, groupNode, 0) || []) m = m.times(step)
+        return m
+    }
+    readonly property QtObject scopeHitTest: Studio.PreviewHitTest { node: host.rootGroup }
+
+    // The transform editor: the default, and what "has this node an editor of its own" compares against.
+    readonly property string fallbackEditUrl: Studio.EditorFiles.getEditorComponentUrl("Element", "edit")
+    // The module that runs while inside a group, from `@scope <Type>`, else the transform editor.
+    readonly property string scopeEditUrl: Studio.EditorFiles.getEditorComponentUrl(groupNode, "scope") || fallbackEditUrl
+    readonly property var baseEntry: ({ url: scopeEditUrl, target: null })
+
+    function specificEditUrlFor(n) {
+        let url = Studio.EditorFiles.getEditorComponentUrl(n, "edit")
+        return url !== fallbackEditUrl ? url : ""
+    }
+
+    readonly property string createUrl: activeTool !== "" ? Studio.EditorFiles.getEditorComponentUrl(activeTool, "create") : ""
+
+    // Edit sessions entered by double-click: [{ url, target }], deepest node first.
+    property var editSessions: []
+    // Whether the sessions open were opened by a double-click, rather than by a selection or a node just added.
+    property bool sessionsByTap: false
+    onEditSessionsChanged: if (!editSessions.length) sessionsByTap = false
+
+    function sessionsFor(child) {
+        let sessions = []
+        for (let n of Studio.SourceChain.from(child)) {
+            // A bypassed effect draws nothing, so nothing of it is on the page to edit.
+            if (n.bypassed === true) continue
+            let url = specificEditUrlFor(n)
+            if (url !== "") sessions.push({ url: url, target: n })
+        }
+        return sessions.reverse()
+    }
+
+    // The sessions of `child` that edit `picked`, a link of its chain, and the
+    // element it is on: a Crop added or picked has its box over the photo's
+    // own handles, not a Vignette's ellipses under it to catch the drag.
+    // A chain that opens on selection (a mask: its shape, gradient and edge
+    // together) keeps them all.
+    function sessionsOf(child, picked) {
+        if (opensOnSelect(child)) return sessionsFor(child)
+        let element = manager.elementBehind(picked)
+        return sessionsFor(child).filter(s => s.target === picked || s.target === element)
+    }
+
+    function sameEntries(a, b) {
+        return a.length === b.length && a.every((e, i) => e.url === b[i].url && e.target === b[i].target)
+    }
+
+    // What the Repeater instantiates, replaced only when the set changes so live editors survive.
+    property var editorEntries: []
+    readonly property var computedEntries: editSessions.length ? [baseEntry].concat(editSessions)
+        : activeTool !== "" ? (createUrl !== "" ? [{ url: createUrl, target: null }] : [])
+        : [baseEntry]
+    onComputedEntriesChanged: if (!sameEntries(computedEntries, editorEntries)) editorEntries = computedEntries
+    Component.onCompleted: editorEntries = computedEntries
+
+    // Double-clicks across input layers: the second click lands on the drag body raised by the first.
+    property var lastTapChild: null
+    property double lastTapTime: 0
+
+    function reportTap(child) {
+        let now = Date.now()
+        if (lastTapTime > 0 && child === lastTapChild && now - lastTapTime <= Qt.styleHints.mouseDoubleClickInterval) {
+            handleDoubleClick(child)
+            return
+        }
+        lastTapChild = child
+        lastTapTime = now
+    }
+
+    function forgetTap() {
+        lastTapChild = null
+        lastTapTime = 0
+    }
+
+    // The direct child of the edited group whose chain contains `n`, or null.
+    // A document that is one element, such as an opened photo, is its own only child.
+    function directChildOf(n) {
+        if (!n || !groupNode) return null
+        if (groupNode.targets === undefined) return Studio.SourceChain.contains(groupNode, n) ? groupNode : null
+        return Studio.SourceChain.pickable(groupNode).find(t => Studio.SourceChain.contains(t, n)) || null
+    }
+
+    function directChildContaining(n) { return directChildOf(n) || n }
+
+    // `child` is null on empty space, which steps back out a level.
+    function handleDoubleClick(child) {
+        forgetTap()
+        if (!child) { exitScope(); return }
+        let sessions = sessionsFor(child)
+        if (sessions.length && !sameEntries(sessions, editSessions)) {
+            manager.selectedNode = child
+            sessionsByTap = true
+            editSessions = sessions
+            return
+        }
+        enterScope(child)
+    }
+
+    function enterScope(child) {
+        if (!child || !scope || !scope.enter(child)) return
+        manager.selectedNode = null
+        editSessions = []
+    }
+
+    // One level out, leaving the group that was being edited selected.
+    function exitScope() {
+        if (!scope || scope.depth === 0) return false
+        let leaving = scope.entries[scope.depth - 1].child
+        scope.exitOne()
+        editSessions = []
+        manager.selectedNode = leaving
+        return true
+    }
+
+    // A chain carrying a node whose module declares `@select <Type>` opens its
+    // editors as soon as it is selected: that node's handles are what a user
+    // came to move, and a box around it would mean nothing.
+    function opensOnSelect(child) {
+        return Studio.SourceChain.from(child).some(n => Studio.EditorFiles.getEditorComponentUrl(n, "select") !== "")
+    }
+    function openOnSelect(selected) {
+        if (activeTool !== "" || editSessions.length) return
+        let child = directChildOf(selected)
+        if (!child || !opensOnSelect(child)) return
+        let sessions = sessionsFor(child)
+        if (!sessions.length) return
+        sessionsByTap = false
+        editSessions = sessions
+    }
+
+    // A hand-added node whose own chain has an editor arrives with it open, never over an armed tool.
+    // The selection stays on the new node: the chain's top may be a modifier nobody sees, like a clip's Delay.
+    function openEditorsFor(newNode) {
+        if (!autoEdit || activeTool !== "" || !newNode || specificEditUrlFor(newNode) === "") return
+        let child = directChildOf(newNode)
+        if (!child) return
+        let sessions = sessionsOf(child, newNode)
+        if (!sessions.length || sameEntries(sessions, editSessions)) return
+        sessionsByTap = false
+        editSessions = sessions
+    }
+
+    Connections {
+        target: host.manager
+        // Asked after the turn it was made in: a node an editor splices into the scope arrives before anything holds it.
+        function onNodeAdded(newNode) {
+            Qt.callLater(() => {
+                if (host.scope && host.scope.depth > 0 && !host.scope.containsNode(newNode)) host.scope.clear()
+            })
+            host.openEditorsFor(newNode)
+        }
+        // Something selected that the scope cannot reach: the scope goes to it,
+        // into the groups holding it - or back to the top when it is elsewhere.
+        function onSelectedNodeChanged() {
+            if (host.scope && host.manager.selectedNode && !host.scope.containsNode(host.manager.selectedNode))
+                host.scope.reach(host.manager.selectedNode)
+            const picked = host.manager.selectedNode
+            // An effect with handles of its own picked while that element's
+            // handles are up (its section in the sidebar): its handles, not the others'.
+            const child = host.editSessions.length && host.specificEditUrlFor(picked) !== "" ? host.directChildOf(picked) : null
+            if (child && host.editSessions.every(s => Studio.SourceChain.contains(child, s.target))) {
+                const sessions = host.sessionsOf(child, picked)
+                if (!host.sameEntries(sessions, host.editSessions)) {
+                    host.sessionsByTap = false
+                    host.editSessions = sessions
+                }
+            } else if (host.editSessions.some(s => !Studio.SourceChain.contains(picked, s.target)))
+                host.editSessions = []
+            host.openOnSelect(picked)
+        }
+        function onActiveNodeChanged() { host.editSessions = [] }
+    }
+
+    // The module with a drag in flight, if any.
+    property var dragOwner: null
+    readonly property bool canDeselect: host.viewActive && !!host.manager && host.manager.selectedNode !== null
+    readonly property bool canUnwind: host.viewActive && (host.dragOwner !== null || host.editSessions.length > 0 || host.activeTool !== ""
+                                                          || (host.scope !== null && host.scope.depth > 0) || host.canDeselect)
+
+    // What the window's Escape does here, one step at a time, innermost
+    // first: the drag, the edit session, the armed tool, one level of group,
+    // then the selection.
+    function unwind() {
+        if (host.dragOwner && host.dragOwner.cancelDrag()) return
+        if (host.editSessions.length) host.editSessions = []
+        else if (host.activeTool !== "") host.requestClearTool()
+        else if (host.scope !== null && host.scope.depth > 0) host.exitScope()
+        else host.manager.selectedNode = null
+    }
+
+    Repeater {
+        model: host.editorEntries
+
+        // Bindings rather than Loader's one-shot initial properties: viewRect changes every frame.
+        delegate: Loader {
+            id: entryLoader
+            required property var modelData
+            anchors.fill: parent
+            source: modelData.url
+            onLoaded: if (modelData.url === host.createUrl) host.createTool = item
+
+            Binding { target: entryLoader.item; property: "manager"; value: host.manager }
+            Binding { target: entryLoader.item; property: "node"; value: host.groupNode }
+            Binding { target: entryLoader.item; property: "viewRect"; value: host.viewRect }
+            Binding { target: entryLoader.item; property: "scopeXform"; value: host.scopeXform }
+            Binding { target: entryLoader.item; property: "entered"; value: host.groupNode !== host.rootGroup }
+            Binding { target: entryLoader.item; property: "selection"; value: host.selection }
+            Binding { target: entryLoader.item; property: "editTarget"; value: entryLoader.modelData.target }
+            Binding { target: entryLoader.item; property: "openedByTap"; value: entryLoader.modelData.target !== null && host.sessionsByTap }
+            Binding { target: entryLoader.item; property: "toolComponent"; value: host.activeTool }
+            Binding { target: entryLoader.item; property: "snapEnabled"; value: host.snapEnabled }
+            Binding { target: entryLoader.item; property: "snapGuides"; value: host.snapGuides }
+            Binding { target: entryLoader.item; property: "snapTargets"; value: host.snapTargets }
+            Binding { target: entryLoader.item; property: "snapDistance"; value: host.snapDistance }
+            Binding { target: entryLoader.item; property: "sessionOpen"; value: host.editSessions.length > 0 }
+            Binding { target: entryLoader.item; property: "topInset"; value: host.topInset }
+            Binding { target: entryLoader.item; property: "leftInset"; value: host.leftInset }
+            Binding { target: entryLoader.item; property: "cornerChips"; value: host.cornerChips }
+            Binding { target: entryLoader.item; property: "bottomInset"; value: host.bottomInset }
+
+            Connections {
+                target: entryLoader.item
+                ignoreUnknownSignals: true
+                function onFinished() { host.requestClearTool() }
+                // An edit a create tool opens (a text just placed, typed into
+                // next) puts the tool down: its own finished() arrives after
+                // the edit has already taken its place, which also tears this
+                // delegate down: the host is held before that.
+                function onRequestEdit(editNode) {
+                    let h = host
+                    h.handleDoubleClick(h.directChildContaining(editNode))
+                    if (h.activeTool !== "" && h.editSessions.length) h.requestClearTool()
+                }
+                function onCloseRequested() { host.editSessions = [] }
+                function onViewTapped(child) { host.reportTap(child) }
+                function onDragStarted() { host.dragOwner = entryLoader.item }
+                function onDragEnded() { if (host.dragOwner === entryLoader.item) host.dragOwner = null }
+            }
+        }
+    }
+}

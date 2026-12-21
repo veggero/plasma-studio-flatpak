@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// Keeps a picture of each saved project's Canvas for the welcome screen's
+// recent projects. A picture can only be taken while the page is drawn, so
+// a save made from another view is pictured when the preview next shows.
+// A picture of one colour all over, such as the first frame of a fade in,
+// says nothing of the project: it is not kept, and the page is pictured again
+// where the playhead next rests, while the document is still as saved.
+QtObject {
+    id: root
+
+    // The item to picture: the document's Canvas, or whatever it shows.
+    property Item subject: null
+    // Whether `subject` is on screen now.
+    property bool canGrab: false
+    // Whether the document is still as it was saved.
+    property bool unchanged: true
+    // Whether pictures are kept at all: once not, the ones kept are deleted.
+    property bool keep: true
+    readonly property int longestSide: 480
+
+    property url pending: ""
+    property int revision: 0
+    // Grabs taken whose picture is not written yet: one lands a frame later.
+    property int grabbing: 0
+    // The project whose picture came out blank, pictured again later.
+    property url blank: ""
+
+    signal captured(url file)
+    // Every grab taken has landed.
+    signal settled()
+
+    function capture(file) {
+        if (String(file) === "" || !root.keep) return
+        root.cancel()
+        root.pending = file
+        root.tryNow()
+    }
+
+    // Also invalidates a grab whose asynchronous result has not arrived yet.
+    function cancel() {
+        ++root.revision
+        root.pending = ""
+        root.blank = ""
+    }
+
+    function tryNow() {
+        let item = root.subject, file = root.pending
+        if (String(file) === "" || !item || !root.canGrab || item.width <= 0 || item.height <= 0) return
+        let revision = root.revision
+        let scale = Math.min(1, root.longestSide / Math.max(item.width, item.height))
+        if (item.grabToImage(result => {
+            root.grabbing = Math.max(0, root.grabbing - 1)
+            if (revision === root.revision) {
+                if (Studio.FileSaver.isBlank(result.image)) root.blank = file
+                else if (result.saveToFile(Studio.FileSaver.projectThumbnailPath(file))) root.captured(file)
+            }
+            if (root.grabbing === 0) root.settled()
+        }, Qt.size(Math.max(1, Math.round(item.width * scale)), Math.max(1, Math.round(item.height * scale))))) {
+            root.pending = ""
+            ++root.grabbing
+        }
+    }
+
+    onCanGrabChanged: if (root.canGrab) Qt.callLater(root.tryNow)
+    onUnchangedChanged: if (!root.unchanged) root.blank = ""
+    onKeepChanged: {
+        if (root.keep) return
+        root.cancel()
+        Studio.FileSaver.clearProjectThumbnails()
+    }
+
+    // Once the playhead rests: a playing page is pictured where it stops.
+    readonly property Timer _rest: Timer {
+        interval: 500
+        onTriggered: if (String(root.blank) !== "" && root.unchanged) root.capture(root.blank)
+    }
+    readonly property Connections _playhead: Connections {
+        target: String(root.blank) !== "" ? root.subject : null
+        ignoreUnknownSignals: true
+        function onTimestampChanged() { root._rest.restart() }
+    }
+}

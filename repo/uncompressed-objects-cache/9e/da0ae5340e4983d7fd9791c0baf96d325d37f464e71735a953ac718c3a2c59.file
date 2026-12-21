@@ -1,0 +1,365 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One piece of a recording on its lane - a clip of the timeline: a rounded
+// block per channel with the sound after its effects drawn in it (the
+// timeline's ClipWaveform), its volume and fades over them as the timeline
+// draws a sound clip's (AudioEnvelope, dragged through the lanes' pointer
+// area) with what a dip makes room for, a strip along the top to drag it along by and
+// its ends to trim, as the timeline's clips move and trim (TimelineEdits'
+// drags, drawn by the shared TimelineGesture). The item is the window onto
+// the piece: only the part on screen is drawn, since a waveform costs a column
+// per pixel.
+Item {
+    id: block
+
+    // { ref, owner, start, duration, mediaStart, mediaDuration }
+    required property var segment
+    // The AudioLane this piece belongs to.
+    required property var row
+
+    readonly property var view: block.row.view
+    readonly property var axis: block.row.axis
+    readonly property bool current: block.view.currentSegment !== null && block.view.currentSegment.ref === block.segment.ref
+    readonly property bool picked: block.view.selection.refs.length >= 0 && block.view.selection.isSelected(block.segment.ref)
+    readonly property var gesture: block.view.gesture
+    readonly property bool dragging: block.gesture.moveRefs.indexOf(block.segment.ref) >= 0
+    readonly property bool trimming: block.gesture.trimSideOf(block.segment.ref) !== ""
+
+    // Where it is drawn: its own place, or where a drag in hand carries it.
+    readonly property real shownStart: block.gesture.shownStart(block.segment.ref, block.segment.start, block.view.laneInfoOf(block.segment.ref))
+    readonly property real shownEnd: block.gesture.shownEnd(block.segment.ref, block.segment.start, block.segment.start + block.segment.duration, block.view.laneInfoOf(block.segment.ref))
+    // How much of its start a left trim in hand cuts off or brings back: the sound stays where it is heard.
+    // A slip in hand moves what it plays under it, later by its delta.
+    readonly property real headShift: (block.gesture.trimSideOf(block.segment.ref) === "left" ? block.gesture.trimDeltaOf(block.segment.ref) : 0)
+        - (block.gesture.slipRefs.indexOf(block.segment.ref) >= 0 ? block.gesture.slipDelta : 0)
+    readonly property real blockX: block.axis.viewXOf(block.shownStart)
+    readonly property real blockWidth: Math.max(1, (block.shownEnd - block.shownStart) * block.axis.timeScale)
+    // The window on screen in the piece's own clock, for the spectrogram.
+    readonly property real visibleChainStart: (block.x - block.blockX) / block.axis.timeScale + block.headShift
+    readonly property real visibleChainDuration: block.width / block.axis.timeScale
+    // The card's own extent in the window's coordinates, a hair short of the next piece.
+    readonly property real cardX: block.blockX - block.x
+    readonly property real cardWidth: Math.max(1, block.blockWidth - 3)
+    readonly property real cardsHeight: block.row.channelCount * block.row.channelHeight - 6
+
+    x: Math.max(0, block.blockX)
+    width: Math.max(0, Math.min(block.blockX + block.blockWidth, block.row.width - block.row.gutter) - block.x)
+    visible: block.width > 0
+    z: block.dragging ? 3 : 1
+
+    // The sound the spectrogram is drawn from: an effect added or changed draws it again.
+    readonly property string chainKey: block.view.chainKeyFor(block.segment)
+    onChainKeyChanged: renderSettle.kick()
+
+    Studio.SettleTimer {
+        id: renderSettle
+        mayRender: block.view.chains.mayRender
+        onSettled: spectrum.redraw()
+    }
+
+    // What ClipWaveform and AudioEnvelope read of a clip: the piece's card, where it is drawn.
+    Item {
+        id: piece
+        readonly property var ref: block.segment.ref
+        readonly property real clipStart: block.segment.start
+        readonly property real clipEnd: block.segment.start + block.segment.duration
+        readonly property real timeScale: block.axis.timeScale
+        readonly property real slipShift: block.gesture.slipRefs.indexOf(block.segment.ref) >= 0 ? block.gesture.slipDelta : 0
+        readonly property real contentShift: block.gesture.trimSideOf(block.segment.ref) === "left" ? block.gesture.trimDeltaOf(block.segment.ref) : 0
+        readonly property bool trimming: block.trimming
+        x: block.cardX + 1
+        width: block.cardWidth - 2
+        visible: false
+    }
+
+    // A drag lifts the piece: a shadow under it, and a touch of transparency.
+    Rectangle {
+        x: block.cardX + 2
+        y: block.row.labelHeight + 3
+        width: block.cardWidth
+        height: block.cardsHeight
+        radius: 4
+        color: Qt.rgba(0, 0, 0, 0.25)
+        opacity: block.dragging ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    Repeater {
+        model: block.row.channelCount
+
+        Rectangle {
+            id: card
+            required property int index
+            x: block.cardX
+            y: block.row.labelHeight + card.index * block.row.channelHeight
+            width: block.cardWidth
+            height: block.row.channelHeight - 6
+            radius: 4
+            color: Kirigami.Theme.alternateBackgroundColor
+            border.width: 1
+            border.color: block.picked || block.current ? Qt.alpha(Kirigami.Theme.highlightColor, block.picked ? 1 : 0.7) : block.row.lineColor
+            opacity: block.dragging && !block.gesture.moveValid ? 0.45 : block.dragging ? 0.85 : 1
+
+            Studio.ClipWaveform {
+                x: 1
+                y: 1
+                width: card.width - 2
+                height: card.height - 2
+                visible: !block.row.view.spectrogram
+                host: piece
+                hostX: block.shownStart * block.axis.timeScale + 1
+                axis: block.axis
+                chains: block.view.chains
+                held: block.gesture.dragging
+                channel: card.index
+                asFile: block.row.muted
+                // Greyed while not heard, for whatever reason: as the timeline draws it.
+                tint: Qt.alpha(Kirigami.Theme.disabledTextColor, !block.segment.heard ? 0.35 : 1)
+                highlightColor: Kirigami.Theme.highlightColor
+                highlightFrom: block.row.selected ? block.axis.viewXOf(block.view.selectionStart) - block.blockX - 1 : 0
+                highlightTo: block.row.selected ? block.axis.viewXOf(block.view.selectionEnd) - block.blockX - 1 : 0
+                // Fades in when the file's envelope arrives.
+                opacity: hasWaveform ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+            }
+        }
+    }
+
+    // One picture of the sound after its effects over every channel, behind a
+    // Loader: the helper renders its window on the spot, so it follows the view
+    // only once movement has stopped, and holds still while sound plays.
+    Loader {
+        id: spectrum
+        x: Math.max(1, block.cardX)
+        y: block.row.labelHeight + 1
+        width: Math.min(block.width, block.cardX + block.cardWidth) - x - 1
+        height: block.cardsHeight - 2
+        active: block.row.view.spectrogram
+        // The chain it was drawn through; an effect added or changed since draws it again.
+        property string drawnKey: ""
+        function redraw() {
+            if (!spectrum.item || spectrum.drawnKey === block.chainKey) return
+            spectrum.drawnKey = block.chainKey
+            spectrum.item.refresh()
+        }
+        onItemChanged: {
+            spectrum.drawnKey = block.chainKey
+            settle.restart()
+        }
+        sourceComponent: Studio.SpectrogramHelper {
+            audioPart: block.segment.ref ? block.segment.ref.audioPart : null
+            frozen: !block.view.chains.mayRender
+        }
+        Timer {
+            id: settle
+            interval: 200
+            onTriggered: {
+                if (!parent.item) return
+                // In the piece's own clock, which is its container's.
+                parent.item.startTime = block.segment.start + block.visibleChainStart
+                parent.item.windowDuration = block.visibleChainDuration
+            }
+        }
+        Connections {
+            target: block
+            enabled: block.row.view.spectrogram
+            function onVisibleChainStartChanged() { settle.restart() }
+            function onVisibleChainDurationChanged() { settle.restart() }
+        }
+    }
+
+    // Its fades and volume, as the timeline draws them; the lanes' pointer area drags them.
+    Studio.AudioEnvelope {
+        id: envelope
+        x: block.cardX
+        y: block.row.labelHeight
+        width: block.cardWidth
+        height: block.cardsHeight
+        z: 3
+        // A cut leaves each half the whole envelope: only its own stretch shows.
+        clip: true
+        ref: block.segment.ref
+        kind: "audio"
+        clipStart: block.segment.start
+        duration: block.segment.duration
+        keyOrigin: block.segment.start + block.headShift
+        timeScale: block.axis.timeScale
+        hovered: pieceHover.hovered
+        selected: block.picked
+        manager: block.view.manager
+        edits: block.view.timelineEdits
+        gesture: block.gesture
+        chains: block.view.chains
+        ceiling: 10
+        lineColor: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Light
+            ? Qt.darker(Kirigami.Theme.positiveTextColor, 1.3) : Kirigami.Theme.positiveTextColor
+        kneeFill: Kirigami.Theme.backgroundColor
+        kneeBorder: Kirigami.Theme.highlightColor
+        shadeColor: Qt.alpha(Kirigami.Theme.backgroundColor, 0.55)
+    }
+    readonly property alias envelope: envelope
+    // What the envelope would grab at (x, y) of `item`, with the tool in hand: the lanes' pointer area drags it, the piece's own areas let it be.
+    function envelopeHit(item, x, y) {
+        if (block.gesture.razorArmed || block.gesture.spacerArmed) return ""
+        const p = item.mapToItem(envelope, x, y)
+        return envelope.hit(p.x, p.y)
+    }
+
+    // The audio editor's own: over a flat stretch under 0 dB, how far down it is and whose lane it makes room for.
+    readonly property var ducks: {
+        let out = [], p = envelope.linePoints, dbOf = envelope.dbOf
+        for (let i = 0; i + 1 < p.length; ++i) {
+            let a = p[i], b = p[i + 1]
+            if (a.v <= 0.001 || a.v >= 0.97 || Math.abs(dbOf(a.v) - dbOf(b.v)) > 0.5) continue
+            let last = out[out.length - 1]
+            if (last && last.to === a.t && Math.abs(dbOf(last.v) - dbOf(a.v)) <= 0.5) last.to = b.t
+            else out.push({ from: a.t, to: b.t, v: a.v })
+        }
+        // Only what this piece plays of it: a cut leaves each half the whole envelope.
+        let start = block.segment.start, end = start + block.segment.duration
+        return out.filter(d => d.to > start && d.from < end).map(d => ({ from: Math.max(d.from, start), to: Math.min(d.to, end), v: d.v }))
+    }
+    Repeater {
+        model: block.ducks.length
+        // On the view's own background, so it reads over the waveform.
+        Rectangle {
+            id: duckLabel
+            required property int index
+            readonly property var duck: block.ducks[index] ?? { from: 0, to: 0, v: 1 }
+            readonly property string under: block.view.duckedUnder(block.segment, duck.from, duck.to)
+            x: envelope.x + envelope.xOf(duck.from) + 6
+            y: envelope.y + envelope.yOfLevel(duck.v) + 6
+            z: 3
+            width: pill.implicitWidth
+            height: pill.implicitHeight
+            radius: height / 2
+            color: Kirigami.Theme.backgroundColor
+            Studio.Pill {
+                id: pill
+                anchors.fill: parent
+                tone: "positive"
+                text: {
+                    let db = Math.round(envelope.dbOf(duckLabel.duck.v)), level = (db < 0 ? "\u2212" + (-db) : db) + " " + i18nc("decibels", "dB")
+                    return duckLabel.under ? i18nc("a volume level, then the lane it makes room for", "%1 · ducking under %2", level, duckLabel.under) : level
+                }
+            }
+        }
+    }
+
+    HoverHandler { id: pieceHover }
+
+    // The strip along the top of the piece: drag it to move the picked pieces (and
+    // the clips linked to them), click to pick it, as a clip is on the timeline.
+    PieceDragArea {
+        id: moveArea
+        how: "clip"
+        x: Math.max(0, block.cardX)
+        y: block.row.labelHeight
+        width: Math.min(block.width, block.cardX + block.cardWidth) - x
+        height: 9
+        z: 4
+        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+        enabled: block.gesture.activeTool === "" || block.gesture.rippleArmed || block.gesture.trimArmed
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: 3
+            color: Kirigami.Theme.textColor
+            opacity: moveArea.containsMouse || moveArea.pressed ? 0.12 : 0
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+
+        ToolTip.visible: containsMouse && !pressed
+        ToolTip.text: block.gesture.trimArmed ? i18n("Drag to slip what it plays. Alt slides it between its neighbours.")
+                                              : i18n("Drag to move. Alt moves it without the clips linked to it.")
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    // Its ends: dragged, a trim; where it meets the next piece, the cut rolls; with the ripple tool what follows closes up.
+    Repeater {
+        model: ["left", "right"]
+        PieceDragArea {
+            required property string modelData
+            how: "trim"
+            edge: modelData
+            readonly property real edgeX: modelData === "left" ? block.cardX : block.cardX + block.cardWidth
+            x: edgeX - (modelData === "left" ? 2 : 5)
+            y: block.row.labelHeight + 9
+            width: 7
+            height: block.cardsHeight - 9
+            z: 6
+            visible: block.cardWidth > 24 && edgeX >= 0 && edgeX <= block.width
+            cursorShape: Qt.SizeHorCursor
+            enabled: block.gesture.activeTool === "" || block.gesture.rippleArmed
+
+            Rectangle {
+                x: modelData === "left" ? 2 : 2
+                width: 3
+                height: parent.height
+                radius: 1.5
+                color: Kirigami.Theme.highlightColor
+                opacity: parent.containsMouse || parent.pressed ? 0.9 : 0
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            }
+        }
+    }
+
+    // A press that picks the piece, then past the drag distance hands the drag to the timeline's edits.
+    component PieceDragArea: MouseArea {
+        id: dragArea
+        property string how
+        property string edge: ""
+        hoverEnabled: true
+        preventStealing: true
+        property bool started: false
+        property real pressX: 0
+        // Where it was pressed, in time: the drag runs from there, not from where it passed the drag distance.
+        property real pressTime: 0
+        // Escape puts the drag down: the rest of the press does nothing.
+        property bool abandoned: false
+        function abandon() {
+            dragArea.abandoned = true
+            block.view.endDrag(false)
+        }
+        function timeAt(mouse) { return block.axis.timeAt(dragArea.mapToItem(block.row, mouse.x, 0).x - block.row.gutter) }
+
+        onPressed: (mouse) => {
+            // A fade's knee or the volume line under it: the lanes' pointer area takes it, as on the timeline.
+            if (block.envelopeHit(dragArea, mouse.x, mouse.y) !== "") { mouse.accepted = false; return }
+            dragArea.pressX = dragArea.mapToItem(null, mouse.x, 0).x
+            dragArea.pressTime = dragArea.timeAt(mouse)
+            dragArea.started = false
+            dragArea.abandoned = false
+            block.view.keys.forceActiveFocus()
+            block.view.pickPiece(block.segment.ref, mouse.modifiers)
+        }
+        onPositionChanged: (mouse) => {
+            if (!pressed || dragArea.abandoned) return
+            if (!dragArea.started) {
+                if (Math.abs(dragArea.mapToItem(null, mouse.x, 0).x - dragArea.pressX) < Qt.styleHints.startDragDistance) return
+                dragArea.started = block.view.startDrag(dragArea.how, block.segment.ref, dragArea.edge, mouse.modifiers, dragArea.pressTime, dragArea)
+                if (!dragArea.started) return
+            }
+            block.view.dragTo(dragArea.timeAt(mouse), mouse.modifiers)
+        }
+        onReleased: {
+            const write = dragArea.started && !dragArea.abandoned
+            dragArea.started = false
+            if (write) block.view.endDrag(true)
+        }
+        onCanceled: {
+            const held = dragArea.started
+            dragArea.started = false
+            if (held) block.view.endDrag(false)
+        }
+        Component.onDestruction: if (dragArea.started && block.view) block.view.endDrag(false)
+    }
+}

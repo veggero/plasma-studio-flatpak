@@ -1,0 +1,248 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The scopes pinned beside the chain - waveforms, level meters, histograms -
+// at the top of the sidebar, each in a place of its own: its name, and its
+// picture as wide as the sidebar and its own aspect allow. Clicking one
+// selects it; its ⋮ folds it to its name or removes it.
+Column {
+    id: root
+
+    required property var manager
+    required property var nodes
+    // How the photo under the chain was shot, "f/2 · 1/250 · ISO 320", written
+    // over the first scope.
+    property string exposure: ""
+    // The scopes folded to their name, by node id.
+    property var folded: ({})
+
+    // The tallest a scope's picture is drawn, and its width at that height by its aspect.
+    readonly property real tallest: Math.round(Kirigami.Units.gridUnit * 7)
+    function aspectOf(node) {
+        let w = node ? (node.implicitWidth || node.width || 1) : 1
+        let h = node ? (node.implicitHeight || node.height || 1) : 1
+        return w / h
+    }
+
+    Repeater {
+        model: root.nodes
+        delegate: Rectangle {
+            id: block
+            objectName: "pinnedScope"
+            required property var modelData
+            required property int index
+            readonly property int nodeId: root.manager.nodeIdOf(block.modelData)
+            readonly property bool folded: root.folded[block.nodeId] === true
+            // A level meter is drawn here live, in the sidebar's own colours,
+            // rather than as a still of the scope.
+            readonly property bool isMeter: !!modelData && modelData.meter !== undefined
+            // A meter with nothing under it that makes sound - a fresh video,
+            // a page of shapes - keeps to its name and says so, rather than
+            // showing empty bars and dashes; it opens once a sound is there.
+            readonly property bool quiet: block.isMeter && block.modelData.hearsSound === false
+            // A histogram says under its picture how much of the frame is clipped.
+            readonly property bool isHistogram: !!modelData && modelData.highlightClipping !== undefined
+            readonly property bool selected: scopePick.selected
+            Studio.NodeSelection {
+                id: scopePick
+                manager: root.manager
+                node: block.modelData
+            }
+
+            function setFolded(on) {
+                let next = Object.assign({}, root.folded)
+                next[block.nodeId] = on
+                root.folded = next
+            }
+
+            width: root.width
+            implicitHeight: column.implicitHeight + Kirigami.Units.smallSpacing * 4
+            color: Kirigami.Theme.alternateBackgroundColor
+            clip: true
+            Behavior on implicitHeight { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+            ColumnLayout {
+                id: column
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: Kirigami.Units.smallSpacing * 2.5
+                anchors.rightMargin: Kirigami.Units.smallSpacing * 1.5
+                anchors.topMargin: Kirigami.Units.smallSpacing * 2
+                spacing: Math.round(Kirigami.Units.smallSpacing * 1.75)
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Math.round(Kirigami.Units.smallSpacing * 1.5)
+
+                    Kirigami.Icon {
+                        source: "window-pin"
+                        Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                        Layout.preferredHeight: Layout.preferredWidth
+                        color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: block.modelData ? block.modelData.name : ""
+                        font.pointSize: Studio.SettingStyle.smallFont.pointSize
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 0.2
+                        color: Studio.SettingStyle.muted(Kirigami.Theme)
+                        elide: Text.ElideRight
+                        // Quiet, it has no picture to fold or to click: its name selects it.
+                        TapHandler { onTapped: block.quiet ? root.manager.selectedNode = block.modelData : block.setFolded(!block.folded) }
+                    }
+                    Label {
+                        objectName: "pinnedScopeQuiet"
+                        visible: block.quiet
+                        text: i18nc("@info an audio meter with no sound under it", "No sound yet")
+                        font: Studio.SettingStyle.smallFont
+                        color: Studio.SettingStyle.faint(Kirigami.Theme)
+                        HoverHandler { id: quietHover }
+                        ToolTip.text: i18nc("@info:tooltip", "The levels show here once something with sound is on the page.")
+                        ToolTip.visible: quietHover.hovered
+                        ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                    Studio.MiniButton {
+                        id: more
+                        small: true
+                        icon.name: "overflow-menu"
+                        icon.color: Studio.SettingStyle.faint(Kirigami.Theme)
+                        onClicked: menuLoader.load().popup(more, 0, more.height)
+                        tip: i18n("More for %1", block.modelData ? block.modelData.name : "")
+                    }
+                }
+
+                Rectangle {
+                    id: frame
+                    objectName: "pinnedScopeFrame"
+                    readonly property real aspect: root.aspectOf(block.modelData)
+                    // As wide as the sidebar, short of the tallest a picture is drawn. A meter's bars
+                    // and readouts need their own height whatever the width: scaled as a picture,
+                    // a narrow sidebar pressed the two bars into one and their L and R onto each other.
+                    Layout.preferredWidth: block.isMeter ? column.width : Math.min(column.width, root.tallest * frame.aspect)
+                    Layout.preferredHeight: block.isMeter ? (block.modelData.implicitHeight || block.modelData.height)
+                                                          : Math.round(Layout.preferredWidth / frame.aspect)
+                    visible: !block.folded && !block.quiet
+                    radius: Kirigami.Units.cornerRadius
+                    color: block.isMeter ? "transparent" : "#16181b"
+                    clip: true
+                    border.width: frameHover.hovered || block.selected ? 1 : 0
+                    border.color: Kirigami.Theme.highlightColor
+
+                    Studio.NodePreview {
+                        anchors.fill: parent
+                        sourceItem: block.isMeter ? null : block.modelData
+                        manager: root.manager
+                        follows: !block.folded
+                    }
+                    Studio.AudioLevelMeter {
+                        anchors.fill: parent
+                        visible: block.isMeter
+                        running: block.isMeter && root.visible && !block.folded && !block.quiet
+                        floorDb: block.isMeter ? block.modelData.floorDb : -60
+                        analysis: block.isMeter ? block.modelData.loudness : null
+                        playhead: block.isMeter && block.modelData.target ? block.modelData.target.timestamp : 0
+                        backgroundColor: "transparent"
+                        boxColor: Kirigami.Theme.backgroundColor
+                        textColor: Kirigami.Theme.textColor
+                        mutedColor: Studio.SettingStyle.muted(Kirigami.Theme)
+                        lineColor: Studio.SettingStyle.separator(Kirigami.Theme)
+                        trackColor: Qt.alpha(Kirigami.Theme.textColor, 0.1)
+                    }
+                    Label {
+                        anchors.right: parent.right
+                        anchors.rightMargin: Kirigami.Units.smallSpacing * 1.5
+                        y: Kirigami.Units.smallSpacing
+                        text: root.exposure
+                        visible: block.index === 0 && text !== "" && !block.isMeter
+                        font.pointSize: Studio.SettingStyle.smallFont.pointSize * 0.85
+                        color: Qt.rgba(1, 1, 1, 0.6)
+                    }
+                    HoverHandler { id: frameHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: root.manager.selectedNode = block.modelData }
+                    ToolTip.text: i18n("Select %1", block.modelData ? block.modelData.name : "")
+                    ToolTip.visible: frameHover.hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+
+                // How much of the frame the histogram finds crushed to black and blown to white.
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: -Math.round(Kirigami.Units.smallSpacing * 0.5)
+                    visible: block.isHistogram && !block.folded
+                    spacing: Kirigami.Units.smallSpacing * 2
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: i18nc("@label a histogram's share of the frame at either end", "Clipping")
+                        font: Studio.SettingStyle.smallFont
+                        color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    }
+                    ClipReading {
+                        share: block.isHistogram ? block.modelData.shadowClipping : 0
+                        arrow: "▼"
+                        tint: Studio.SettingStyle.shadowClipColor(Kirigami.Theme)
+                        tip: i18nc("@info:tooltip", "Clipped shadows")
+                    }
+                    ClipReading {
+                        share: block.isHistogram ? block.modelData.highlightClipping : 0
+                        arrow: "▲"
+                        tint: Studio.SettingStyle.highlightClipColor(Kirigami.Theme)
+                        tip: i18nc("@info:tooltip", "Clipped highlights")
+                    }
+                }
+            }
+
+            Studio.MenuLoader {
+                id: menuLoader
+                sourceComponent: Menu {
+                    id: menu
+                    // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+                    Component.onCompleted: contentItem.keyNavigationEnabled = false
+                    MenuItem {
+                        visible: !block.quiet
+                        height: visible ? implicitHeight : 0
+                        activeFocusOnTab: visible
+                        text: block.folded ? i18n("Show %1", Studio.NodeStyle.menuText(block.modelData ? block.modelData.name : "")) : i18n("Fold %1", Studio.NodeStyle.menuText(block.modelData ? block.modelData.name : ""))
+                        icon.name: block.folded ? "arrow-down" : "arrow-up"
+                        onTriggered: block.setFolded(!block.folded)
+                    }
+                    MenuItem {
+                        text: i18n("Remove %1", Studio.NodeStyle.menuText(block.modelData ? block.modelData.name : ""))
+                        icon.name: "edit-delete-remove"
+                        onTriggered: root.manager.deleteNode(block.modelData)
+                    }
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Studio.SettingStyle.separator(Kirigami.Theme)
+            }
+        }
+    }
+
+    component ClipReading: Label {
+        required property real share
+        required property string arrow
+        required property color tint
+        required property string tip
+        text: arrow + " " + Studio.NodeFacts.percent(share)
+        font: Studio.SettingStyle.smallFont
+        color: tint
+        HoverHandler { id: readingHover }
+        ToolTip.text: tip
+        ToolTip.visible: readingHover.hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+}

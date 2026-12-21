@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22">
+ <defs>
+  <linearGradient id="mixer" x1="0" y1="19.8" x2="0" y2="2.1" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#c9323f"/><stop offset="1" stop-color="#e65865"/></linearGradient>
+  <linearGradient id="ruler" x1="0" y1="19.8" x2="0" y2="2.1" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f2a531"/><stop offset="1" stop-color="#fdc85e"/></linearGradient>
+  <linearGradient id="cad" x1="0" y1="19.8" x2="0" y2="2.1" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8444a6"/><stop offset="1" stop-color="#a35cc2"/></linearGradient>
+  <linearGradient id="film" x1="0" y1="19.8" x2="0" y2="2.1" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#272a2e"/><stop offset="1" stop-color="#454b52"/></linearGradient>
+  <linearGradient id="cap" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fcfcfc"/><stop offset="1" stop-color="#d3d7da"/></linearGradient>
+  <linearGradient id="sky" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#3daee9"/><stop offset="1" stop-color="#7cc7f2"/></linearGradient>
+  <linearGradient id="sea" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#1b6fae"/><stop offset="1" stop-color="#2a8ed6"/></linearGradient>
+  <linearGradient id="pin" x1="0" y1="15" x2="0" y2="19" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fcfcfc"/><stop offset="1" stop-color="#b7bcc0"/></linearGradient>
+ </defs>
+ <path d="M-2.8 -1 V-14 A0.9 0.9 0 0 1 -1.9 -14.9 H1.9 A0.9 0.9 0 0 1 2.8 -14 V-1 L2.4 0 A2.4 2.4 0 0 1 -2.4 0 Z" transform="translate(11 17) rotate(-37)" fill="url(#mixer)"/>
+ <g transform="translate(11 17) rotate(-37)"><path d="M0 -13.4 L0 -6.5" stroke="#000" stroke-width="1" stroke-linecap="round" fill="none" opacity="0.35"/><path d="M0 -11 L0 -6.5" stroke="#fdbc4b" stroke-width="0.8" stroke-linecap="round" fill="none"/><circle cx="0" cy="-13.6" r="0.55" fill="#fdbc4b"/><rect x="-1.8" y="-11.9" width="3.6" height="1.8" rx="0.5" fill="url(#cap)"/><rect x="-1.2" y="-11.3" width="2.4" height="0.6" fill="#31363b"/><path d="M-2.8 -13.25 V-14 A0.9 0.9 0 0 1 -1.9 -14.9 H1.9 A0.9 0.9 0 0 1 2.8 -14 V-13.25 A0.9 0.9 0 0 0 1.9 -14.15 H-1.9 A0.9 0.9 0 0 0 -2.8 -13.25 Z" fill="#fff" opacity="0.3"/></g>
+ <path d="M7.978 17.642 L8.261 17.582 L5.635 5.228 L4.811 4.134 L4.646 3.966 L4.594 3.936 L7.322 16.772 Z" fill="#000" opacity="0.15"/>
+ <path d="M-2.8 -1 V-14 A0.9 0.9 0 0 1 -1.9 -14.9 H1.9 A0.9 0.9 0 0 1 2.8 -14 V-1 L2.4 0 A2.4 2.4 0 0 1 -2.4 0 Z" transform="translate(11 17) rotate(-12)" fill="url(#ruler)"/>
+ <g transform="translate(11 17) rotate(-12)"><path d="M1.5 -12.9 C2 -10.4 -1.1 -9.6 -1 -7.2" stroke="#fcfcfc" stroke-width="1" stroke-linecap="round" fill="none"/><path d="M-2.8 -13.25 V-14 A0.9 0.9 0 0 1 -1.9 -14.9 H1.9 A0.9 0.9 0 0 1 2.8 -14 V-13.25 A0.9 0.9 0 0 0 1.9 -14.15 H-1.9 A0.9 0.9 0 0 0 -2.8 -13.25 Z" fill="#fff" opacity="0.3"/></g>
+ <path d="M8.002 16.363 L8.261 16.418 L11 3.533 L10.828 2.724 L10.75 2.502 L10.617 2.309 L10.512 2.22 L7.754 15.196 Z" fill="#000" opacity="0.15"/>
+ <path d="M-2.8 -1 V-14 A0.9 0.9 0 0 1 -1.9 -14.9 H1.9 A0.9 0.9 0 0 1 2.8 -14 V-1 L2.4 0 A2.4 2.4 0 0 1 -2.4 0 Z" transform="translate(11 17) rotate(12)" fill="url(#cad)"/>
+ <g transform="translate(11 17) rotate(12)"><path d="M-2.078 -12.2 L0 -13.4 L2.078 -12.2 L0 -11 Z" fill="#fcfcfc"/><path d="M-2.078 -12.2 L0 -11 L0 -8.6 L-2.078 -9.8 Z" fill="#dcc6ec"/><path d="M0 -11 L2.078 -12.2 L2.078 -9.8 L0 -8.6 Z" fill="#4e2270"/><path d="M-2.8 -13.25 V-14 A0.9 0.9 0 0 1 -1.9 -14.9 H1.9 A0.9 0.9 0 0 1 2.8 -14 V-13.25 A0.9 0.9 0 0 0 1.9 -14.15 H-1.9 A0.9 0.9 0 0 0 -2.8 -13.25 Z" fill="#fff" opacity="0.3"/></g>
+ <path d="M8.533 15.141 L8.764 15.315 L16.365 5.228 L16.65 3.888 L16.668 3.654 L16.657 3.594 L8.759 14.075 Z" fill="#000" opacity="0.15"/>
+ <path d="M-2.8 0 V-14 A0.9 0.9 0 0 1 -1.9 -14.9 H1.9 A0.9 0.9 0 0 1 2.8 -14 V0 A2.8 2.8 0 0 1 -2.8 0 Z" transform="translate(11 17) rotate(37)" fill="url(#film)"/>
+ <g transform="translate(11 17) rotate(37)"><rect x="-1.7" y="-13.9" width="3.4" height="4.2" rx="0.3" fill="url(#sky)"/><rect x="-1.7" y="-8.9" width="3.4" height="4.2" rx="0.3" fill="url(#sea)"/><path d="M-2.8 -13.25 V-14 A0.9 0.9 0 0 1 -1.9 -14.9 H1.9 A0.9 0.9 0 0 1 2.8 -14 V-13.25 A0.9 0.9 0 0 0 1.9 -14.15 H-1.9 A0.9 0.9 0 0 0 -2.8 -13.25 Z" fill="#fff" opacity="0.3"/><path d="M2.8 0 A2.8 2.8 0 0 1 -2.8 0 H-2.05 A2.05 2.05 0 0 0 2.05 0 Z" fill="#000" opacity="0.2"/></g>
+ <circle cx="11" cy="17" r="2" fill="url(#pin)"/>
+ <circle cx="11" cy="17" r="0.9" fill="#31363b"/>
+</svg>

@@ -1,0 +1,195 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render range
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Which stretch is rendered: all of it, between the in and out marks of the
+// timeline it is drawn from (I and O there, or typed here), between two of
+// its markers, or each of its clips alone, in a file of its own. Times read
+// as timecodes at the render's frame rate.
+OutputSetting {
+    id: root
+    objectName: "exportRange"
+
+    readonly property var modes: ["Whole", "In → Out", "Markers", "Each clip"]
+    readonly property int mode: root.node ? Math.max(0, root.modes.indexOf(root.node.renderRange)) : 0
+    readonly property real total: root.node && root.node.targetEnd !== undefined ? root.node.targetEnd : 0
+    readonly property real fps: root.node ? root.node.encodeFps : 0
+    // An out point not set is the end.
+    readonly property real outPoint: root.node && root.node.rangeOut >= 0 ? root.node.rangeOut : root.total
+    // The group the target is drawn from, whose timeline's marks and markers these are.
+    readonly property var page: root.summary.page
+    readonly property bool marked: marks.markIn >= 0 || marks.markOut >= 0
+    // What a Markers range runs between: the start, each marker, the end.
+    readonly property var stops: [{ label: i18n("Start"), time: 0 }, ...marks.markers, { label: i18n("End"), time: root.total }]
+
+    // A time stands for the frame it falls in, the one its timecode reads: a range set at a
+    // mark or marker starts on that frame, or ends just before it.
+    function frame(ms) { return Studio.Timecode.frameStart(Math.max(0, Math.min(root.total, ms)), root.fps) }
+    function stopAt(ms) { return root.stops.findIndex(s => Math.abs(s.time - ms) < 500 / Math.max(1, root.fps)) }
+    // The marks moved, and with them every In → Out render of the page; an out below 0 stays the end.
+    function mark(from, to) { marks.writeMarks(root.manager, root.frame(from), to < 0 ? -1 : root.frame(Math.max(from, to))) }
+    // In → Out takes the page's marks, or gives the page the range the node had.
+    function renderMarked() {
+        const from = root.marked ? marks.markIn : root.node.rangeIn, to = root.marked ? marks.markOut : root.node.rangeOut
+        root.manager.journal.beginGesture(i18n("Render Between the In and Out Marks"))
+        root.writeValues({ renderRange: "In → Out", rangeIn: root.frame(from), rangeOut: to >= 0 ? root.frame(to) : -1 })
+        if (from > 0 || to >= 0) marks.writeMarks(root.manager, from, to)
+        root.manager.journal.endGesture()
+    }
+    // Markers start on the stretch the playhead is in.
+    function renderBetweenMarkers() {
+        const span = marks.spanAround(root.node.target.timestamp ?? 0, root.total)
+        root.writeValues({ renderRange: "Markers", rangeIn: root.frame(span[0]), rangeOut: span[1] >= root.total ? -1 : root.frame(span[1]) },
+                         i18n("Render Between Markers"))
+    }
+
+    component TimeField: Studio.OutputField {
+        id: field
+        required property real time
+        signal timeEntered(real time)
+        text: Studio.Timecode.formatFrames(field.time, root.fps)
+        onStepped: (steps) => field.timeEntered(field.time + steps * 1000 / Math.max(1, root.fps))
+        onEntered: (text) => { const t = Studio.Timecode.parse(text, root.fps); if (!isNaN(t)) field.timeEntered(t) }
+        ToolTip.text: i18n("Timecode, or a time in ms, f or s")
+        ToolTip.visible: field.hovered && !field.editing
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+    component StopCombo: ComboBox {
+        id: combo
+        required property real time
+        signal stopPicked(real time)
+        Layout.fillWidth: true
+        implicitHeight: Studio.SettingStyle.fieldHeight
+        font: Studio.SettingStyle.font
+        model: root.stops.map(s => s.label)
+        currentIndex: root.stopAt(combo.time)
+        displayText: currentIndex >= 0 ? currentText : Studio.Timecode.formatFrames(combo.time, root.fps)
+        onActivated: (index) => combo.stopPicked(root.stops[index].time)
+        ToolTip.text: Studio.Timecode.formatFrames(combo.time, root.fps)
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    Studio.TimelineMarkers {
+        id: marks
+        groupItem: root.page
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        // A list rather than buttons side by side: four choices do not fit a sidebar's row whole.
+        ComboBox {
+            id: modeCombo
+            objectName: "rangeMode"
+            Layout.fillWidth: true
+            implicitHeight: Studio.SettingStyle.fieldHeight
+            font: Studio.SettingStyle.font
+            textRole: "text"
+            // Fixed: a model made anew puts the list back on its first entry, and the binding below,
+            // its mode unchanged, would not bring it back ("Whole" shown while In → Out renders).
+            model: [
+                { text: i18n("Whole"), tip: i18n("Render from the start to the end") },
+                { text: i18n("In → Out"), tip: i18n("Render between the in and out points") },
+                { text: i18n("Between markers"), tip: i18n("Render between markers") },
+                { text: i18n("Each clip, a file each"), tip: i18n("Render each clip of the timeline alone, in a file of its own named after it") }
+            ]
+            currentIndex: root.mode
+            onActivated: (index) => {
+                if (!root.node || !root.manager || index === root.mode) return
+                if (index === 0) root.writeValues({ renderRange: "Whole" }, i18n("Render the Whole"))
+                else if (index === 1) root.renderMarked()
+                else if (index === 2) { if (marks.markers.length > 0) root.renderBetweenMarkers() }
+                else root.writeValues({ renderRange: "Each clip" }, i18n("Render Each Clip"))
+                // Markers with none set stays where it was.
+                modeCombo.currentIndex = Qt.binding(() => root.mode)
+            }
+            delegate: ItemDelegate {
+                required property var modelData
+                required property int index
+                width: ListView.view ? ListView.view.width : implicitWidth
+                text: modelData.text
+                font: Studio.SettingStyle.font
+                highlighted: modeCombo.highlightedIndex === index
+                enabled: index !== 2 || marks.markers.length > 0
+                ToolTip.text: index === 2 && marks.markers.length === 0 ? i18n("No markers") : modelData.tip
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: root.mode === 1
+            spacing: Kirigami.Units.smallSpacing
+            TimeField {
+                objectName: "rangeInField"
+                time: root.node ? root.node.rangeIn : 0
+                onTimeEntered: (t) => root.mark(Math.min(t, root.outPoint), root.node.rangeOut)
+            }
+            Label { text: "→"; color: Kirigami.Theme.disabledTextColor }
+            TimeField {
+                objectName: "rangeOutField"
+                time: root.outPoint
+                onTimeEntered: (t) => root.mark(root.node.rangeIn, t)
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: root.mode === 1 && !root.marked
+            text: i18n("Press I and O on the timeline to set the range.")
+            wrapMode: Text.WordWrap
+            font: Kirigami.Theme.smallFont
+            color: Kirigami.Theme.disabledTextColor
+        }
+
+        // From one stop to another, a row each, so their names read whole.
+        GridLayout {
+            Layout.fillWidth: true
+            visible: root.mode === 2
+            columns: 2
+            columnSpacing: Kirigami.Units.smallSpacing
+            rowSpacing: Kirigami.Units.smallSpacing
+            Label { text: i18nc("a render range starting at a marker", "from"); color: Kirigami.Theme.disabledTextColor }
+            StopCombo {
+                objectName: "rangeFromMarker"
+                time: root.node ? root.node.rangeIn : 0
+                onStopPicked: (t) => { if (t < root.total) root.writeValues({ rangeIn: root.frame(t), rangeOut: t < root.outPoint ? root.node.rangeOut : -1 }) }
+            }
+            Label { text: i18nc("a render range ending at a marker", "to"); color: Kirigami.Theme.disabledTextColor }
+            StopCombo {
+                objectName: "rangeToMarker"
+                time: root.outPoint
+                onStopPicked: (t) => { if (t > 0) root.writeValues({ rangeOut: t >= root.total ? -1 : root.frame(t), rangeIn: t > root.node.rangeIn ? root.node.rangeIn : 0 }) }
+            }
+        }
+
+        Label {
+            objectName: "eachClipNote"
+            Layout.fillWidth: true
+            visible: root.mode === 3
+            text: {
+                const count = root.node?.clips?.length ?? 0, sounds = root.node?.soundsLeftOut ?? 0
+                const clips = count === 0 ? i18n("The timeline has no clip this format can hold.")
+                                          : i18np("One clip, alone with the effects on it, in a file named after the file it plays.",
+                                                  "%1 clips, each alone with the effects on it, in a file named after the file it plays.", count)
+                // A sound on a lane of its own has no picture to write: said, with the way to write it.
+                return sounds === 0 ? clips : clips + " " + i18np("One sound on its own is left out: a sound format writes it.",
+                                                                  "%1 sounds on their own are left out: a sound format writes them.", sounds)
+            }
+            wrapMode: Text.WordWrap
+            font: Kirigami.Theme.smallFont
+            color: (root.node?.clips?.length ?? 0) === 0 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
+        }
+    }
+}

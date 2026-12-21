@@ -1,0 +1,131 @@
+/**
+ * @create MaskBase
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Draw-to-create for the mask elements: the drag draws the region, or for a
+// gradient mask the fade, and the release leaves shape -> placement -> mask
+// wired with the element under the press as its content: the selected one
+// when the press is on it, else the topmost a click there would pick.
+PlaceableCreateTool {
+    id: maskTool
+
+    readonly property string shapeComponent: toolComponent === "CircleMask" ? "Circle" : "Rectangle"
+    readonly property bool fade: toolComponent === "GradientMask"
+    hint: i18nc("footer: %1 is a node's name", "Drag to draw a %1 · Esc to stop", Studio.JSDocParser.parse(toolComponent).name)
+    // A mask needs a region drawn over what it masks.
+    clickCreates: false
+
+    Studio.MaskWiring { id: wiring }
+
+    // The selected element is what a mask drawn over it is for, even under another one.
+    function contentUnder() { return wiring.contentAt(node, hitTest, anchorElement.x, anchorElement.y, childHolding(selection)) }
+
+    // framePoint's inverse.
+    function toScreenPt(ex, ey) {
+        let f = frame
+        return Qt.point((ex + f.nx - f.vx) * f.sx, (ey + f.ny - f.vy) * f.sy)
+    }
+
+    // The drag's own feedback: a mask shows its content's pixels, so a drag
+    // would draw nothing visible. White, as the mask's edge is when edited.
+    Rectangle {
+        id: rubber
+        visible: maskTool.drawing && maskTool.live !== null && !maskTool.fade
+        color: Qt.rgba(1, 1, 1, 0.12)
+        border.color: "white"
+        border.width: 1.6
+        radius: maskTool.shapeComponent === "Circle" ? Math.min(width, height) / 2 : 0
+    }
+
+    Rectangle {
+        id: fadeLine
+        visible: maskTool.drawing && maskTool.live !== null && maskTool.fade
+        color: "white"
+        height: 2
+        transformOrigin: Item.Left
+    }
+
+    function updateRubber(r) {
+        let tl = toScreenPt(r.x, r.y), br = toScreenPt(r.x + r.width, r.y + r.height)
+        rubber.x = tl.x; rubber.y = tl.y
+        rubber.width = br.x - tl.x; rubber.height = br.y - tl.y
+    }
+
+    function updateFadeLine(p) {
+        let a = toScreenPt(anchorElement.x, anchorElement.y), b = toScreenPt(p.x, p.y)
+        fadeLine.x = a.x; fadeLine.y = a.y - fadeLine.height / 2
+        fadeLine.width = Math.hypot(b.x - a.x, b.y - a.y)
+        fadeLine.rotation = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI
+    }
+
+    function liveFor(made, sizeNode, grad, placement, shape, x, y, w, h) {
+        return { node: made, sizeNode: sizeNode, gradientNode: grad, placement: placement,
+                 originX: x, originY: y, originW: Math.max(1, w), originH: Math.max(1, h),
+                 ox: shape.x, oy: shape.y, baseTx: placement?.translationX ?? 0, baseTy: placement?.translationY ?? 0 }
+    }
+
+    function createLive(r) {
+        if (!manager) return false
+        let content = contentUnder()
+        if (fade) return createFadeLive(content)
+        let shape = manager.createNode(shapeComponent, 100, 100)
+        if (!shape) return false
+        setProp(shape, "placeWidth", Math.max(1, r.width))
+        setProp(shape, "placeHeight", Math.max(1, r.height))
+        manager.dropOntoCanvas(shape, r.x, r.y)
+        let group = manager.activeNode
+        let placement = group ? manager.placementIn(shape, group) : null
+        let made = wiring.maskOver(manager, placement ?? shape, content)
+        if (!made) return false
+        live = liveFor(made, shape, null, placement, shape, r.x, r.y, r.width, r.height)
+        return true
+    }
+
+    // A gradient mask's drag draws the fade's direction over the element beneath, or the page.
+    function createFadeLive(content) {
+        let f = frame
+        let gx = content ? content.x - f.nx : 0, gy = content ? content.y - f.ny : 0
+        let gw = content ? content.width : node ? node.width : 400
+        let gh = content ? content.height : node ? node.height : 400
+
+        let shape = manager.createNode("Rectangle", 100, 100)
+        if (!shape) return false
+        setProp(shape, "placeWidth", Math.max(1, gw))
+        setProp(shape, "placeHeight", Math.max(1, gh))
+        manager.dropOntoCanvas(shape, gx, gy)
+        let group = manager.activeNode
+        let placement = group ? manager.placementIn(shape, group) : null
+
+        let grad = wiring.fadeOver(manager, shape, placement)
+        if (grad) {
+            let a = anchorElement
+            setProp(grad, "startX", a.x - gx)
+            setProp(grad, "startY", a.y - gy)
+            setProp(grad, "endX", a.x - gx)
+            setProp(grad, "endY", a.y - gy)
+        }
+        let made = wiring.maskOver(manager, placement ?? grad ?? shape, content)
+        if (!made) return false
+        live = liveFor(made, null, grad, placement, shape, gx, gy, gw, gh)
+        return true
+    }
+
+    function updateLive(r) {
+        if (live.gradientNode) {
+            let p = snapPointer(pointer.x, pointer.y)
+            setProp(live.gradientNode, "endX", p.x - live.originX)
+            setProp(live.gradientNode, "endY", p.y - live.originY)
+            updateFadeLine(p)
+            return
+        }
+        updateRubber(r)
+        resizeLive(r)
+    }
+}

@@ -1,0 +1,93 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+
+// What a media node draws while its file is not where the project expects
+// it, or is there but cannot be read: a hatched stand-in its own size, with
+// the file's name on it, readable at whatever scale the element is shown.
+Item {
+    id: root
+    property string source: ""
+
+    readonly property real unit: Math.max(1, Math.min(width, height))
+    // The hatching's pitch: a fraction of the short side, but never so fine
+    // that a sliver of a size (one side still 0 while a document loads) asks
+    // for tens of thousands of stripes.
+    readonly property real pitch: Math.max(root.unit * 0.08, (root.width + root.height) / 64)
+
+    // Made only while shown: every media node carries one, and a file that
+    // is where it should be needs none of it.
+    Loader {
+        anchors.fill: parent
+        active: root.visible
+        sourceComponent: Item {
+            Rectangle {
+                anchors.fill: parent
+                color: "#2b2e33"
+                clip: true
+
+                Repeater {
+                    // The pitch keeps it to 65; the cap holds it there while a new size reaches the pitch.
+                    model: Math.min(65, Math.ceil((root.width + root.height) / root.pitch) + 1)
+                    Rectangle {
+                        required property int index
+                        x: index * root.pitch
+                        y: 0
+                        width: root.unit * 0.02
+                        height: (root.width + root.height) * 1.5
+                        rotation: 45
+                        transformOrigin: Item.Top
+                        color: "#363a40"
+                    }
+                }
+            }
+
+            Column {
+                anchors.centerIn: parent
+                width: parent.width * 0.8
+                spacing: root.unit * 0.03
+
+                // A warning sign on a 22 pixel grid, drawn here so it is the same whatever icon theme
+                // the machine has, and in a render.
+                Item {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: root.unit * 0.18
+                    height: width
+
+                    Shape {
+                        width: 22
+                        height: 22
+                        scale: parent.width / 22
+                        transformOrigin: Item.TopLeft
+                        preferredRendererType: Shape.CurveRenderer
+
+                        ShapePath {
+                            fillColor: "#f67400"
+                            strokeColor: Qt.rgba(0.14, 0.15, 0.16, 0.6)
+                            strokeWidth: 1
+                            joinStyle: ShapePath.RoundJoin
+                            PathSvg { path: "M11 1 L21.2 20.9 H0.8 Z" }
+                        }
+                        ShapePath {
+                            fillColor: "white"
+                            strokeColor: "transparent"
+                            PathSvg { path: "M10 5 H12 V15 H10 Z M10 17 H12 V19 H10 Z" }
+                        }
+                    }
+                }
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: Studio.MediaResolver.fileName(root.source)
+                    color: "#eff0f1"
+                    font.pixelSize: Math.max(1, root.unit * 0.055)
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideMiddle
+                }
+            }
+        }
+    }
+}

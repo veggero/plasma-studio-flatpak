@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Stream status
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Whether the Stream node is live, its one action - go live or end the
+// stream - and how the stream is holding up: health, what it sends, and the
+// last minute of its bit rate.
+OutputSetting {
+    id: root
+    showLabel: false
+
+    readonly property bool live: !!root.node && root.node.running
+    readonly property color danger: Kirigami.Theme.negativeTextColor
+    readonly property string health: root.node ? root.node.health : "offline"
+    readonly property color healthColor: root.health === "healthy" ? Kirigami.Theme.positiveTextColor
+                                       : root.health === "unstable" || root.health === "reconnecting" ? Kirigami.Theme.neutralTextColor
+                                       : Kirigami.Theme.disabledTextColor
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing * 2
+
+        RowLayout {
+            Layout.fillWidth: true
+            // The on-air badge: a Pill at the size of the text beside it.
+            Rectangle {
+                id: livePill
+                visible: root.live
+                implicitWidth: liveText.implicitWidth + Kirigami.Units.smallSpacing * 4
+                implicitHeight: liveText.implicitHeight + 4
+                radius: height / 2
+                color: Qt.alpha(Kirigami.Theme.negativeTextColor, 0.14)
+                border.width: 1
+                border.color: Qt.alpha(Kirigami.Theme.negativeTextColor, 0.45)
+                Label {
+                    id: liveText
+                    anchors.centerIn: parent
+                    color: Kirigami.Theme.negativeTextColor
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.92
+                    text: "● " + i18nc("a stream on air, then for how long", "LIVE %1", Studio.OutputStatus.formatDuration(root.node ? root.node.elapsed : 0))
+                }
+                // A slow breath while on air.
+                SequentialAnimation on opacity {
+                    running: root.live
+                    loops: Animation.Infinite
+                    NumberAnimation { to: 0.72; duration: Kirigami.Units.veryLongDuration * 2; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1; duration: Kirigami.Units.veryLongDuration * 2; easing.type: Easing.InOutSine }
+                    onRunningChanged: if (!running) livePill.opacity = 1
+                }
+            }
+            // Off air; after a stream the destination dropped, why it ended.
+            Label {
+                objectName: "streamOffAir"
+                readonly property string dropped: root.node && root.node.helper ? root.node.helper.outputError : ""
+                visible: !root.live
+                Layout.fillWidth: true
+                text: dropped !== "" ? i18nc("a stream that ended by itself, then why", "Off air · %1", dropped) : i18n("Not on air")
+                color: dropped !== "" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                wrapMode: Text.Wrap
+            }
+            Item { Layout.fillWidth: true; visible: root.live }
+            Button {
+                id: streamToggle
+                objectName: "streamToggle"
+                highlighted: !root.live
+                icon.name: root.live ? "network-disconnect" : "network-connect"
+                icon.color: root.live ? root.danger : Kirigami.Theme.textColor
+                text: root.live ? i18n("End stream") : i18n("Go live")
+                onClicked: if (root.node) root.node.running = !root.live
+                // The style draws the label in the button's theme colours: red while it ends a broadcast.
+                Binding {
+                    target: streamToggle.Kirigami.Theme
+                    property: "textColor"
+                    value: root.danger
+                    when: root.live
+                }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: statusColumn.implicitHeight + Kirigami.Units.smallSpacing * 4
+            radius: Kirigami.Units.cornerRadius + 1
+            color: Kirigami.Theme.alternateBackgroundColor
+            border.width: 1
+            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.1)
+
+            ColumnLayout {
+                id: statusColumn
+                anchors.fill: parent
+                anchors.leftMargin: Kirigami.Units.smallSpacing * 2.5
+                anchors.rightMargin: anchors.leftMargin
+                anchors.topMargin: Kirigami.Units.smallSpacing * 2
+                anchors.bottomMargin: anchors.topMargin
+                spacing: Kirigami.Units.smallSpacing * 1.5
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Studio.Pill {
+                        objectName: "streamHealth"
+                        tone: root.health === "healthy" ? "positive" : root.health === "unstable" || root.health === "reconnecting" ? "warning" : "neutral"
+                        text: root.health === "healthy" ? i18n("Healthy") : root.health === "unstable" ? i18n("Unstable")
+                            : root.health === "reconnecting" ? i18nc("a dropped stream being tried again, then which try", "Reconnecting (%1)", String(root.node.helper.reconnectAttempt))
+                            : root.health === "dryRun" ? i18n("Dry run") : i18n("Offline")
+                    }
+                    Label {
+                        objectName: "streamFigures"
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignRight
+                        elide: Text.ElideMiddle
+                        font.family: Studio.SettingStyle.monoFamily
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        text: {
+                            if (!root.node || !root.live) return i18n("Nothing sent")
+                            if (root.health === "dryRun") return i18nc("a dry-run stream, then the file it writes", "Into %1", root.node.helper.exportPath.split("/").pop())
+                            const lost = root.node.lossPercent
+                            return [root.node.helper.encoder,
+                                    i18n("%1 Mb/s", (root.node.sentBitRate / 1e6).toFixed(1)),
+                                    i18n("%1 fps", Math.round(root.node.sentFrameRate)),
+                                    i18n("%1% lost", lost < 1 ? lost.toFixed(2) : lost.toFixed(1))].filter(part => part !== "").join(" · ")
+                        }
+                    }
+                }
+                Studio.BitrateSparkline {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 30
+                    samples: root.node && root.live ? root.node.bitRateHistory : []
+                    target: root.node ? root.node.bitrate * 1000 : 0
+                    color: root.healthColor
+                }
+            }
+        }
+    }
+}

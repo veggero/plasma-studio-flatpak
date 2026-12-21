@@ -1,0 +1,211 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The picture beside the code, at fit size, with the element under the caret
+// outlined and named. The outline travels from element to element as the
+// caret does.
+Rectangle {
+    id: root
+
+    required property var manager
+    property bool active: true
+    // The node the caret is in, its name, and its box in the active node's units.
+    property var outlined: null
+    property string label: ""
+    property rect box: Qt.rect(0, 0, 0, 0)
+    // Set while a panel below shows the time, which is then shown only there.
+    property bool panelShowsTime: false
+
+    readonly property var node: root.manager ? root.manager.activeNode : null
+    readonly property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
+    readonly property color muted: Qt.alpha(Kirigami.Theme.textColor, 0.66)
+
+    // The desk under the page: a shade off the window, darker in the dark.
+    color: root.dark ? Qt.darker(Kirigami.Theme.backgroundColor, 1.9)
+                     : Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.045)
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 38
+            color: Kirigami.Theme.backgroundColor
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 8
+                spacing: 6
+                Label {
+                    text: i18n("Live preview")
+                    color: root.muted
+                    font.pointSize: 9.4
+                }
+                Item { Layout.fillWidth: true }
+                Label {
+                    objectName: "codePreviewClock"
+                    visible: !root.panelShowsTime
+                    text: root.node ? Studio.Timecode.format(root.node.timestamp) : "--:--:--"
+                    font.family: Studio.SvgHelper.drawnFamily("Noto Sans Mono")
+                    font.pointSize: 9
+                }
+                ToolButton {
+                    objectName: "codePreviewPlay"
+                    visible: !root.panelShowsTime
+                    Accessible.name: ToolTip.text
+                    icon.name: surface.item && surface.item.playing ? "media-playback-pause" : "media-playback-start"
+                    display: AbstractButton.IconOnly
+                    implicitWidth: 26
+                    implicitHeight: 26
+                    enabled: !!root.node && root.node.duration > 0
+                    onClicked: if (surface.item) surface.item.togglePlay()
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    ToolTip.text: surface.item && surface.item.playing ? i18n("Pause") : i18n("Play")
+                }
+            }
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Qt.alpha(Kirigami.Theme.textColor, 0.10)
+            }
+        }
+
+        Item {
+            id: stage
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+
+            // The page at the largest size that leaves the desk around it.
+            readonly property real aspect: root.node && root.node.height > 0 ? root.node.width / root.node.height : 9 / 16
+            readonly property real fitWidth: Math.min(stage.width - 90, (stage.height - 60) * aspect)
+            readonly property real fitHeight: fitWidth / aspect
+
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.largeSpacing * 4
+                visible: !root.node
+                icon.name: "view-preview"
+                text: i18n("Nothing to show")
+            }
+
+            // Built only while the view shows: kept alive off-tab, it would be
+            // a second consumer reporting every element as fully visible.
+            Loader {
+                id: surface
+                active: root.active && !!root.node
+                x: (stage.width - stage.fitWidth) / 2
+                y: (stage.height - stage.fitHeight) / 2
+                width: stage.fitWidth
+                height: stage.fitHeight
+                sourceComponent: Item {
+                    readonly property bool playing: controller.playing
+                    function togglePlay() {
+                        if (controller.playing) return controller.pause()
+                        let n = controller.target
+                        if (n && n.timestamp >= n.t + n.duration) n.timestamp = n.t
+                        controller.play()
+                    }
+
+                    // Rendered offscreen at the page's screen size, shown by a window onto it.
+                    Item {
+                        x: -100000
+                        Studio.PlaybackController {
+                            id: controller
+                            readonly property real density: Math.min(2, Screen.devicePixelRatio || 1)
+                            textureWidth: stage.fitWidth * density
+                            textureHeight: stage.fitHeight * density
+                        }
+                    }
+                    // Taking the node over must not move its playhead: the
+                    // controller pushes its own time down, on completion too.
+                    readonly property var held: root.node
+                    onHeldChanged: adopt()
+                    Component.onCompleted: adopt()
+                    function adopt() {
+                        let time = held ? held.timestamp : 0
+                        controller.timestamp = time
+                        controller.target = held
+                        if (held) held.timestamp = time
+                    }
+
+                    ShaderEffectSource {
+                        anchors.fill: parent
+                        sourceItem: controller
+                        live: true
+                    }
+                    Studio.MiniAudioEngine {
+                        target: root.node && root.node.audioPart ? root.node.audioPart : null
+                        playing: controller.playing && !controller.starting
+                        timestamp: root.node ? root.node.timestamp : 0
+                        volume: Studio.PlaybackPrefs.level
+                    }
+                }
+            }
+
+            // The page's own shadow, as it sits on the desk.
+            Kirigami.ShadowedRectangle {
+                z: -1
+                visible: surface.active
+                x: surface.x
+                y: surface.y
+                width: surface.width
+                height: surface.height
+                color: "transparent"
+                shadow.size: 30
+                shadow.yOffset: 8
+                shadow.color: Qt.rgba(0, 0, 0, 0.2)
+            }
+
+            // The element under the caret.
+            Rectangle {
+                readonly property real scale: root.node && root.node.width > 0 ? stage.fitWidth / root.node.width : 0
+                readonly property bool has: surface.active && root.box.width > 0 && root.box.height > 0
+                visible: opacity > 0
+                opacity: has ? 1 : 0
+                x: surface.x + root.box.x * scale - 2
+                y: surface.y + root.box.y * scale - 2
+                width: root.box.width * scale + 4
+                height: root.box.height * scale + 4
+                color: "transparent"
+                border.width: 2
+                border.color: Kirigami.Theme.highlightColor
+                Behavior on x { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+                Behavior on y { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+                Behavior on width { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+                Behavior on height { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+                Rectangle {
+                    objectName: "codePreviewBadge"
+                    x: 10
+                    y: 10
+                    visible: root.label !== ""
+                    width: badgeText.implicitWidth + 12
+                    height: badgeText.implicitHeight + 2
+                    radius: height / 2
+                    color: Kirigami.Theme.highlightColor
+                    Label {
+                        id: badgeText
+                        anchors.centerIn: parent
+                        text: root.label
+                        color: Kirigami.Theme.highlightedTextColor
+                        font.pointSize: 7.9
+                        font.weight: Font.Medium
+                    }
+                }
+            }
+        }
+    }
+}

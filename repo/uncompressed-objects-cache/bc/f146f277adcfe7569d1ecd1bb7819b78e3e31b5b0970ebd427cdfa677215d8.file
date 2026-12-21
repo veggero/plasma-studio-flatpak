@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// Colour bars with a sweeping marker: what a capture shows in a sandbox
+// instead of a real device, moving so that a live picture reads as live.
+Item {
+    id: root
+
+    property bool running: true
+    property real sweep: 0
+
+    implicitWidth: 1280
+    implicitHeight: 720
+
+    Row {
+        id: bars
+        width: parent.width
+        height: parent.height * 0.75
+        Repeater {
+            model: ["#bfbfbf", "#bfbf00", "#00bfbf", "#00bf00", "#bf00bf", "#bf0000", "#0000bf"]
+            Rectangle {
+                required property string modelData
+                width: bars.width / 7
+                height: bars.height
+                color: modelData
+            }
+        }
+    }
+
+    Rectangle {
+        y: bars.height
+        width: parent.width
+        height: parent.height - bars.height
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0; color: "black" }
+            GradientStop { position: 1; color: "white" }
+        }
+    }
+
+    Rectangle {
+        x: root.sweep * (root.width - width)
+        width: root.width / 24
+        height: root.height
+        color: "white"
+        opacity: 0.8
+    }
+
+    FrameAnimation {
+        running: root.running && root.visible
+        onTriggered: root.sweep = (root.sweep + frameTime / 4) % 1
+    }
+}

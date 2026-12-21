@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// The time ruler strip the timeline and the dopesheet wear: a label at every
+// major tick along the top, the ticks rising from the bottom edge.
+Rectangle {
+    id: ruler
+    height: 26
+    color: Kirigami.Theme.backgroundColor
+
+    required property real timeScale
+    property real scrollX: 0
+    // Labels as plain seconds ("1.5s"), for the short spans keyframes live on.
+    property bool secondsLabels: false
+
+    // Seconds between major ticks, at the coarsest step that keeps them 80px apart;
+    // under a tenth of a second, 1, 2 and 5 of as fine a unit as the zoom goes.
+    readonly property real interval: {
+        let minIntervalSecs = 80 / (ruler.timeScale * 1000)
+        if (minIntervalSecs <= 0.1) {
+            let unit = Math.pow(10, Math.floor(Math.log10(minIntervalSecs)))
+            return [1, 2, 5, 10].map(m => m * unit).find(s => s >= minIntervalSecs * (1 - 1e-9))
+        }
+        let intervals = [0.5, 1, 2, 5, 10, 15, 30, 60, 300, 600, 1800, 3600]
+        return intervals.find(s => s >= minIntervalSecs) ?? intervals[intervals.length - 1]
+    }
+    // Quarters, unless the step is a multiple of five and fifths land on whole units.
+    readonly property real leadingDigit: Number((ruler.interval / Math.pow(10, Math.floor(Math.log10(ruler.interval) + 1e-9))).toPrecision(6))
+    readonly property int subdivisions: ruler.leadingDigit === 5 || [15, 300].includes(ruler.interval) ? 5 : 4
+    // The places after the second a label needs to tell its tick from the next.
+    readonly property int places: ruler.interval >= 1 ? 0 : Math.ceil(-Math.log10(ruler.interval) - 1e-9)
+
+    readonly property color tickColor: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+    readonly property color edgeColor: Qt.alpha(Kirigami.Theme.textColor, 0.16)
+    readonly property color labelColor: Kirigami.Theme.disabledTextColor
+    onTickColorChanged: canvas.requestPaint()
+    onLabelColorChanged: canvas.requestPaint()
+    onWidthChanged: canvas.requestPaint()
+    onHeightChanged: canvas.requestPaint()
+    onTimeScaleChanged: canvas.requestPaint()
+    onScrollXChanged: canvas.requestPaint()
+
+    // "M:SS", with hours only when there are any, and for sub-second ticks
+    // hundredths, or finer where the ticks are closer than a hundredth.
+    function formatTick(totalSecs) {
+        if (ruler.secondsLabels) return totalSecs.toFixed(ruler.places) + "s"
+        let shown = ruler.places > 0 ? Math.max(2, ruler.places) : 0
+        let unit = Math.pow(10, shown)
+        let parts = Math.round(totalSecs * unit)
+        let s = Math.floor(parts / unit)
+        let hrs = Math.floor(s / 3600), mins = Math.floor((s % 3600) / 60), secs = s % 60
+        let base = hrs > 0 ? hrs + ":" + String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0") : mins + ":" + String(secs).padStart(2, "0")
+        return shown > 0 ? base + "." + String(parts % unit).padStart(shown, "0") : base
+    }
+
+    Canvas {
+        id: canvas
+        anchors.fill: parent
+        onPaint: {
+            let ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            let dpr = Window.devicePixelRatio || 1
+            function snap(v) { return (Math.round(v * dpr) + 0.5) / dpr }
+            ctx.lineWidth = 1 / dpr
+            let smallFont = Kirigami.Theme.smallFont
+            let fontPx = smallFont.pixelSize > 0 ? smallFont.pixelSize : Math.round((smallFont.pointSize || 8) * 1.34)
+            // Named as drawn: Context2D takes only an installed family, and warns at every paint otherwise.
+            ctx.font = fontPx + "px '" + Studio.SvgHelper.drawnFamily(smallFont.family) + "'"
+            ctx.textAlign = "left"
+            ctx.textBaseline = "top"
+
+            let pxPerSec = ruler.timeScale * 1000
+            let interval = ruler.interval, parts = ruler.subdivisions
+            let majorTop = height - 9, minorTop = height - 4
+            // Placed by absolute time and shifted by the scroll, so labels stay truthful zoomed in.
+            let numTicks = Math.ceil(width / pxPerSec / interval) + 1
+            let firstTick = Math.floor(ruler.scrollX / pxPerSec / interval)
+            function each(fn) {
+                for (let n = 0; n <= numTicks; n++) {
+                    let i = firstTick + n
+                    if (i < 0) continue
+                    let x = i * interval * pxPerSec - ruler.scrollX
+                    if (x > width) break
+                    fn(i, x)
+                }
+            }
+
+            ctx.strokeStyle = ruler.tickColor
+            ctx.beginPath()
+            each((i, x) => {
+                ctx.moveTo(snap(x), majorTop)
+                ctx.lineTo(snap(x), height)
+                for (let j = 1; j < parts; j++) {
+                    let subX = snap(x + j * interval / parts * pxPerSec)
+                    if (subX <= width) { ctx.moveTo(subX, minorTop); ctx.lineTo(subX, height) }
+                }
+            })
+            ctx.stroke()
+
+            ctx.fillStyle = ruler.labelColor
+            each((i, x) => ctx.fillText(ruler.formatTick(i * interval), snap(x) + 3, Math.max(2, (majorTop - fontPx) / 2)))
+
+            ctx.strokeStyle = ruler.edgeColor
+            ctx.beginPath()
+            ctx.moveTo(0, snap(height - 1))
+            ctx.lineTo(width, snap(height - 1))
+            ctx.stroke()
+        }
+    }
+}

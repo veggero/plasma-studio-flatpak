@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Playback Controller
+ * @description Play and pause buttons for its target.
+ * @keywords play pause controls interactive
+ * @typedef {InheritElement} PlaybackController
+ * @category Video Elements
+ * @icon media-playback-start
+ * @weight 5
+ * @param {button} play - Play
+ * @param {button} pause - Pause
+ */
+import QtQuick
+import QtQuick as QQ
+import Studio
+
+InheritElement {
+    id: root
+    t: 0
+    duration: 0
+
+    property real playbackHead: 0
+    // The head is pushed to the target as it moves, and the target's own seeks
+    // come back as the head: following the time map as well would chase itself.
+    followsTimeMap: false
+
+    // Where the target's content ends on its own clock.
+    readonly property real targetEnd: target ? target.t + target.duration : 0
+
+    // Whether running off the end starts over, and over what: [loopFrom,
+    // loopTo) on the target's clock, or all of it while loopTo is not past loopFrom.
+    property bool loop: false
+    property real loopFrom: 0
+    property real loopTo: 0
+    readonly property bool hasLoopRange: loopTo > loopFrom
+    readonly property real loopStart: hasLoopRange ? Math.max(loopFrom, target ? target.t : 0) : (target ? target.t : 0)
+    readonly property real loopEnd: hasLoopRange ? Math.min(loopTo, targetEnd) : targetEnd
+    // The playhead went back to loopStart.
+    signal looped()
+
+    // Its own time follows too: play and pause push it down to the target,
+    // which must not move the playhead back to where it last was.
+    onPlaybackHeadChanged: {
+        root.timestamp = playbackHead
+        if (target) {
+            target.timestamp = playbackHead
+        }
+    }
+
+    // Taken up, its time is handed down whole: a node it shares with something else may hold that one's.
+    onTargetChanged: if (target) { playbackHead = target.timestamp; if (target.retime) target.retime() }
+
+    Connections {
+        target: root.target
+        // A seek from outside re-anchors the running clock.
+        function onTimestampChanged() {
+            let externalSeek = root.target.timestamp !== root.playbackHead
+            root.playbackHead = root.target.timestamp
+            if (externalSeek && root.playing && !root.starting) root.computeAndStartAnim()
+        }
+        // A target's duration can still be loading when play is pressed.
+        function onDurationChanged() {
+            if (root.playing && !root.starting) root.computeAndStartAnim()
+        }
+    }
+
+    // The playhead runs on the wall clock rather than on an animation: the
+    // sound free-runs on the audio device's clock, and a render-loop animation
+    // falls behind it on footage the decoder cannot keep up with. At `speed`
+    // times the wall clock, re-anchored where the speed changes.
+    property real runFrom: 0
+    property real runSince: 0
+    onSpeedChanged: if (playbackClock.running) root.computeAndStartAnim()
+    // Whether the clock runs backwards, down to the start (looping, round from loopEnd).
+    property bool reverse: false
+    onReverseChanged: if (playbackClock.running) root.computeAndStartAnim()
+    // Where running backwards stops.
+    readonly property real headStart: root.loop ? root.loopStart : (target ? target.t : 0)
+
+    // A parent controller drives this same state through InheritElement.
+    // Its zero-length target has no clock to run; this controller runs its own.
+    onPlayingChanged: {
+        if (!playing) { playbackClock.running = false; root.starting = false }
+        else if (!root.starting) startAnimIfNeeded()
+    }
+
+    // Pressed play, the clock waits for the videos' streams to decode past
+    // the paused picture, up to a moment, so picture and sound start together.
+    property bool starting: false
+    QQ.Timer {
+        interval: 400
+        running: root.starting
+        onTriggered: root.startClock()
+    }
+    Connections {
+        target: PendingFrames
+        enabled: root.starting
+        function onStartingChanged() { if (PendingFrames.starting === 0) root.startClock() }
+    }
+    function startClock() {
+        root.starting = false
+        if (root.playing) startAnimIfNeeded()
+    }
+
+    QQ.FrameAnimation {
+        id: playbackClock
+        running: false
+        onTriggered: {
+            if (root.reverse) return root.runBackwards(root.runFrom - (Date.now() - root.runSince) * root.speed)
+            let head = root.runFrom + (Date.now() - root.runSince) * root.speed
+            let end = root.loop ? root.loopEnd : root.targetEnd
+            if (head < end) root.playbackHead = head
+            else if (root.loop && end > root.loopStart) root.wrap(root.loopStart + (head - end) % (end - root.loopStart))
+            else { root.playbackHead = root.targetEnd; root.pause() }
+        }
+    }
+
+    TextureHelper {
+        rootItem: root
+        targetItem: root.target
+    }
+
+    function runBackwards(head) {
+        let start = root.headStart
+        if (head > start) root.playbackHead = head
+        else if (root.loop && root.loopEnd > start) root.wrap(root.loopEnd - (start - head) % (root.loopEnd - start))
+        else { root.playbackHead = start; root.pause() }
+    }
+
+    // A zero targetEnd is a duration that hasn't loaded yet, not "at the end".
+    function computeAndStartAnim() {
+        if (!target || !(root.reverse ? playbackHead > root.headStart : targetEnd > playbackHead)) return;
+        root.runFrom = root.playbackHead;
+        root.runSince = Date.now();
+        playbackClock.running = true;
+    }
+
+    function startAnimIfNeeded() {
+        if (playbackClock.running) return;
+        computeAndStartAnim();
+    }
+
+    // Round the loop, the clock re-anchored there.
+    function wrap(head) {
+        root.runFrom = head
+        root.runSince = Date.now()
+        root.playbackHead = head
+        root.looped()
+    }
+
+    // For callers about to write a big jump to target.timestamp, like a scrubber drag.
+    function pauseForSeek() { playbackClock.running = false }
+
+    function play() {
+        if (!target) return;
+        // Backwards there is nothing before the start to play, unless looping round from the end.
+        if (root.reverse && playbackHead <= root.headStart) {
+            if (!(loop && loopEnd > loopStart)) return
+            playbackHead = loopEnd
+        }
+        if (!root.reverse && targetEnd > 0 && playbackHead >= targetEnd) {
+            playbackHead = 0;
+        }
+        // Looping, a playhead past the stretch starts at its beginning; one before it runs into it.
+        if (loop && loopEnd > loopStart && playbackHead >= loopEnd && !root.reverse) playbackHead = loopStart
+        if (root.playing) return startAnimIfNeeded()
+        root.starting = true
+        root.playing = true
+        // Backwards nothing is heard, and the pictures come a batch at a time anyway.
+        if (PendingFrames.starting === 0 || root.reverse) root.startClock()
+    }
+
+    function pause() {
+        root.playing = false
+    }
+}

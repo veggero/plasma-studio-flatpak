@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Linear Blur
+ * @description Blurs more and more along one direction, as tilt-shift does.
+ * @keywords tilt shift directional motion
+ * @typedef {Blur} LinearBlur
+ * @category Graphical Effects
+ * @icon blur
+ * @group Blur
+ * @weight 98
+ * @param {slider<-180,180>} angle - Angle
+ * @param {slider<0,1>} start - Start
+ * @param {slider<0,1>} end - End
+ */
+import QtQuick
+import Studio
+
+Blur {
+    levels: 6
+
+    // Direction the strength ramps along, in degrees.
+    property real angle: 90
+    // Where along that direction the blur starts and reaches full radius,
+    // 0 and 1 being the two edges of the element.
+    property real start: 0.5
+    property real end: 1
+
+    fragmentShader: "qrc:/shaders/linearblur.frag.qsb"
+}

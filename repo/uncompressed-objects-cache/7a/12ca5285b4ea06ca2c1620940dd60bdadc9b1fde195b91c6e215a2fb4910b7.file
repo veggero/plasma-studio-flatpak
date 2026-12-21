@@ -1,0 +1,221 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The group's markers as flags on the ruler: a click goes there, a drag
+// moves one, a double-click renames it and the context menu recolours or
+// removes it. Shared by the timeline and the keyframes panel, as RangeMarks is.
+Item {
+    id: flags
+
+    required property Studio.TimeAxis axis
+    required property Studio.TimelineMarkers markers
+    required property Studio.NodeManager manager
+    // What takes the keys on a press.
+    required property Item keysTo
+    required property real frameStep
+    required property real playheadTime
+    // (time, modifiers) => where a drag at `time` lands, as the panel's own drags snap.
+    required property var snapTime
+    signal seekRequested(real time)
+    // Where a drag has caught, to draw the line; -1 when it lets go.
+    signal snapShown(real time)
+    // Where time 0 sits along the ruler.
+    property real inset: 0
+    function onFrame(time) { return flags.frameStep > 0 ? Math.round(time / flags.frameStep) * flags.frameStep : time }
+
+    Repeater {
+        model: flags.markers.markers
+
+        Item {
+            id: flag
+
+            required property var modelData
+            readonly property bool dragging: grab.dragging
+            property real dragTime: modelData.time
+            readonly property real shownTime: dragging ? dragTime : modelData.time
+
+            x: Math.round(flags.axis.viewXOf(shownTime) + flags.inset)
+            width: tag.width + 2
+            height: 18
+            visible: x > -width && x < flags.width
+            z: dragging ? 2 : 1
+
+            Rectangle {
+                width: 2
+                height: 18
+                color: flag.modelData.color
+            }
+
+            Rectangle {
+                id: tag
+                x: 2
+                width: label.implicitWidth + 10
+                height: 14
+                color: flag.modelData.color
+                topRightRadius: 3
+                bottomRightRadius: 3
+                scale: flag.dragging ? 1.06 : 1
+                transformOrigin: Item.Left
+                Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+                Text {
+                    id: label
+                    anchors.centerIn: parent
+                    visible: !field.visible
+                    text: flag.modelData.label
+                    color: "white"
+                    font.pixelSize: 10
+                    font.weight: Font.Medium
+                }
+            }
+
+            TextField {
+                id: field
+                visible: false
+                focus: visible
+                x: 2
+                y: -1
+                width: Math.max(Kirigami.Units.gridUnit * 6, label.implicitWidth + 24)
+                height: 18
+                topPadding: 0
+                bottomPadding: 0
+                font.pixelSize: 10
+                onEditingFinished: if (visible) flag.commitRename()
+                onActiveFocusChanged: if (!activeFocus && visible) flag.commitRename()
+                Keys.onEscapePressed: visible = false
+            }
+
+            function write(text) { flags.manager.setNodeProperty(flags.markers.groupItem, "markers", text) }
+            function beginRename() {
+                field.text = flag.modelData.label
+                field.visible = true
+                field.forceActiveFocus()
+                field.selectAll()
+            }
+            function commitRename() {
+                field.visible = false
+                if (field.text !== flag.modelData.label) flag.write(flags.markers.withLabel(flag.modelData.index, field.text))
+            }
+
+            MouseArea {
+                id: grab
+                anchors.fill: parent
+                anchors.margins: -2
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                preventStealing: true
+                cursorShape: dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                property bool dragging: false
+                property real pressX: 0
+                ToolTip.visible: containsMouse && !dragging && !(menuLoader.item && menuLoader.item.visible)
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18nc("@info:tooltip a timeline marker: its label and time", "%1 at %2", flag.modelData.label, Studio.Timecode.format(flag.modelData.time))
+                hoverEnabled: true
+
+                // In the ruler's coordinates: the flag itself moves under the pointer.
+                function rulerX(mouse) { return grab.mapToItem(flags, mouse.x, 0).x }
+                onPressed: (mouse) => {
+                    flags.keysTo.forceActiveFocus()
+                    if (mouse.button === Qt.RightButton) { menuLoader.load().popup(); return }
+                    pressX = rulerX(mouse)
+                    flag.dragTime = flag.modelData.time
+                }
+                onPositionChanged: (mouse) => {
+                    if (!pressed || !(mouse.buttons & Qt.LeftButton)) return
+                    let x = rulerX(mouse)
+                    if (!dragging && Math.abs(x - pressX) < Qt.styleHints.startDragDistance) return
+                    dragging = true
+                    let t = flag.modelData.time + (x - pressX) / flags.axis.timeScale
+                    let landed = flags.snapTime(t, mouse.modifiers)
+                    flag.dragTime = Math.max(0, landed)
+                    flags.snapShown(landed !== flags.onFrame(t) ? landed : -1)
+                }
+                onReleased: (mouse) => {
+                    flags.snapShown(-1)
+                    if (mouse.button !== Qt.LeftButton) return
+                    if (dragging) {
+                        dragging = false
+                        if (flag.dragTime !== flag.modelData.time) flag.write(flags.markers.withMoved(flag.modelData.index, flag.dragTime))
+                    } else {
+                        flags.seekRequested(flag.modelData.time)
+                    }
+                }
+                // Taken away mid-drag: the flag goes back where it was.
+                onCanceled: {
+                    dragging = false
+                    flags.snapShown(-1)
+                }
+                onDoubleClicked: flag.beginRename()
+            }
+
+            Studio.MenuLoader {
+                id: menuLoader
+                sourceComponent: Menu {
+                    id: menu
+                    MenuItem {
+                        text: i18n("Rename…")
+                        icon.name: "edit-rename"
+                        onTriggered: flag.beginRename()
+                    }
+                    MenuItem {
+                        text: i18n("Go to Marker")
+                        icon.name: "go-jump"
+                        onTriggered: flags.seekRequested(flag.modelData.time)
+                    }
+                    MenuItem {
+                        text: i18n("Move to Playhead")
+                        icon.name: "go-jump-locationbar"
+                        onTriggered: flag.write(flags.markers.withMoved(flag.modelData.index, flags.playheadTime))
+                    }
+                    MenuSeparator {}
+                    // The palette as a row of swatches.
+                    Item {
+                        implicitWidth: swatches.implicitWidth + Kirigami.Units.largeSpacing * 2
+                        implicitHeight: swatches.implicitHeight + Kirigami.Units.smallSpacing * 2
+                        RowLayout {
+                            id: swatches
+                            anchors.centerIn: parent
+                            spacing: Kirigami.Units.smallSpacing
+                            Repeater {
+                                model: flags.markers.palette
+                                AbstractButton {
+                                    required property var modelData
+                                    Accessible.name: ToolTip.text
+                                    implicitWidth: Kirigami.Units.gridUnit
+                                    implicitHeight: Kirigami.Units.gridUnit
+                                    hoverEnabled: true
+                                    // Closed first: the new colour rebuilds the flags, this menu with them.
+                                    onClicked: {
+                                        menu.close()
+                                        flag.write(flags.markers.withColor(flag.modelData.index, modelData))
+                                    }
+                                    background: Rectangle {
+                                        radius: height / 2
+                                        color: parent.modelData
+                                        border.width: Qt.colorEqual(parent.modelData, flag.modelData.color) ? 2 : parent.hovered ? 1 : 0
+                                        border.color: Kirigami.Theme.textColor
+                                    }
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                                    ToolTip.text: i18n("Color the marker %1", String(modelData))
+                                }
+                            }
+                        }
+                    }
+                    MenuSeparator {}
+                    MenuItem {
+                        text: i18n("Remove Marker")
+                        icon.name: "edit-delete"
+                        onTriggered: flag.write(flags.markers.withRemoved(flag.modelData.index))
+                    }
+                }
+            }
+        }
+    }
+}

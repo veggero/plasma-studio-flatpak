@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A text setting, stored and shown as-is: one line written as the field is
+// left, or with `string<lines>` a box of a few lines written as it is typed,
+// what is typed before it is left one undo step.
+SettingRow {
+    id: root
+
+    readonly property bool lines: !!root.propertyType && root.propertyType.lines
+    readonly property string stored: root.mixed ? "" : String(root.sourceValue ?? "")
+    readonly property string placeholder: root.mixed ? i18nc("@info several values that differ", "Mixed") : ""
+
+    Studio.UndoGesture {
+        id: run
+        manager: root.manager
+        text: root.manager?.changeText(root.sourceItem, root.propKey) ?? ""
+    }
+    function typed(text) {
+        run.active = true
+        root.write(text)
+    }
+    function endRun() { run.active = false }
+
+    FontMetrics {
+        id: lineMetrics
+        font: Studio.SettingStyle.font
+    }
+
+    Loader {
+        Layout.fillWidth: true
+        sourceComponent: root.lines ? box : field
+    }
+
+    Component {
+        id: field
+        TextField {
+            text: root.stored
+            placeholderText: root.placeholder
+            Accessible.name: root.visibleName
+            font: Studio.SettingStyle.font
+            implicitHeight: Studio.SettingStyle.fieldHeight
+            // The field is shorter than Breeze's own, so its text keeps to the middle.
+            topPadding: 0
+            bottomPadding: 0
+            verticalAlignment: TextInput.AlignVCenter
+            // Passing through writes nothing, so a mixed selection stays as it was.
+            onEditingFinished: if (text !== root.stored) root.write(text)
+        }
+    }
+
+    Component {
+        id: box
+        // As tall as its text, up to six lines.
+        ScrollView {
+            implicitHeight: Math.min(area.implicitHeight, lineMetrics.lineSpacing * 6 + area.topPadding + area.bottomPadding)
+            TextArea {
+                id: area
+                wrapMode: TextEdit.Wrap
+                placeholderText: root.placeholder
+                Accessible.name: root.visibleName
+                font: Studio.SettingStyle.font
+                // The stored text while nothing is typed here.
+                Binding on text {
+                    when: !area.activeFocus
+                    value: root.stored
+                    restoreMode: Binding.RestoreNone
+                }
+                onTextChanged: if (area.activeFocus && area.text !== root.stored) root.typed(area.text)
+                onActiveFocusChanged: if (!area.activeFocus) root.endRun()
+                // Tab goes on through the panel; a text box would take it as a character.
+                Keys.onTabPressed: area.nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                Keys.onBacktabPressed: area.nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
+                Keys.onEscapePressed: area.focus = false
+            }
+        }
+    }
+}

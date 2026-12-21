@@ -1,0 +1,105 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Grid Layout
+ * @description Arranges elements in a grid.
+ * @keywords table cells tiles
+ * @typedef {BaseGroup} LayoutGrid
+ * @category Position and Geometry
+ * @icon labplot-editgrid
+ * @weight 23
+ * @group Layout
+ * @groupicon distribute-horizontal-equal
+ * @param {number} spacing - Spacing
+ * @param {number<0>} columns - Columns
+ * @param {number<0>} rows - Rows
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.BaseGroup {
+    id: root
+    name: "Grid"
+
+    property real spacing: 0
+
+    // Zero is "work it out from the other one"; zero on both is QtQuick's
+    // default of four columns.
+    property int columns: 0
+    property int rows: 0
+
+    width: frame.width
+    height: frame.height
+
+    // The copies the positioner has laid out, in `targets` order.
+    readonly property var copies: Array.from(frame.children)
+        .filter(c => c.targetItem !== undefined)
+
+    // Each copy's size, which is what the positioner will find.
+    readonly property var shape: root.copies.map(c => Qt.size(c.width, c.height))
+    onShapeChanged: frame.forceLayout()
+
+    // Where target `i` is drawn, in this node's own space.
+    function copyRect(i) {
+        let c = root.copies[i]
+        return c ? Qt.rect(c.x, c.y, c.width, c.height) : Qt.rect(0, 0, 0, 0)
+    }
+
+    // A target the playhead is outside is laid out but not painted, so it cannot be hit.
+    function getTargetFromPoint(x, y) {
+        let cs = root.copies
+        for (let k = cs.length - 1; k >= 0; --k) {
+            let c = cs[k], t = c.targetItem
+            if (!t || !elementIsPlaying(t)) continue
+            let lx = x - c.x, ly = y - c.y
+            if (lx < 0 || ly < 0 || lx >= c.width || ly >= c.height) continue
+            if (t.getTargetFromPoint(lx, ly)) return t
+        }
+        return null
+    }
+
+    Grid {
+        id: frame
+        spacing: root.spacing
+        columns: root.columns
+        rows: root.rows
+        horizontalItemAlignment: Grid.AlignHCenter
+        verticalItemAlignment: Grid.AlignVCenter
+
+        // A positioner arranges its children on polish, and an element off
+        // screen is in no window to polish it.
+        onSpacingChanged: frame.forceLayout()
+        onColumnsChanged: frame.forceLayout()
+        onRowsChanged: frame.forceLayout()
+
+        Repeater {
+            model: root.targets
+
+            // Faint rather than invisible: Qt culls a fully transparent item,
+            // and a culled source stops rendering its texture.
+            Studio.LayoutCopy {
+                required property var modelData
+                rootItem: root
+                targetItem: modelData
+                opacity: 0.001
+            }
+        }
+    }
+
+    // Every copy through the one compositor, which is what lets a copy carry a
+    // blend mode.
+    Studio.BlendCompositor {
+        anchors.fill: parent
+
+        layers: root.copies
+        modes: root.copies.map(c => c.targetItem && c.targetItem.blendMode !== undefined
+                                    ? c.targetItem.blendMode : "normal")
+        opacities: root.copies.map(c => c.targetItem && c.targetItem.blendOpacity !== undefined
+                                        ? c.targetItem.blendOpacity : 1)
+        visibles: root.copies.map(c => c.targetItem ? root.elementIsPlaying(c.targetItem) : 0)
+        density: root.width > 0 ? root.textureWidth / root.width : 1
+        bitDepth: root.bitDepth
+        exactSize: root.exactTextureSizing
+    }
+}

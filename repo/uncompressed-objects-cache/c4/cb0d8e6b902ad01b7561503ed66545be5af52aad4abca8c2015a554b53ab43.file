@@ -1,0 +1,127 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Text Area
+ * @description Several lines of text to type.
+ * @keywords input multiline interactive
+ * @typedef {UIControl} UITextArea
+ * @category Interface
+ * @icon format-text-blockquote
+ * @weight 92
+ * @param {string<lines>} text - Text
+ * @param {string} placeholder - Placeholder
+ * @param {bool} enabled - Enabled
+ * @param {number} width - Width
+ * @param {number} height - Height
+ * @param {color} accentColor - Accent
+ * @param {color} textColor - Text color
+ * @param {color} backgroundColor - Background
+ * @param {number} cornerRadius - Corner radius
+ * @param {font} fontFamily - Font
+ * @param {number} fontSize - Font size
+ */
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic as Controls
+import Studio as Studio
+
+Studio.UIControl {
+    id: root
+    name: "Text Area"
+    width: 260
+    height: 120
+
+    property string text: ""
+    property string placeholder: "Type here"
+
+    control: area
+    typing: true
+    role: "text"
+    accessibleName: placeholder !== "" ? placeholder : name
+
+    readonly property bool hot: pointerOver && enabled
+    readonly property real pad: Math.round(fontSize * 0.8)
+
+    // The frame, drawn under the lines it scrolls.
+    Rectangle {
+        anchors.fill: parent
+        radius: root.radius
+        color: root.backgroundColor
+        border.width: root.focused ? 2 : 1.5
+        border.color: root.focused ? root.accentColor : root.hot ? root.hairlineHover : root.hairline
+        opacity: root.enabled ? 1 : 0.4
+    }
+
+    Flickable {
+        id: lines
+        anchors.fill: parent
+        anchors.margins: 3
+        clip: true
+        interactive: false
+        contentWidth: width
+        contentHeight: area.implicitHeight
+        opacity: root.enabled ? 1 : 0.4
+
+        // The caret stays in view as the text grows.
+        function follow(r) {
+            if (r.y < contentY) contentY = r.y
+            else if (r.y + r.height > contentY + height) contentY = r.y + r.height - height
+        }
+
+        Controls.TextArea.flickable: Controls.TextArea {
+            id: area
+            text: root.text
+            placeholderText: root.placeholder
+            wrapMode: TextEdit.Wrap
+            font.family: root.fontFamily
+            font.pixelSize: root.fontSize
+            color: root.textColor
+            placeholderTextColor: root.quiet
+            renderType: Text.CurveRendering
+            selectionColor: Qt.alpha(root.accentColor, 0.4)
+            selectedTextColor: root.textColor
+            leftPadding: root.pad - 3
+            rightPadding: root.pad - 3
+            topPadding: Math.round(root.fontSize * 0.6)
+            bottomPadding: topPadding
+            Accessible.name: root.accessibleName
+            onTextChanged: if (text !== root.text) { root.text = text; root.edited() }
+            onCursorRectangleChanged: lines.follow(cursorRectangle)
+            background: null
+
+            persistentSelection: true
+
+            // The caret, drawn here as the area is never the window's focus.
+            Rectangle {
+                x: area.cursorRectangle.x
+                y: area.cursorRectangle.y
+                width: 2
+                height: area.cursorRectangle.height
+                color: root.accentColor
+                visible: root.focused && blink.on
+            }
+            Timer {
+                id: blink
+                property bool on: true
+                running: root.focused
+                interval: 530
+                repeat: true
+                onTriggered: on = !on
+                onRunningChanged: on = true
+            }
+            onCursorPositionChanged: { blink.on = true; blink.restart() }
+        }
+    }
+
+    // A slim bar while the text runs past the box.
+    Rectangle {
+        visible: lines.contentHeight > lines.height
+        x: parent.width - width - 5
+        y: 5 + (parent.height - 10 - height) * (lines.contentY / Math.max(1, lines.contentHeight - lines.height))
+        width: 4
+        height: Math.max(20, (parent.height - 10) * lines.height / lines.contentHeight)
+        radius: 2
+        color: root.quiet
+    }
+}

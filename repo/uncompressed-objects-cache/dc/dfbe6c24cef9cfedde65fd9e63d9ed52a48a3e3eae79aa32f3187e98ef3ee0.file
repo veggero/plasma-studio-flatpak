@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio
+
+// The FBO at one node boundary: renders whatever `targetItem` nominates as its
+// renderSource into a texture sized for how much of it is being shown.
+// Instantiating one is also how a node becomes a visual parent of its target.
+// How much that is - its texture size, the window it grabs and publishes,
+// what it asks of its source - DemandLayer works out.
+
+DemandLayer {
+    id: root
+
+    readonly property Item logicalSource: targetItem ? targetItem.outputSource : null
+    // Nothing while the target's picture is off (a Clip past its footage): kept
+    // as last drawn, it would still show where the target shows nothing.
+    sourceItem: paints && live && wanted && targetItem?.pictureOn !== false ? logicalSource : null
+
+    // Whether the root draws through this helper at all: a pure time node
+    // hands its target's picture upward and only registers the parentage.
+    // A bypassed root is drawn by nothing, so it asks for nothing.
+    readonly property bool paints: rootItem.renderSource === rootItem && rootItem.outputSource === rootItem
+
+    // Who we last registered with, so it can be unregistered after `sourceItem` moved on.
+    property Item _lastSourceItem: null
+
+    onLogicalSourceChanged: {
+        if (_lastSourceItem) _lastSourceItem.removeParent(root)
+        if (logicalSource) logicalSource.addParent(root)
+        _lastSourceItem = logicalSource
+    }
+
+    Component.onDestruction: if (_lastSourceItem) _lastSourceItem.removeParent(root)
+
+    // The area of the root item that's rendered on screen, grown by `padding`
+    // so a shader reading neighbours finds them; with `padsWithin`, never
+    // past the root's own box.
+    property real padding: 0
+    property bool padsWithin: false
+    x: padsWithin ? Math.max(0, rootItem.renderRect.x - padding) : rootItem.renderRect.x - padding
+    y: padsWithin ? Math.max(0, rootItem.renderRect.y - padding) : rootItem.renderRect.y - padding
+    width: padsWithin ? Math.min(rootItem.width, rootItem.renderRect.x + rootItem.renderRect.width + padding) - x
+                      : rootItem.renderRect.width + padding * 2
+    height: padsWithin ? Math.min(rootItem.height, rootItem.renderRect.y + rootItem.renderRect.height + padding) - y
+                       : rootItem.renderRect.height + padding * 2
+
+    format: !sourceItem || sourceItem.bitDepth <= 8 ? ShaderEffectSource.RGBA
+          : sourceItem.bitDepth > 16 ? ShaderEffectSource.RGBA32F : ShaderEffectSource.RGBA16F
+
+    visible: paints
+    smooth: true
+}

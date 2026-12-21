@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Mask
+ * @description A region of the element beneath, drawn as a shape; color effects applied to the mask grade only that region.
+ * @typedef {MaskBase} GradeMask
+ */
+import QtQuick
+import Studio
+
+MaskBase {}

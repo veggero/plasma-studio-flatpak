@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls as Controls
+import Studio as Studio
+import StudioEditor as Studio
+
+// A wire's right-click menu: a node put into it, or the wire taken out.
+Controls.Menu {
+    id: wireMenu
+    // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+    Component.onCompleted: contentItem.keyNavigationEnabled = false
+
+    required property Studio.GraphWireEdits edits
+    required property Studio.GraphSelection selection
+    // The NodeGraphLinks spec right-clicked, and where, in canvas units.
+    property var wire: null
+    property point at: Qt.point(0, 0)
+
+    function openFor(spec, at) {
+        wireMenu.selection.selectWire(spec)
+        wireMenu.wire = spec
+        wireMenu.at = at
+        wireMenu.popup()
+    }
+
+    Controls.MenuItem {
+        objectName: "wireMenuInsert"
+        visible: !!wireMenu.wire && !wireMenu.wire.link
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Insert Node…")
+        icon.name: "list-add"
+        onTriggered: wireMenu.edits.insertNodeOnWire(wireMenu.wire, wireMenu.at)
+    }
+    Controls.MenuItem {
+        objectName: "wireMenuDelete"
+        text: i18n("Delete Wire")
+        icon.name: "edit-delete"
+        onTriggered: wireMenu.edits.deleteWire(wireMenu.wire)
+    }
+}

@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * The camera's motion through what the node is given is measured once, in
+ * the background, and kept: a video's frames as decoded, or any other input
+ * drawn off screen as it plays, over the stretch of it that is played. A
+ * frame's correction depends only on which frame it is, so playing, stepping
+ * and an export from anywhere show the same picture. An export waits for the
+ * measuring to finish.
+ *
+ * @name Stabilize
+ * @description Steadies shaky camera footage.
+ * @keywords stabilization warp shake steady
+ * @typedef {Effect} Stabilize
+ * @category Position and Geometry
+ * @icon crosshairs
+ * @weight 62
+ * @param {slider<0.5,15>} smoothingSeconds - Smoothing
+ * @param {slider<0,0.3>} zoomAmount - Zoom
+ * @param {combobox<Zoom,Black,Mirror>} edges - Edges
+ * @param {bool} steadyZoom - Steady zoom
+ * @param {widget} analysis - Motion
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    // How long a stretch of the camera's path is smoothed over: movements
+    // quicker than this are taken out, slower ones kept.
+    property real smoothingSeconds: 3
+    // How far the picture is zoomed in at the least: the correction moves its
+    // edges, and this keeps slight moves of them out of sight.
+    property real zoomAmount: 0.04
+    // Where the corrected picture would leave its frame: zoomed in further,
+    // smoothly and only as far as needed; black; or the picture mirrored.
+    property string edges: "Zoom"
+    // Smooths the camera's zoom too, not only its shift and turn.
+    property bool steadyZoom: false
+
+    // A video given as it is: its frames are its file's as decoded, and it
+    // says which is on show. One its node turns is measured as drawn.
+    readonly property Item footage: root.target && root.target.mediaBitDepth !== undefined
+                                    && !root.target.turn && !root.target.mirror ? root.target : null
+
+    readonly property Stabilizer stabilizer: Stabilizer {
+        source: root.footage ? root.footage.resolvedSource : ""
+        input: root.footage ? null : root.target
+        playedFrom: root.playedFrom
+        playedTo: root.playedTo
+        // The frame on show: in an export always the one its time asks for.
+        time: !root.target ? 0 : !root.footage ? root.timestamp : root.exactTextureSizing ? root.footage.timestamp : root.footage.shownTime
+        smoothing: root.smoothingSeconds
+        zoom: root.zoomAmount
+        zoomToHide: root.edges === "Zoom"
+        steadyZoom: root.steadyZoom
+        aspect: root.height > 0 ? root.width / root.height : 1
+        active: !root.bypassed
+        exact: root.exactTextureSizing
+    }
+
+    // Room for every point the correction reaches, though never past the picture's own edges.
+    sourcePadding: Math.ceil(root.stabilizer.reach * root.height) + 2
+    sourcePadsWithin: true
+
+    readonly property vector4d warp: root.stabilizer.warp
+    readonly property real aspect: root.height > 0 ? root.width / root.height : 1
+    readonly property real edgeMode: Math.max(0, ["Zoom", "Black", "Mirror"].indexOf(root.edges))
+    readonly property size sourceTexels: root.source.textureSize
+
+    fragmentShader: "qrc:/shaders/stabilize.frag.qsb"
+}

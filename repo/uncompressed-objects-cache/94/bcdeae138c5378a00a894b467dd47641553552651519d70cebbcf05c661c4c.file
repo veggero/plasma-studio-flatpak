@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a spacer drag looks like while it happens: the anchor, the gap it is
+// opening or the stretch it is closing across the lanes it moves - a locked
+// lane stays as it is - and how much of one.
+Item {
+    id: overlay
+
+    // Where the drag started in the group's clock (-1 for none), and how far it has been pulled.
+    required property real from
+    required property real shift
+    required property real timeScale
+    // The lanes: where each is drawn and whether it is locked.
+    required property Studio.TimelineTracks tracks
+    required property Studio.LaneStack stack
+
+    visible: overlay.from >= 0
+
+    readonly property real spanStart: Math.min(overlay.from, overlay.from + overlay.shift)
+    readonly property color tint: overlay.shift < 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.highlightColor
+
+    Repeater {
+        model: overlay.tracks.lanes
+        Rectangle {
+            required property var modelData
+            visible: !modelData.locked
+            x: overlay.spanStart * overlay.timeScale
+            y: overlay.stack.laneY(modelData.index)
+            width: Math.abs(overlay.shift) * overlay.timeScale
+            height: overlay.stack.laneHeight(modelData.index)
+            color: Qt.alpha(overlay.tint, 0.18)
+
+            Rectangle {
+                x: overlay.shift < 0 ? parent.width - 1 : 0
+                width: 2
+                height: parent.height
+                color: overlay.tint
+            }
+        }
+    }
+
+    Rectangle {
+        x: Math.max(0, (overlay.spanStart + Math.abs(overlay.shift) / 2) * overlay.timeScale - width / 2)
+        y: Kirigami.Units.smallSpacing
+        width: amount.implicitWidth + Kirigami.Units.largeSpacing
+        height: amount.implicitHeight + Kirigami.Units.smallSpacing
+        radius: height / 2
+        color: overlay.tint
+
+        Label {
+            id: amount
+            anchors.centerIn: parent
+            text: i18nc("@info a signed offset in seconds", "%1%2 s", overlay.shift >= 0 ? "+" : "−", (Math.abs(overlay.shift) / 1000).toFixed(2))
+            color: Kirigami.Theme.highlightedTextColor
+            font: Kirigami.Theme.smallFont
+        }
+    }
+}

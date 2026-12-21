@@ -1,0 +1,610 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One node of the chain as a section of the sidebar: its header - chevron,
+// kind colour, name, what it does in a word while collapsed, a badge for a
+// mask on it, bypass and menu - and its settings, opening and closing with
+// a height animation. The list owns the expanded state and the reordering;
+// a section only reports what happened to it.
+Item {
+    id: section
+
+    required property var manager
+    // Null while a node is deleted out from under the list.
+    required property var node
+    property bool expanded: false
+    // The chain's first link: the header names the element, so this names the type.
+    property bool isSource: false
+    // Named by its type, as a source is: also a node alone, which the header names
+    // already, so its section reads the same whether or not effects sit on it. The
+    // header renames it, as it does a source.
+    property bool namedByKind: section.isSource
+    // Nothing of the chain under it: its target, if any, shows as a link.
+    property bool standalone: false
+    // What the header above names already, which its section need not repeat.
+    property bool headed: false
+    // A mask node wrapping this one, shown as a badge.
+    property var mask: null
+    // The timeline's Clip under a source, edited here as In · Out.
+    property var clipNode: null
+    property bool draggable: false
+    // Being dragged: raised, with a shadow.
+    property bool lifted: false
+    // Grows in from nothing, for a node just added.
+    property bool arriving: false
+    // Other nodes of the same type edited together with this one.
+    property var peers: []
+    // Sections under this one that go with its node, as a component.
+    property Component footer: null
+
+    signal toggleExpanded()
+    signal clicked(int modifiers)
+    signal menuRequested(Item anchor)
+    signal dragStarted()
+    signal dragMoved(real dy)
+    signal dragEnded()
+    signal dragCancelled()
+    // Alt+Up and Alt+Down on the header.
+    signal moveRequested(int delta)
+    // Ctrl+C and Ctrl+V on the header: the effect copied alone, and copied
+    // effects pasted onto the chain on show.
+    signal copyRequested()
+    signal pasteRequested()
+
+    readonly property bool selected: sectionPick.selected
+    Studio.NodeSelection {
+        id: sectionPick
+        manager: section.manager
+        node: section.node
+    }
+    // An effect on a chain, which a drag carries off to copy onto a clip.
+    readonly property bool copyable: !section.isSource && !!section.node && section.node.target !== undefined && !section.manager.isPinned(section.node)
+    readonly property bool bypassable: !!section.node && section.node.bypassable === true
+    readonly property bool bypassed: section.bypassable && section.node.bypassed === true
+    readonly property alias header: header
+    readonly property alias settings: bodyLoader
+
+    readonly property string title: {
+        if (!section.node) return ""
+        return section.namedByKind ? Studio.JSDocParser.getNodeName(section.node) : Studio.NodeStyle.nameOf(section.node)
+    }
+    readonly property string summary: {
+        if (!section.node) return ""
+        // A sink on air says for how long ("● 1:04:12"), and still does when open, unless it heads the list.
+        if (section.node.onAir === true) return section.expanded && section.headed ? "" : sectionWords.text
+        if (section.expanded) return ""
+        // A node's own summary is live, so it is read here.
+        const own = typeof section.node.summary === "string" ? section.node.summary : ""
+        if (own !== "") return own
+        return sectionWords.text
+    }
+    Studio.NodeSummary {
+        id: sectionWords
+        manager: section.manager
+        node: section.node
+    }
+
+    // What is wrong with it: a missing file, or an input it cannot use.
+    readonly property Studio.NodeProblem problem: Studio.NodeProblem {
+        manager: section.manager
+        node: section.node
+    }
+
+    // The colour set's tints and fonts, read once for the whole header: a
+    // theme is attached to every item that asks for one, and a chain of
+    // sections has many headers.
+    readonly property color highlightColor: Kirigami.Theme.highlightColor
+    readonly property color textColor: Kirigami.Theme.textColor
+    readonly property color mutedColor: Studio.SettingStyle.muted(Kirigami.Theme)
+    readonly property color faintColor: Studio.SettingStyle.faint(Kirigami.Theme)
+    readonly property color separatorColor: Studio.SettingStyle.separator(Kirigami.Theme)
+    readonly property font titleFont: Qt.font({ family: Kirigami.Theme.defaultFont.family, pointSize: Kirigami.Theme.defaultFont.pointSize,
+                                                weight: Font.Medium, strikeout: section.bypassed })
+
+    // Until its settings are first built: made open, they wait for the frames after.
+    property bool bodyDeferred: true
+    onExpandedChanged: if (!bodyLoader.item) section.bodyDeferred = false
+    // While the footage plays, settings opened then - an effect's as it is
+    // added, the element's left picked as its effect is deleted - are made
+    // over the frames after too: made at once, a page's held the picture for
+    // a third of a second.
+    readonly property bool footagePlays: !!section.manager.activeNode && section.manager.activeNode.playing === true
+
+    // Opened or closed from its own header - the chevron, a double-click,
+    // Space: the one change that unfolds. Opened by the selection, or its
+    // settings landing, it shows at once, so a pick settles in a frame.
+    property bool unfolding: false
+    onToggleExpanded: {
+        section.unfolding = true
+        unfolded.restart()
+    }
+    Timer {
+        id: unfolded
+        interval: Kirigami.Units.longDuration + 100
+        onTriggered: section.unfolding = false
+    }
+
+    // The header's tool buttons are made while it is pointed at or focused,
+    // kept together while either is in use, so tabbing back finds both, and
+    // kept a moment after: focus passing from the header to a button, or the
+    // pointer crossing a gap, must not find them gone.
+    readonly property bool buttonsWanted: headerHover.hovered || header.activeFocus || bypassButton.inUse || menuButton.inUse
+    property bool buttonsLive: false
+    onButtonsWantedChanged: {
+        if (section.buttonsWanted) {
+            section.buttonsLive = true
+            letButtonsGo.stop()
+        } else {
+            letButtonsGo.restart()
+        }
+    }
+    Timer {
+        id: letButtonsGo
+        interval: 1000
+        onTriggered: section.buttonsLive = false
+    }
+    // Its menu is open, from the list's; the menu button stays while it is.
+    property bool menuShown: false
+
+    function setBypassed(on) {
+        section.manager.journal.beginGesture(on ? i18n("Turn Off %1", section.title) : i18n("Turn On %1", section.title))
+        for (const n of [section.node, ...section.peers]) if (n) section.manager.setNodeProperty(n, "bypassed", on)
+        section.manager.journal.endGesture()
+    }
+    function beginRename() { renaming.active = true }
+
+    implicitHeight: column.implicitHeight
+    height: section.arriving ? arrival.height : implicitHeight
+    clip: section.arriving
+    z: section.lifted ? 10 : 0
+
+    // Grows from nothing to its height, then hands back to the layout.
+    Item {
+        id: arrival
+        height: 0
+        NumberAnimation on height {
+            running: section.arriving
+            from: 0
+            to: section.implicitHeight
+            duration: Kirigami.Units.longDuration
+            easing.type: Easing.OutCubic
+            onFinished: section.arriving = false
+        }
+    }
+
+    Loader {
+        anchors.fill: parent
+        active: section.lifted
+        sourceComponent: Kirigami.ShadowedRectangle {
+            color: Kirigami.Theme.backgroundColor
+            radius: Kirigami.Units.cornerRadius
+            shadow.size: Kirigami.Units.gridUnit
+            shadow.yOffset: 3
+            shadow.color: Qt.rgba(0, 0, 0, 0.28)
+        }
+    }
+
+    ColumnLayout {
+        id: column
+        width: parent.width
+        spacing: 0
+        opacity: section.arriving ? arrival.height / Math.max(1, section.implicitHeight) : 1
+
+        Rectangle {
+            id: header
+            objectName: "sectionHeader"
+            Layout.fillWidth: true
+            implicitHeight: Math.round(Kirigami.Units.gridUnit * 2)
+            color: section.selected ? Qt.alpha(section.highlightColor, 0.16)
+                 : headerHover.hovered ? Qt.alpha(section.highlightColor, 0.08) : "transparent"
+            Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+            activeFocusOnTab: true
+            // The focus ring is for the keyboard; a click focuses without one.
+            property bool focusedByPointer: false
+            onActiveFocusChanged: if (!activeFocus) focusedByPointer = false
+            Accessible.role: Accessible.Button
+            Accessible.name: section.title
+
+            // What a key does to the focused header, or null; these win over
+            // the window's keys, so Space folds the section rather than plays.
+            function keyAction(event) {
+                if (renaming.active) return null
+                // Escape during a drag of the header puts the section back.
+                if (event.key === Qt.Key_Escape)
+                    return headerMouse.moved ? () => { headerMouse.moved = false; section.dragCancelled() } : null
+                let is = (id) => Studio.Keymap.matches(event, id)
+                if (is("section.toggle")) return () => section.toggleExpanded()
+                if (is("section.rename")) return section.namedByKind ? null : () => section.beginRename()
+                if (is("menu")) return () => section.menuRequested(menuButton.button ?? menuButton)
+                if (is("section.moveUp")) return () => section.moveRequested(-1)
+                if (is("section.moveDown")) return () => section.moveRequested(1)
+                if (is("edit.copy")) return section.isSource ? null : () => section.copyRequested()
+                if (is("edit.paste")) return section.manager.clipboard.clipboardHoldsEffects() ? () => section.pasteRequested() : null
+                return null
+            }
+            Keys.onShortcutOverride: (event) => event.accepted = header.keyAction(event) !== null
+            Keys.onPressed: (event) => {
+                let action = header.keyAction(event)
+                if (!action) return
+                action()
+                event.accepted = true
+            }
+
+            Loader {
+                anchors.fill: parent
+                active: header.activeFocus && !header.focusedByPointer
+                sourceComponent: Rectangle {
+                    color: "transparent"
+                    border.width: 1
+                    border.color: Kirigami.Theme.focusColor
+                }
+            }
+
+            // Under the buttons: selects, toggles, renames, drags.
+            MouseArea {
+                id: headerMouse
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                cursorShape: copyDrag.active ? Qt.DragCopyCursor : pressed && section.lifted ? Qt.ClosedHandCursor : Qt.ArrowCursor
+                preventStealing: true
+                // In the window's coordinates: the section moves under the pointer.
+                property real pressX
+                property real pressY
+                property bool moved: false
+                function scenePoint(mouse) { return headerMouse.mapToItem(null, mouse.x, mouse.y) }
+                function sceneY(mouse) { return scenePoint(mouse).y }
+                onPressed: (mouse) => {
+                    pressX = scenePoint(mouse).x
+                    pressY = sceneY(mouse)
+                    moved = false
+                    header.focusedByPointer = true
+                    header.forceActiveFocus()
+                }
+                onPositionChanged: (mouse) => {
+                    if (!pressed || !(mouse.buttons & Qt.LeftButton)) return
+                    if (copyDrag.active) return copyDrag.follow(scenePoint(mouse))
+                    let dx = scenePoint(mouse).x - pressX, dy = sceneY(mouse) - pressY
+                    // Sideways, or carried out past the sidebar's edge, an effect is taken to copy onto a clip.
+                    if (section.copyable && ((!moved && Math.abs(dx) >= Qt.styleHints.startDragDistance && Math.abs(dx) > Math.abs(dy))
+                                             || (moved && headerMouse.mapToItem(section, mouse.x, 0).x < -Kirigami.Units.gridUnit))) {
+                        if (moved) { moved = false; section.dragCancelled() }
+                        return copyDrag.begin(scenePoint(mouse))
+                    }
+                    if (!section.draggable) return
+                    if (!moved && Math.abs(dy) < Qt.styleHints.startDragDistance) return
+                    if (!moved) { moved = true; section.dragStarted() }
+                    section.dragMoved(dy)
+                }
+                onReleased: (mouse) => {
+                    if (copyDrag.active) { copyDrag.drop(); return }
+                    if (moved) { moved = false; section.dragEnded(); return }
+                    if (mouse.button === Qt.RightButton) section.menuRequested(null)
+                    else if (mouse.x < chevron.x + chevron.width + Kirigami.Units.smallSpacing) section.toggleExpanded()
+                    else section.clicked(mouse.modifiers)
+                }
+                onCanceled: {
+                    copyDrag.cancel()
+                    if (moved) { moved = false; section.dragCancelled() }
+                }
+                onDoubleClicked: (mouse) => {
+                    if (nameLabel.contains(nameLabel.mapFromItem(headerMouse, mouse.x, mouse.y)) && !section.namedByKind) section.beginRename()
+                    else section.toggleExpanded()
+                }
+            }
+            HoverHandler { id: headerHover }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Kirigami.Units.smallSpacing * 2
+                anchors.rightMargin: Kirigami.Units.smallSpacing * 1.5
+                spacing: Math.round(Kirigami.Units.smallSpacing * 1.75)
+
+                Kirigami.Icon {
+                    id: chevron
+                    source: "arrow-right"
+                    Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                    Layout.preferredHeight: Layout.preferredWidth
+                    color: section.mutedColor
+                    isMask: true
+                    rotation: section.expanded ? 90 : 0
+                    Behavior on rotation { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+                }
+
+                Rectangle {
+                    implicitWidth: Math.round(Kirigami.Units.gridUnit * 0.45)
+                    implicitHeight: implicitWidth
+                    radius: 2
+                    color: section.node ? Studio.NodeStyle.color(section.node) : "transparent"
+                    opacity: section.bypassed ? 0.45 : 1
+                }
+
+                // The name, and beside it what the node does in a word; the
+                // summary gives way first when space runs out, and goes
+                // rather than show a word or two of itself.
+                Item {
+                    id: titles
+                    Layout.fillWidth: true
+                    implicitHeight: nameLabel.implicitHeight
+                    readonly property real gap: Math.round(Kirigami.Units.smallSpacing * 1.25)
+                    readonly property real spare: width - nameLabel.implicitWidth - gap
+                    readonly property bool summaryFits: spare >= Math.min(subtitle.implicitWidth, Kirigami.Units.gridUnit * 4)
+                    readonly property real summaryRoom: subtitle.visible ? Math.min(subtitle.implicitWidth, spare) + gap : 0
+
+                    Text {
+                        id: nameLabel
+                        width: Math.min(implicitWidth, titles.width - titles.summaryRoom)
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: section.title
+                        font: section.titleFont
+                        color: section.bypassed ? section.faintColor : section.textColor
+                        // A file's name keeps its end; cut short, it shows whole on hover.
+                        elide: Text.ElideMiddle
+                        visible: !renaming.active
+                        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                        HoverHandler { id: nameHover }
+                        ToolTip.text: section.title
+                        ToolTip.visible: nameLabel.truncated && nameHover.hovered
+                        ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                    Text {
+                        id: subtitle
+                        x: nameLabel.width + titles.gap
+                        width: titles.width - x
+                        anchors.baseline: nameLabel.baseline
+                        visible: section.summary !== "" && !renaming.active && titles.summaryFits
+                        text: section.summary
+                        font: Studio.SettingStyle.smallFont
+                        color: section.mutedColor
+                        elide: Text.ElideRight
+                    }
+
+                    // Made only while renaming.
+                    Loader {
+                        id: renaming
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        active: false
+                        sourceComponent: TextField {
+                            objectName: "renameField"
+                            topPadding: 0
+                            bottomPadding: 0
+                            text: Studio.NodeStyle.nameOf(section.node)
+                            Component.onCompleted: {
+                                forceActiveFocus()
+                                selectAll()
+                            }
+                            function commit() {
+                                if (!renaming.active) return
+                                let name = text
+                                renaming.active = false
+                                // Left as it was shown, it is not renamed to that.
+                                if (name.trim() !== Studio.NodeStyle.nameOf(section.node)) section.manager.renameNode(section.node, name)
+                                header.forceActiveFocus()
+                            }
+                            onEditingFinished: commit()
+                            onActiveFocusChanged: if (!activeFocus) commit()
+                            Keys.onEscapePressed: { renaming.active = false; header.forceActiveFocus() }
+                            Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape
+                        }
+                    }
+                }
+
+                // The mask this effect grades through, named by its shape; selects the mask.
+                Loader {
+                    active: !!section.mask
+                    visible: active
+                    sourceComponent: AbstractButton {
+                        hoverEnabled: true
+                        onClicked: section.manager.selectedNode = section.mask
+                        readonly property var shape: section.mask ? Studio.SourceChain.from(section.mask).slice(-1)[0] : null
+                        contentItem: Studio.Pill {
+                            text: parent.shape && parent.shape !== section.mask
+                                ? i18nc("@info a mask, by the shape it is drawn with", "%1 mask", parent.shape.name) : section.mask ? section.mask.name : ""
+                            iconName: "edit-select-lasso"
+                        }
+                        background: null
+                        ToolTip.text: i18n("Masked by %1", section.mask ? section.mask.name : "")
+                        ToolTip.visible: hovered
+                        ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                }
+
+                // Something is wrong: said in full on hover, and at the top of the settings.
+                Loader {
+                    active: section.problem.hasProblem
+                    visible: active
+                    sourceComponent: Kirigami.Icon {
+                        objectName: "sectionProblem"
+                        source: "dialog-warning"
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: Kirigami.Units.iconSizes.small
+                        color: Kirigami.Theme.negativeTextColor
+                        isMask: true
+                        HoverHandler { id: problemHover }
+                        ToolTip.text: section.problem.title + "\n" + section.problem.detail
+                        ToolTip.visible: problemHover.hovered
+                        ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                }
+
+                HeaderButton {
+                    id: bypassButton
+                    objectName: "bypassToggle"
+                    visible: section.bypassable
+                    live: section.buttonsLive
+                    iconColor: section.mutedColor
+                    iconName: section.bypassed ? "view-hidden" : "view-visible"
+                    onClicked: section.setBypassed(!section.bypassed)
+                    tip: section.bypassed ? i18n("Turn %1 back on", section.title) : i18n("Bypass %1", section.title)
+                }
+                Item {
+                    visible: !section.bypassable
+                    implicitWidth: menuButton.implicitWidth
+                }
+
+                // The menu opens under its tool button, which stays while the menu is open.
+                HeaderButton {
+                    id: menuButton
+                    objectName: "sectionMenuButton"
+                    live: section.buttonsLive || section.menuShown
+                    iconColor: section.mutedColor
+                    iconName: "overflow-menu"
+                    onClicked: section.menuRequested(menuButton.button ?? menuButton)
+                    // Not over its own menu.
+                    tip: section.menuShown ? "" : i18n("More for %1", section.title)
+                }
+            }
+        }
+
+        // The settings, built while open or closing. A section made open and
+        // not picked builds them over the next frames rather than in the one
+        // that made it, and shows them as they land: clicking through a chain
+        // of open sections builds only the picked one at once. Opening one
+        // builds it at once, and unfolds when opened from its header.
+        Item {
+            id: body
+            Layout.fillWidth: true
+            // Preferred, not implicit: a layout keeps the last height of an item whose implicit height is 0.
+            Layout.preferredHeight: section.expanded ? bodyLoader.implicitHeight : 0
+            clip: true
+            Behavior on Layout.preferredHeight {
+                enabled: section.unfolding && !section.arriving
+                NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+            }
+
+            Loader {
+                id: bodyLoader
+                width: parent.width
+                asynchronous: (section.bodyDeferred && !section.selected) || section.footagePlays
+                onLoaded: section.bodyDeferred = false
+                active: section.expanded || body.Layout.preferredHeight > 0
+                opacity: section.expanded ? 1 : 0
+                Behavior on opacity {
+                    enabled: section.unfolding
+                    NumberAnimation { duration: Kirigami.Units.shortDuration }
+                }
+                sourceComponent: ColumnLayout {
+                    spacing: Studio.SettingStyle.rowGap
+                    Loader {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Kirigami.Units.smallSpacing * 2
+                        Layout.rightMargin: Kirigami.Units.smallSpacing * 2
+                        Layout.topMargin: Kirigami.Units.smallSpacing
+                        active: section.problem.hasProblem
+                        visible: active
+                        sourceComponent: Kirigami.InlineMessage {
+                            objectName: "sectionProblemMessage"
+                            visible: true
+                            type: Kirigami.MessageType.Error
+                            text: "<b>" + section.problem.title + "</b><br>" + section.problem.detail
+                            actions: Kirigami.Action {
+                                visible: section.problem.missing
+                                text: i18n("Relink…")
+                                icon.name: "edit-link"
+                                onTriggered: section.problem.relink()
+                            }
+                        }
+                    }
+                    Studio.NodeSettings {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Kirigami.Units.smallSpacing * 3
+                        Layout.rightMargin: Kirigami.Units.smallSpacing * 2.5
+                        Layout.topMargin: 2
+                        sourceItem: section.node
+                        manager: section.manager
+                        showPorts: false
+                        linkPorts: true
+                        linkTarget: section.standalone
+                        peers: section.peers
+                        hostPadding: Kirigami.Units.smallSpacing * 3
+                    }
+                    Loader {
+                        objectName: "clipTiming"
+                        active: !!section.clipNode
+                        visible: active
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Kirigami.Units.smallSpacing * 3
+                        Layout.rightMargin: Kirigami.Units.smallSpacing * 2.5
+                        sourceComponent: ClipTiming {
+                            clipNode: section.clipNode
+                            manager: section.manager
+                        }
+                    }
+                    Item { implicitHeight: Kirigami.Units.smallSpacing * 2 }
+                }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: section.separatorColor
+        }
+
+        // What belongs to the element and not to its chain, in sections of its own below.
+        Loader {
+            Layout.fillWidth: true
+            active: !!section.footer
+            visible: active
+            sourceComponent: section.footer
+        }
+    }
+
+    // An effect carried off the sidebar: a chip under the pointer that a
+    // timeline clip takes a copy of, settings and all. The chip is made at
+    // the first such drag.
+    Item {
+        id: copyDrag
+        readonly property var payloadEffect: section.node
+        readonly property bool active: Drag.active
+        readonly property Item stage: section.Window.window ? section.Window.contentItem : null
+        visible: Drag.active
+        width: chip.implicitWidth
+        height: chip.implicitHeight
+        Drag.keys: ["chainEffect"]
+        Drag.source: copyDrag
+        Drag.hotSpot.x: width / 2
+        Drag.hotSpot.y: height / 2
+        function follow(at) {
+            copyDrag.x = at.x - copyDrag.width / 2
+            copyDrag.y = at.y - copyDrag.height / 2
+        }
+        function begin(at) {
+            if (!copyDrag.stage) return
+            chip.active = true
+            copyDrag.parent = copyDrag.stage
+            copyDrag.z = 100000
+            copyDrag.follow(at)
+            copyDrag.Drag.active = true
+        }
+        function drop() {
+            const accepted = copyDrag.Drag.drop() !== Qt.IgnoreAction
+            Studio.Motion.land(copyDrag.stage, { x: copyDrag.x, y: copyDrag.y, component: Studio.JSDocParser.getComponentName(section.node),
+                                                 text: section.title, accepted: accepted, home: Qt.point(copyDrag.x, copyDrag.y), source: null })
+            copyDrag.parent = section
+        }
+        function cancel() {
+            if (!copyDrag.Drag.active) return
+            copyDrag.Drag.cancel()
+            copyDrag.parent = section
+        }
+        Loader {
+            id: chip
+            objectName: "effectDragChip"
+            active: false
+            sourceComponent: Studio.NodeDragChip {
+                text: section.title
+                component: section.node ? Studio.JSDocParser.getComponentName(section.node) : ""
+                overTarget: copyDrag.Drag.target !== null
+            }
+        }
+    }
+}

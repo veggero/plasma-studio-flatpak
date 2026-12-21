@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// The blend from one picture to another that Transition and Scenes share:
+// `fromTex` and `toTex` are TextureHelpers of `from` and `to`, placed within
+// `rootItem`'s box. Mode 0 crossfades, 1 wipes, 2 slides, 3 and 4 dip to
+// black and to white, 5 opens an iris, 6 sweeps a clock hand, 7 zooms.
+// `direction` is the side a wipe or a slide brings `to` in from: 0 left,
+// 1 right, 2 top, 3 bottom. `softness` widens the edge of a wipe, an iris or
+// a clock hand, as a share of the way it travels.
+ShaderEffect {
+    id: blend
+
+    required property Item rootItem
+    property Item from
+    property Item to
+    property variant fromTex
+    property variant toTex
+    property int mode: 0
+    property real progress: 0
+    property int direction: 0
+    property real softness: 0
+    // Outside its own span a clip is not drawn at all.
+    property real fromVisible: 1
+    property real toVisible: 1
+
+    width: rootItem.width
+    height: rootItem.height
+
+    property vector2d fromOffset: Qt.vector2d(from ? from.x - rootItem.x : 0, from ? from.y - rootItem.y : 0)
+    // Never zero: the shader divides by these.
+    property vector2d fromSize: Qt.vector2d(Math.max(1, from ? from.width : 0), Math.max(1, from ? from.height : 0))
+    property vector2d toOffset: Qt.vector2d(to ? to.x - rootItem.x : 0, to ? to.y - rootItem.y : 0)
+    property vector2d toSize: Qt.vector2d(Math.max(1, to ? to.width : 0), Math.max(1, to ? to.height : 0))
+    property vector2d rootSize: Qt.vector2d(rootItem.width, rootItem.height)
+    // The box each texture holds in rootItem's space: a TextureHelper grabs
+    // only the part of the root on show, which is the clip's own box only
+    // while the whole of it is in view.
+    property vector4d fromTexRect: blend.texRect(fromTex, fromOffset, fromSize)
+    property vector4d toTexRect: blend.texRect(toTex, toOffset, toSize)
+    function texRect(tex, offset, size) {
+        return tex && tex.width > 0 && tex.height > 0 ? Qt.vector4d(tex.x, tex.y, tex.width, tex.height)
+                                                      : Qt.vector4d(offset.x, offset.y, size.x, size.y)
+    }
+
+    fragmentShader: "qrc:/shaders/transition.frag.qsb"
+}

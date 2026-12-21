@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Pixelate
+ * @description Turns the picture into square cells of one color each, for pixel art or to hide a face or a plate.
+ * @keywords mosaic pixel art blocks censor sprite retro
+ * @typedef {Effect} Pixelate
+ * @category Graphical Effects
+ * @icon pixelate
+ * @weight 40
+ * @param {slider<1,100>} cellSize - Cell size
+ * @param {bool} average - Average each cell
+ */
+import QtQuick
+import Studio
+
+Effect {
+    // In element pixels, so the cells are the same in the preview and in an export.
+    property real cellSize: 12
+    // Each cell the mean of what it covers; off, the color at its middle, which keeps a
+    // drawing's own colors.
+    property bool average: true
+
+    readonly property real averaged: average ? 1 : 0
+    readonly property vector2d elementSize: Qt.vector2d(Math.max(1, width), Math.max(1, height))
+    // The texels the shader reads one by one.
+    readonly property vector2d sourceSize: Qt.vector2d(Math.max(1, source.textureSize.width), Math.max(1, source.textureSize.height))
+
+    fragmentShader: "qrc:/shaders/pixelate.frag.qsb"
+}

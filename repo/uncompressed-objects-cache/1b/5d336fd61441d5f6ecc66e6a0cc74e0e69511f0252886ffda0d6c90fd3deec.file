@@ -1,0 +1,33 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting togglebutton
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// One button that latches, for a state with two sides and an action on each:
+// `togglebutton<Start recording,Stop recording>`.
+SettingRow {
+    id: root
+    showLabel: false
+
+    readonly property bool on: Boolean(root.sourceValue)
+
+    Button {
+        Layout.fillWidth: true
+        checkable: true
+        checked: root.on
+        text: {
+            let opts = root.propertyType ? root.propertyType.options : []
+            return opts.length < 2 ? root.visibleName : root.on ? opts[1] : opts[0]
+        }
+        // onToggled, not onCheckedChanged: the node's own property moves `checked` too.
+        onToggled: {
+            root.write(checked)
+            checked = Qt.binding(() => root.on)
+        }
+    }
+}

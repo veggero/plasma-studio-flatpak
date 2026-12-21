@@ -1,0 +1,11 @@
+/**
+ * @edit ChromaticAberration centerX
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// The optical centre of chromatic aberration, clamped to the picture.
+CenterEditTool {
+    centerEditText: i18n("Move Aberration Center")
+}

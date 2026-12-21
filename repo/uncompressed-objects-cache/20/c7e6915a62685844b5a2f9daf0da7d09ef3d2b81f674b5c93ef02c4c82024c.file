@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Stabilize analysis
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// How far a Stabilize node's input has been measured, as one status line:
+// waiting its turn, the measuring under way with what is left of it, what was
+// found, or why it could not be; and the offer to measure it again.
+SettingRow {
+    id: root
+    showLabel: false
+
+    readonly property var stabilizer: root.sourceItem ? root.sourceItem.stabilizer : null
+    readonly property int status: root.stabilizer ? root.stabilizer.status : Studio.Stabilizer.NoFootage
+    readonly property bool measuring: root.status === Studio.Stabilizer.Measuring
+    readonly property real percent: root.stabilizer ? Math.floor(root.stabilizer.progress * 100) : 0
+    readonly property real secondsLeft: root.stabilizer ? root.stabilizer.secondsLeft : -1
+    readonly property real mostZoom: root.stabilizer ? root.stabilizer.mostZoom : 0
+    readonly property var footage: root.sourceItem ? root.sourceItem.footage : null
+    function number(n) { return n.toLocaleString(Qt.locale(), "f", 0) }
+
+    readonly property string message: {
+        switch (root.status) {
+        case Studio.Stabilizer.Waiting: return i18n("Waiting for another analysis…")
+        case Studio.Stabilizer.Measuring: return root.secondsLeft >= 0
+            ? i18nc("@info percent done, time left", "Analyzing: %1%, about %2 left", root.number(root.percent), Studio.OutputStatus.formatDuration(root.secondsLeft * 1000))
+            : i18nc("@info percent done", "Analyzing: %1%", root.number(root.percent))
+        case Studio.Stabilizer.Ready: return root.mostZoom > root.sourceItem.zoomAmount + 0.005
+            ? i18np("Analyzed %1 frame. Zooms up to %2%.", "Analyzed %1 frames. Zooms up to %2%.", root.stabilizer.frames, root.number(Math.ceil(root.mostZoom * 100)))
+            : i18np("Analyzed %1 frame.", "Analyzed %1 frames.", root.stabilizer.frames)
+        case Studio.Stabilizer.Failed: return i18n("Analysis failed: %1", root.stabilizer.error)
+        }
+        if (root.footage && root.footage.sourceMissing) return i18n("The video's file is missing.")
+        return root.sourceItem && root.sourceItem.target ? i18n("Nothing to analyze yet.") : i18n("Connect an input.")
+    }
+
+    SettingLabel {
+        text: root.visibleName
+        Layout.alignment: Qt.AlignTop
+        Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+        verticalAlignment: Text.AlignVCenter
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.minimumHeight: Studio.SettingStyle.fieldHeight
+            spacing: Kirigami.Units.smallSpacing
+
+            Kirigami.Icon {
+                Layout.alignment: Qt.AlignTop
+                Layout.topMargin: 2
+                Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                Layout.preferredHeight: Layout.preferredWidth
+                source: root.status === Studio.Stabilizer.Ready ? "emblem-ok-symbolic"
+                      : root.status === Studio.Stabilizer.Failed || root.status === Studio.Stabilizer.NoFootage ? "dialog-warning-symbolic"
+                      : "view-refresh-symbolic"
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                isMask: true
+            }
+            Label {
+                objectName: "stabilizeStatus"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font: Kirigami.Theme.smallFont
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                text: root.message
+            }
+        }
+
+        ProgressBar {
+            Layout.fillWidth: true
+            visible: root.measuring
+            from: 0
+            to: 1
+            value: root.stabilizer ? root.stabilizer.progress : 0
+        }
+
+        Button {
+            objectName: "stabilizeMeasureAgain"
+            visible: root.status === Studio.Stabilizer.Ready || root.status === Studio.Stabilizer.Failed || root.measuring
+            text: i18nc("@action:button measure the camera's motion again", "Analyze again")
+            icon.name: "view-refresh"
+            onClicked: root.stabilizer.measureAgain()
+            ToolTip.text: i18n("Analyze the whole input again")
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+
+    Item { Layout.preferredWidth: Studio.SettingStyle.keyColumnWidth }
+}

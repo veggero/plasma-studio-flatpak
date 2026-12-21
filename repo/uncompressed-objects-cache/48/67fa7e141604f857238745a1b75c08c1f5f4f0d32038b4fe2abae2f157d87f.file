@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// An element's rules, each as a sentence - "When Clicked → Change likes by
+// +1" - to add, reorder, switch off and delete. Interactions are settings of
+// the element; no node or wire stands for them.
+LogicSection {
+    id: section
+
+    required property var manager
+    // The element the rules are on.
+    required property var node
+    // The rule to show, asked for from outside: the sidebar scrolls to it and it flashes.
+    property int reveal: -1
+    // The rule asked for is on show, as this item.
+    signal revealed(Item row)
+
+    readonly property alias rules: ruleModel
+    readonly property alias rows: repeater
+
+    title: i18n("Interactions")
+    icon: "input-mouse-click-left"
+    count: ruleModel.count
+    titleTip: i18n("What happens on a click, a touch or a key")
+    addTip: i18n("Add an interaction")
+    onAddRequested: section.add()
+    off: ruleModel.count > 0 && !ruleModel.anyEnabled
+    eyeTip: section.off ? i18n("Turn the interactions back on") : i18n("Turn the interactions off")
+    onEyeClicked: ruleModel.setAllEnabled(section.off)
+    onMenuRequested: (anchor) => menuLoader.load().popup(anchor ?? section, 0, anchor ? anchor.height : 0)
+
+    Component.onCompleted: Qt.callLater(section.showReveal)
+    function showReveal() {
+        const item = section.reveal >= 0 ? repeater.itemAt(section.reveal) : null
+        if (!item) return
+        // Shut, it opens first and shows the rule once unfolded.
+        if (!section.expanded) { section.open(); return }
+        item.flash()
+        section.revealed(item)
+    }
+    onUnfoldingChanged: if (!section.unfolding) Qt.callLater(section.showReveal)
+
+    function add() {
+        section.open()
+        const row = ruleModel.add()
+        Qt.callLater(() => { const item = repeater.itemAt(row); if (item) item.openFirst() })
+    }
+
+    Studio.LogicModel {
+        id: ruleModel
+        manager: section.manager
+        node: section.node
+        type: "Rule"
+    }
+    Studio.LogicChoices {
+        id: chipChoices
+        manager: section.manager
+        node: section.node
+    }
+
+    onRevealChanged: Qt.callLater(section.showReveal)
+
+    Studio.MenuLoader {
+        id: menuLoader
+        // Not laid out among the section's rows: the menu opens at the anchor it is given.
+        visible: false
+        sourceComponent: Menu {
+            id: menu
+            onClosed: section.menuShown = false
+            onAboutToShow: section.menuShown = true
+            MenuItem {
+                text: i18n("Add Interaction")
+                icon.name: "list-add"
+                onTriggered: section.add()
+            }
+            MenuItem {
+                text: section.off ? i18n("Turn All On") : i18n("Turn All Off")
+                icon.name: section.off ? "view-visible" : "view-hidden"
+                enabled: ruleModel.count > 0
+                onTriggered: ruleModel.setAllEnabled(section.off)
+            }
+        }
+    }
+
+    Column {
+        id: column
+        Layout.fillWidth: true
+        Layout.leftMargin: Kirigami.Units.smallSpacing * 2.5
+        Layout.rightMargin: Kirigami.Units.smallSpacing * 2
+        Layout.topMargin: Kirigami.Units.smallSpacing * 1.5
+        Layout.bottomMargin: Kirigami.Units.smallSpacing * 2
+        visible: ruleModel.count > 0
+        spacing: Kirigami.Units.smallSpacing * 1.5
+
+        Repeater {
+            id: repeater
+            model: ruleModel
+            delegate: Studio.RuleRow {
+                id: ruleRow
+                width: column.width
+                manager: section.manager
+                node: section.node
+                rules: ruleModel
+                choices: chipChoices
+                lifted: reorder.dragIndex === index
+                canMoveUp: index > 0
+                canMoveDown: index < ruleModel.count - 1
+                onDragStarted: reorder.begin(index)
+                onDragMoved: (dy) => reorder.drag(index, dy)
+                onDragEnded: reorder.end()
+                onDragCancelled: reorder.cancel()
+                onMoveRequested: (delta) => reorder.step(index, delta)
+                transform: Translate {
+                    y: reorder.dyOf(ruleRow.index)
+                    Behavior on y {
+                        enabled: !reorder.settling && ruleRow.index !== reorder.dragIndex
+                        NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+                    }
+                }
+            }
+        }
+    }
+
+    RowReorder {
+        id: reorder
+        rows: repeater
+        gap: Kirigami.Units.smallSpacing * 1.5
+        onMoved: (from, to) => {
+            const held = repeater.itemAt(from).gripFocused
+            ruleModel.move(from, to)
+            if (held) Qt.callLater(() => repeater.itemAt(to).focusGrip())
+        }
+    }
+}

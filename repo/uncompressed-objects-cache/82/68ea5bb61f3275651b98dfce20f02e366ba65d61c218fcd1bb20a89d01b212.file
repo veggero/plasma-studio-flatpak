@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Card
+ * @description A flat rectangle standing in a 3D scene, for a picture or a backdrop.
+ * @keywords plane quad billboard
+ * @typedef {Shape3D} Card3D
+ * @category 3D
+ * @icon draw-rectangle
+ * @group Shape
+ * @weight 66
+ * @hide sizeZ
+ */
+import Studio as Studio
+
+Studio.Shape3D {
+    builtin: "#Rectangle"
+    flat: true
+    sizeZ: 0
+}

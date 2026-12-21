@@ -1,0 +1,79 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The group the canvas is inside. As the preview and the timeline do, a group
+// put on show - its card double-clicked here, its clip in the timeline, its
+// row in the tree - is entered: the canvas shows what is in it, the rest steps
+// aside, and the trail over the canvas leads back out. Showing a node inside
+// keeps the canvas in; showing one outside, or the document, leaves.
+QtObject {
+    id: scope
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCamera camera
+    // Whether the first cards have been placed: before, going in or out moves no camera.
+    property bool populated: false
+
+    property var group: null
+    // The groups from the outermost down to the one entered.
+    readonly property var trail: scope.groupTrail.nodes
+    readonly property Studio.NodeTrail groupTrail: Studio.NodeTrail { manager: scope.manager; node: scope.group }
+    // The node ids on show inside, and those made there before being wired in.
+    property var scopeIds: ({})
+    property var madeInside: ({})
+    // Where the camera was before going in, to glide back to on the way out.
+    property var outside: null
+
+    function inScope(node) { return scope.group === null || scope.scopeIds[scope.manager.nodeIdOf(node)] === true }
+    // A group that sits in another: the document's own page is the canvas as a whole.
+    function enterable(node) { return !!node && node.targets !== undefined && !!scope.manager.containerOf(node) }
+    function refresh() {
+        if (scope.group && scope.manager.nodeIdOf(scope.group) < 0) scope.group = null
+        let ids = {}
+        if (scope.group) {
+            ids[scope.manager.nodeIdOf(scope.group)] = true
+            for (const n of scope.manager.upstreamOf(scope.group)) ids[scope.manager.nodeIdOf(n)] = true
+            for (const id in scope.madeInside) if (scope.manager.nodeById(Number(id))) ids[id] = true
+        }
+        scope.scopeIds = ids
+    }
+    function enter(g) {
+        if (g === scope.group) return
+        if (!scope.group) scope.outside = { x: scope.camera.viewX, y: scope.camera.viewY, zoom: scope.camera.zoom }
+        scope.group = g
+        scope.madeInside = ({})
+        scope.refresh()
+        if (!scope.populated) return
+        if (g) scope.camera.fitAll(true)
+        else if (scope.outside) scope.camera.glide(scope.outside.x, scope.outside.y, scope.outside.zoom, true)
+    }
+    // Back out one level, as the timeline's Back does: the group holding this one is shown.
+    function leave() {
+        if (scope.trail.length > 1) scope.manager.activeNode = scope.trail[scope.trail.length - 2]
+        else scope.enter(null)
+    }
+    function follow() {
+        let shown = scope.manager.activeNode
+        if (scope.enterable(shown)) scope.enter(shown)
+        else if (scope.group && (!shown || !scope.inScope(shown))) scope.enter(null)
+    }
+
+    readonly property Connections watcher: Connections {
+        target: scope.manager
+        function onActiveNodeChanged() { scope.follow() }
+        function onNodeAdded(node) {
+            if (!scope.group || !node) return
+            scope.madeInside = Object.assign({}, scope.madeInside, { [scope.manager.nodeIdOf(node)]: true })
+            scope.refresh()
+        }
+    }
+    readonly property Connections wiringWatcher: Connections {
+        target: scope.manager.connections
+        enabled: scope.group !== null
+        function onCountChanged() { Qt.callLater(scope.refresh) }
+    }
+}

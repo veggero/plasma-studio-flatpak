@@ -1,0 +1,327 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A numeric field: drag sideways to change it, accelerating with distance
+// (Shift for fine), double-click (or Return, or just type) for exact entry. A bounded value
+// shows how far along its range it is as a tint; an animated one is tinted
+// the keyframe colour. Escape during a drag puts the value back; Delete asks
+// for the default, where something gives one.
+FocusScope {
+    id: root
+
+    property real value: 0
+    // Leave either NaN for an unbounded field, which drags by dragSensitivity per pixel.
+    property real from: NaN
+    property real to: NaN
+    property real dragSensitivity: 0.02
+    property alias font: valueLabel.font
+    // With a manager the drag is one undo step.
+    property var manager
+    // How the value reads: { unit, scale, decimals, showSign } as
+    // Studio.SettingRows.numberFormat hands out. Scaled only for display.
+    property var format: ({})
+    property bool animated: false
+    // A colour down the left edge, for one axis of a vector.
+    property color edgeColor: "transparent"
+    // Shown instead of the value, dimmed, when several nodes disagree.
+    property bool mixed: false
+    // Borderless, for a value set under a wheel.
+    property bool flat: false
+    // Whether Delete and Backspace ask for the default, rather than reach the window.
+    property bool resettable: false
+    // How the value reads and how typed text is read back (NaN for none), where
+    // something other than the format words it: an Audio Plugin's parameter, as the plugin does.
+    property var textOf: null
+    property var valueOf: null
+    // Typed text valueOf could read nothing of, said on the field until it is
+    // typed in again or the value moves, rather than dropped without a word.
+    property string problem: ""
+    onValueChanged: root.problem = ""
+    signal valueEdited(real newValue)
+    signal resetRequested()
+
+    readonly property bool bounded: !isNaN(from) && !isNaN(to)
+    // A bounded field spreads its range over the box, but never over less than 200px;
+    // one without bounds moves a step of its format's unit per pixel (an int a tenth), or dragSensitivity.
+    readonly property real dragScale: bounded ? (to - from) / Math.max(width, 200) : step > 0 ? step / (integer ? 10 : 1) : dragSensitivity
+    readonly property bool hovered: mouseArea.containsMouse
+    readonly property bool editing: typing.active
+    readonly property bool dragging: mouseArea.dragging
+    readonly property real unitScale: root.format && root.format.scale ? root.format.scale : 1
+    readonly property string unit: root.format && root.format.unit ? root.format.unit : ""
+    // Held in an int: steps, drags and typing land on whole numbers.
+    readonly property bool integer: !!(root.format && root.format.integer)
+    // What an arrow press is worth without bounds, from the format; 0 for ten pixels of drag.
+    readonly property real step: root.format && root.format.step > 0 ? root.format.step : 0
+    readonly property string displayText: root.textOf ? root.textOf(root.value) : Studio.SettingRows.formatNumber(root.value, root.format || {})
+    // A range of frequencies spreads its decades evenly along the box.
+    readonly property bool logarithmic: root.bounded && root.from > 0 && !!(root.format && root.format.logarithmic)
+    readonly property real fraction: bounded ? Math.max(0, Math.min(1, root.fractionOf(root.value))) : 0
+    function fractionOf(v) {
+        return root.logarithmic ? Math.log(Math.max(root.from, v) / root.from) / Math.log(root.to / root.from) : (v - root.from) / (root.to - root.from)
+    }
+    function valueAt(f) { return root.logarithmic ? root.from * Math.pow(root.to / root.from, f) : root.from + f * (root.to - root.from) }
+    // A range either side of zero fills from zero, so a neutral value reads as empty.
+    readonly property real origin: bounded && root.from < 0 && root.to > 0 ? -root.from / (root.to - root.from) : 0
+
+    // A whole turn: past one end comes round from the other.
+    readonly property bool wraps: root.bounded && !!(root.format && root.format.wraps)
+
+    // Within the bounds, or round them for a turn past either end, and whole for an int.
+    // One end alone holds too: a count that starts at 1 drags, steps and types freely above it.
+    function clamp(v) {
+        let span = root.to - root.from
+        v = root.wraps && (v < root.from || v > root.to) ? root.from + ((v - root.from) % span + span) % span
+            : Math.max(isNaN(root.from) ? -Infinity : root.from, Math.min(isNaN(root.to) ? Infinity : root.to, v))
+        return root.integer ? Math.max(-2147483648, Math.min(2147483647, Math.round(v))) : v
+    }
+
+    function beginTyping(initial) {
+        root.problem = ""
+        typing.initial = initial !== undefined ? initial : root.textOf ? root.displayText : String(+(root.value * root.unitScale).toFixed(6))
+        typing.selects = initial === undefined
+        typing.active = true
+    }
+
+    function stepBy(steps) {
+        if (root.logarithmic) return root.valueEdited(root.clamp(root.valueAt(root.fraction + steps / 100)))
+        let per = root.bounded ? (root.to - root.from) / 100 : root.step > 0 ? root.step : Studio.DragScale.step(root.value, root.dragScale, 0) * 10
+        root.valueEdited(root.clamp(root.value + steps * (root.integer ? Math.max(1, Math.round(per)) : per)))
+    }
+
+    implicitHeight: root.flat ? Math.round(Kirigami.Units.gridUnit * 1.1) : Studio.SettingStyle.fieldHeight
+    implicitWidth: Kirigami.Units.gridUnit * 4
+    activeFocusOnTab: true
+
+    // What a key does to the focused field, or null: the arrows step it
+    // (Shift ten times), Return or F2 or a digit starts typing, Ctrl+A starts
+    // typing over the whole value, Escape during a drag puts the value back.
+    // These win over the window's keys (Ctrl+A picking every clip).
+    function keyAction(event) {
+        if (root.editing) return null
+        let shift = event.modifiers & Qt.ShiftModifier
+        let plain = (event.modifiers & ~(Qt.ShiftModifier | Qt.KeypadModifier)) === 0
+        if (event.key === Qt.Key_Escape) return mouseArea.dragging ? () => mouseArea.cancelDrag() : null
+        if (event.matches(StandardKey.SelectAll)) return () => root.beginTyping()
+        if (!plain) return null
+        switch (event.key) {
+        case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_F2: return () => root.beginTyping()
+        case Qt.Key_Up: case Qt.Key_Right: return () => root.stepBy(shift ? 10 : 1)
+        case Qt.Key_Down: case Qt.Key_Left: return () => root.stepBy(shift ? -10 : -1)
+        case Qt.Key_PageUp: return () => root.stepBy(10)
+        case Qt.Key_PageDown: return () => root.stepBy(-10)
+        case Qt.Key_Delete: case Qt.Key_Backspace: return root.resettable ? () => root.resetRequested() : null
+        }
+        let typed = event.text
+        return /^[0-9.,\-+]$/.test(typed) ? () => root.beginTyping(typed) : null
+    }
+    Keys.onShortcutOverride: (event) => event.accepted = root.keyAction(event) !== null
+    Keys.onPressed: (event) => {
+        let action = root.keyAction(event)
+        if (!action) return
+        action()
+        event.accepted = true
+    }
+
+    Accessible.role: Accessible.SpinBox
+    // What the field sets; a field that names itself only in a tooltip is called by it.
+    Accessible.name: ToolTip.text
+    Accessible.description: i18n("Drag or use the arrow keys, or type a number")
+    Accessible.focusable: true
+    Accessible.editable: true
+
+    Rectangle {
+        anchors.fill: parent
+        radius: Studio.SettingStyle.fieldRadius
+        color: root.flat ? "transparent" : Kirigami.Theme.backgroundColor
+        border.width: root.flat ? 0 : 1
+        border.color: root.problem !== "" && !root.editing ? Kirigami.Theme.negativeTextColor
+                    : root.activeFocus || root.editing || mouseArea.containsMouse || mouseArea.dragging ? Kirigami.Theme.highlightColor
+                    : root.animated ? Studio.SettingStyle.keyBorder()
+                    : Studio.SettingStyle.border(Kirigami.Theme)
+        Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+        clip: true
+
+        Rectangle {
+            visible: root.bounded && !root.mixed && !root.flat
+            x: 1 + (parent.width - 2) * Math.min(root.origin, root.fraction)
+            y: 1
+            height: parent.height - 2
+            width: Math.max(0, (parent.width - 2) * Math.abs(root.fraction - root.origin))
+            radius: root.origin > 0 ? 0 : Math.max(0, parent.radius - 1)
+            color: root.animated ? Studio.SettingStyle.keyFill() : Studio.SettingStyle.fill(Kirigami.Theme)
+        }
+        // Where zero sits on a range either side of it.
+        Rectangle {
+            visible: root.bounded && root.origin > 0 && !root.flat
+            x: Math.round(1 + (parent.width - 2) * root.origin)
+            y: 1
+            width: 1
+            height: parent.height - 2
+            color: Studio.SettingStyle.border(Kirigami.Theme)
+        }
+        // Unbounded and animated, the whole field carries the tint.
+        Rectangle {
+            visible: root.animated && !root.bounded
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: Math.max(0, parent.radius - 1)
+            color: Studio.SettingStyle.keyFill()
+        }
+        Rectangle {
+            visible: root.edgeColor.a > 0
+            width: 3
+            height: parent.height
+            color: root.edgeColor
+        }
+    }
+
+    Row {
+        id: face
+        anchors.centerIn: parent
+        visible: !root.editing
+        // A sign of its own ("35°", "80%") hugs the number; a word keeps its distance.
+        spacing: ["°", "%", "×"].includes(root.unit) ? 0 : Math.round(Kirigami.Units.smallSpacing * 0.75)
+        // A value too long for the box with its unit goes without the unit, which
+        // the row names anyway; too long alone, it is cut short.
+        readonly property real room: root.width - Kirigami.Units.smallSpacing * 2
+        Label {
+            id: valueLabel
+            width: Math.min(implicitWidth, face.room - (unitLabel.visible ? unitLabel.width + face.spacing : 0))
+            elide: Text.ElideRight
+            text: root.mixed ? i18nc("@info several values that differ", "Mixed") : root.displayText
+            font: Studio.SettingStyle.font
+            color: root.mixed ? Studio.SettingStyle.muted(Kirigami.Theme) : Kirigami.Theme.textColor
+        }
+        Label {
+            id: unitLabel
+            visible: root.unit !== "" && !root.mixed && valueLabel.implicitWidth + face.spacing + implicitWidth <= face.room
+            text: root.unit
+            font: valueLabel.font
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+        }
+    }
+
+    // The field for exact entry, made only while typing: one in every box
+    // was a good part of what a long chain cost to show.
+    Loader {
+        id: typing
+        anchors.fill: parent
+        active: false
+        property string initial
+        property bool selects: false
+        sourceComponent: TextField {
+            horizontalAlignment: TextInput.AlignHCenter
+            verticalAlignment: TextInput.AlignVCenter
+            topPadding: 0
+            bottomPadding: 0
+            font: valueLabel.font
+            validator: root.valueOf ? null : numberOnly
+            RegularExpressionValidator { id: numberOnly; regularExpression: /^[-+]?[0-9]*[.,]?[0-9]*([eE][-+]?[0-9]*)?$/ }
+            background: null
+            text: typing.initial
+            Component.onCompleted: {
+                forceActiveFocus()
+                if (typing.selects) selectAll()
+            }
+            // Leaving the field as it opened, or with no finite number, writes
+            // nothing; text a valueOf cannot read is said so. Return keeps the
+            // keys on the box; a click elsewhere takes them.
+            function commit() {
+                if (!typing.active) return
+                const typed = text.trim()
+                let v = root.valueOf ? root.valueOf(text) * root.unitScale : parseFloat(text.replace(",", "."))
+                let untouched = typing.selects && text === typing.initial
+                let kept = activeFocus
+                typing.active = false
+                if (isFinite(v) && !untouched) root.valueEdited(root.clamp(v / root.unitScale))
+                else if (root.valueOf && !untouched && typed !== "")
+                    root.problem = i18nc("@info:tooltip %1 text typed into a setting", "“%1” is not a value this setting can read.", typed)
+                if (kept) root.forceActiveFocus()
+            }
+            onEditingFinished: commit()
+            onActiveFocusChanged: if (!activeFocus) commit()
+            Keys.onEscapePressed: { typing.active = false; root.forceActiveFocus() }
+            Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape
+        }
+    }
+
+    ToolTip {
+        text: root.problem
+        visible: root.problem !== ""
+        timeout: 6000
+    }
+
+    // Every move is measured from the press, or from where Shift last went
+    // down or up, so the bounds clamp what is written, not the drag. A press
+    // that never moves writes nothing.
+    MouseArea {
+        id: mouseArea
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.SizeHorCursor
+        visible: !root.editing
+        preventStealing: true
+        property real startX
+        property real startVal
+        // Where the drag's current rate took over, and whether that rate is fine.
+        property real anchorX
+        property real anchorVal
+        property bool fine: false
+        property bool dragging: false
+        // Escaped: the rest of this press is ignored.
+        property bool ignoring: false
+
+        function finish(cancelled) {
+            if (!dragging) return
+            ignoring = cancelled
+            if (cancelled && root.manager) gesture.cancel()
+            else if (cancelled) root.valueEdited(startVal)
+            dragging = false
+        }
+        // With a manager the drag is one undo step.
+        Studio.UndoGesture {
+            id: gesture
+            manager: root.manager
+            // No name of its own: the step takes that of what the drag changes ("Change Position").
+            active: mouseArea.dragging
+        }
+        function cancelDrag() { finish(true) }
+
+        onPressed: (mouse) => {
+            ignoring = false
+            startX = anchorX = mouse.x
+            startVal = anchorVal = root.value
+            fine = (mouse.modifiers & Qt.ShiftModifier) !== 0
+            root.forceActiveFocus()
+        }
+        onPositionChanged: (mouse) => {
+            if (!pressed || ignoring) return
+            if (!dragging) {
+                if (Math.abs(mouse.x - startX) < Qt.styleHints.startDragDistance / 2) return
+                dragging = true
+            }
+            if (((mouse.modifiers & Qt.ShiftModifier) !== 0) !== fine) {
+                fine = !fine
+                anchorX = mouse.x
+                anchorVal = root.value
+            }
+            let moved = Studio.DragScale.accelerate(mouse.x - anchorX, mouse.modifiers) * (fine && !root.integer ? 0.1 : 1)
+            if (root.logarithmic)
+                return root.valueEdited(root.clamp(root.valueAt(root.fractionOf(anchorVal) + moved / Math.max(root.width, 200))))
+            // An unbounded field moves in the units its starting value is written in. Shift slows any but an int to a tenth.
+            let per = root.bounded ? root.dragScale : Studio.DragScale.step(anchorVal, root.dragScale, mouse.modifiers)
+            root.valueEdited(root.clamp(anchorVal + moved * per))
+        }
+        onReleased: finish(false)
+        onCanceled: finish(true)
+        onDoubleClicked: root.beginTyping()
+    }
+
+}

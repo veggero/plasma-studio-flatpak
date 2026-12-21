@@ -1,0 +1,176 @@
+/**
+ * @edit Crop
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A Crop on the picture: grips on the corners and sides of the part kept,
+// with the part cut away veiled. The grips keep the crop's aspect, or under
+// Ctrl the proportions they start with; Shift keeps the centre, and what is
+// kept stays where it is on the page.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var cropNode: editTarget
+    readonly property var picture: cropNode ? cropNode.target : null
+    // The part kept, in the picture's own pixels, at its aspect and inside the turned picture.
+    readonly property rect kept: cropNode ? cropNode.kept : Qt.rect(0, 0, 0, 0)
+
+    // The drag in flight: its frozen frame, the part kept at its start, and where the picture sat on the page.
+    property var cropDrag: null
+    // The last move, re-run when a modifier changes with the pointer still.
+    property var cropMove: null
+    property point tipPoint: Qt.point(0, 0)
+    property int mods: Studio.ModifierWatcher.modifiers
+    onModsChanged: if (cropMove) scheduleDrag(cropMove)
+
+    function pictureToScreen(px, py) { return picture ? editToScreen(picture.x + px, picture.y + py) : Qt.point(0, 0) }
+    function keptCorner(ax, ay) { return pictureToScreen(kept.x + kept.width * ax, kept.y + kept.height * ay) }
+    // A corner of the picture, turned about its middle as Straighten turns it.
+    function frameCorner(ax, ay) {
+        if (!picture) return Qt.point(0, 0)
+        let a = cropNode.straighten * Math.PI / 180, cx = picture.width / 2, cy = picture.height / 2
+        let dx = picture.width * ax - cx, dy = picture.height * ay - cy
+        return pictureToScreen(cx + dx * Math.cos(a) - dy * Math.sin(a), cy + dx * Math.sin(a) + dy * Math.cos(a))
+    }
+
+    function beginCrop() {
+        let f = freezeFrame()
+        cropDrag = { frame: f, start: Qt.rect(kept.x, kept.y, kept.width, kept.height), px: picture.x, py: picture.y, held: frozenToGroup(f, picture.x, picture.y) }
+    }
+
+    // The part kept when the grip at (ax, ay) is dragged to (sx, sy), inside the picture and at the crop's aspect.
+    function cropFor(ax, ay, sx, sy) {
+        let d = cropDrag, l = frozenToLocal(d.frame, sx, sy)
+        return Studio.DragConstraints.cropGrip(d.start, ax, ay, l.x - d.px, l.y - d.py, Qt.rect(0, 0, picture.width, picture.height),
+                                               cropNode.aspectRatio, cropNode.straighten, mods)
+    }
+
+    function applyCrop(ax, ay, sx, sy) {
+        if (!cropDrag || !picture) return
+        let r = cropFor(ax, ay, sx, sy)
+        // Each edge on a pixel of the picture; a box at a ratio stays one
+        // within that pixel (CropMath.keptBox). On a turned picture the edges
+        // round inward, so the box stays inside it and is kept as it is.
+        let turned = cropNode.straighten % 360 !== 0
+        let near = v => whole(v), inFrom = v => wholePixels ? Math.ceil(v - 1e-6) : v, inTo = v => wholePixels ? Math.floor(v + 1e-6) : v
+        let x = (turned ? inFrom : near)(r.x), y = (turned ? inFrom : near)(r.y)
+        setProp(cropNode, "cropX", x)
+        setProp(cropNode, "cropY", y)
+        setProp(cropNode, "cropWidth", Math.max(1, (turned ? inTo : near)(r.x + r.width) - x))
+        setProp(cropNode, "cropHeight", Math.max(1, (turned ? inTo : near)(r.y + r.height) - y))
+        holdAt(cropDrag.held, cropDrag.px, cropDrag.py)
+    }
+
+    // The veil over what is cut away: the picture with the part kept as an
+    // odd-even hole. The curve renderer fills such a hole wrong once it shares
+    // an edge with the picture (a grey block with a white triangle, or
+    // nothing), so this one shape is triangulated; its edges lie under the
+    // outlines drawn below, which keep them smooth.
+    Shape {
+        anchors.fill: parent
+        visible: tool.picture !== null
+        z: 3
+        preferredRendererType: Shape.GeometryRenderer
+        ShapePath {
+            fillColor: Qt.rgba(0, 0, 0, 0.45)
+            fillRule: ShapePath.OddEvenFill
+            strokeColor: "transparent"
+            PathSvg { path: tool.quadPath(tool.frameCorner) + " " + tool.quadPath(tool.keptCorner) }
+        }
+    }
+    Studio.OverlayShape {
+        visible: tool.picture !== null
+        z: 3
+        ShapePath {
+            strokeColor: Qt.alpha(Kirigami.Theme.highlightColor, 0.55)
+            strokeWidth: 1
+            fillColor: "transparent"
+            PathSvg { path: tool.quadPath(tool.frameCorner) }
+        }
+        ShapePath {
+            strokeColor: Kirigami.Theme.highlightColor
+            strokeWidth: 1.5
+            fillColor: "transparent"
+            PathSvg { path: tool.quadPath(tool.keptCorner) }
+        }
+    }
+
+    // A bracket on a corner, a bar on a side, drawn along the kept part's edges.
+    component Grip: DragHandle {
+        id: grip
+        required property real anchorX
+        required property real anchorY
+        readonly property bool corner: anchorX !== 0.5 && anchorY !== 0.5
+        z: 11
+        visible: tool.picture !== null
+        pos: tool.keptCorner(anchorX, anchorY)
+        editText: i18n("Crop")
+        began: () => tool.beginCrop()
+        ended: () => { tool.cropMove = null; tool.cropDrag = null }
+        dragged: p => {
+            tool.tipPoint = grip.pos
+            tool.cropMove = () => tool.applyCrop(grip.anchorX, grip.anchorY, p.x, p.y)
+            tool.cropMove()
+        }
+
+        // The unit screen direction from this grip toward the kept corner at (bx, by).
+        function toward(bx, by) {
+            let q = tool.keptCorner(bx, by), d = Math.hypot(q.x - pos.x, q.y - pos.y)
+            return d > 1e-6 ? Qt.point((q.x - pos.x) / d, (q.y - pos.y) / d) : Qt.point(bx === anchorX ? 0 : 1, bx === anchorX ? 1 : 0)
+        }
+        readonly property string mark: {
+            let c = Qt.point(width / 2, height / 2)
+            if (corner) {
+                let u = toward(1 - anchorX, anchorY), v = toward(anchorX, 1 - anchorY)
+                return "M " + (c.x + u.x * 13) + " " + (c.y + u.y * 13) + " L " + c.x + " " + c.y + " L " + (c.x + v.x * 13) + " " + (c.y + v.y * 13)
+            }
+            let e = anchorX === 0.5 ? toward(1, anchorY) : toward(anchorX, 1)
+            return "M " + (c.x - e.x * 9) + " " + (c.y - e.y * 9) + " L " + (c.x + e.x * 9) + " " + (c.y + e.y * 9)
+        }
+
+        HoverHandler {
+            cursorShape: grip.tool.gripCursor(grip.anchorX, grip.anchorY)
+        }
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: Kirigami.Theme.highlightColor
+                strokeWidth: 4
+                capStyle: ShapePath.FlatCap
+                joinStyle: ShapePath.MiterJoin
+                fillColor: "transparent"
+                PathSvg { path: grip.mark }
+            }
+        }
+    }
+
+    Repeater {
+        id: grips
+        model: [Qt.point(0, 0), Qt.point(1, 0), Qt.point(0, 1), Qt.point(1, 1), Qt.point(0.5, 0), Qt.point(0, 0.5), Qt.point(1, 0.5), Qt.point(0.5, 1)]
+        delegate: Grip {
+            // In a delegate its own `tool` hides the module's id.
+            tool: grips.parent
+            required property var modelData
+            anchorX: modelData.x
+            anchorY: modelData.y
+        }
+    }
+
+    Studio.CanvasTip {
+        text: tool.cropNode && tool.page?.unit !== null && tool.page?.dpi !== null
+              ? i18nc("@info the size a crop keeps, width by height", "%1 × %2",
+                      Studio.SettingRows.lengthText(tool.page, tool.kept.width), Studio.SettingRows.lengthText(tool.page, tool.kept.height)) : ""
+        shown: tool.cropDrag !== null
+        x: Math.round(tool.tipPoint.x + 14)
+        y: Math.round(tool.tipPoint.y + 14)
+    }
+}

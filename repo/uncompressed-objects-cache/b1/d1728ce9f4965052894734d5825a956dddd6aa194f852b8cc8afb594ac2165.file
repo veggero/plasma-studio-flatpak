@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting svgpath
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Raw SVG path data, read as what it draws ("12 points · closed"): the pen
+// tool in the preview is the way to shape it. The pencil opens the data
+// itself for typing.
+SettingRow {
+    id: root
+
+    readonly property string pathData: String(root.sourceValue ?? "")
+    readonly property int points: root.pathData === "" ? 0 : Studio.SvgHelper.pathAnchors(root.pathData).length
+    readonly property bool closed: /z/i.test(root.pathData)
+    property bool typing: false
+
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: Studio.SettingStyle.fieldHeight
+        implicitWidth: Kirigami.Units.gridUnit * 4
+        visible: !root.typing
+        radius: Studio.SettingStyle.fieldRadius
+        color: root.animated ? Qt.tint(Kirigami.Theme.backgroundColor, Studio.SettingStyle.keyFill()) : Kirigami.Theme.backgroundColor
+        border.width: 1
+        border.color: root.animated ? Studio.SettingStyle.keyBorder() : Studio.SettingStyle.border(Kirigami.Theme)
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Kirigami.Units.smallSpacing * 2
+            spacing: 0
+            Label {
+                Layout.fillWidth: true
+                text: root.points === 0 ? i18nc("@info a path with nothing in it", "Empty")
+                    : root.closed ? i18ncp("@info", "%1 point · closed", "%1 points · closed", root.points)
+                    : i18ncp("@info", "%1 point · open", "%1 points · open", root.points)
+                font: Studio.SettingStyle.font
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                elide: Text.ElideRight
+            }
+            MiniButton {
+                small: true
+                icon.name: "document-edit"
+                onClicked: { field.text = root.pathData; root.typing = true; field.forceActiveFocus(); field.selectAll() }
+                tip: i18n("Type the path data")
+            }
+        }
+    }
+
+    TextField {
+        id: field
+        Layout.fillWidth: true
+        visible: root.typing
+        focus: visible
+        Accessible.name: root.visibleName
+        font: Studio.SettingStyle.monoFont
+        function commit() {
+            if (!root.typing) return
+            root.typing = false
+            if (text !== root.pathData) root.write(text)
+        }
+        onEditingFinished: commit()
+        onActiveFocusChanged: if (!activeFocus) commit()
+        Keys.onEscapePressed: root.typing = false
+        Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape
+    }
+}

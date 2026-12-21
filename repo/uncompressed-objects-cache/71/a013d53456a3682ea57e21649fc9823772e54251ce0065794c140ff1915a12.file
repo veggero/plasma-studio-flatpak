@@ -1,0 +1,91 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render queue
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The render queue under the Export node's settings, headed like a section
+// of its own: it is the app's, and lists every Export node's renders.
+OutputSetting {
+    id: root
+    showLabel: false
+
+    // How far the settings host insets its rows; the heading's rule runs past it to the panel's edges.
+    readonly property real bleed: {
+        for (let p = parent; p; p = p.parent) if (p.hostPadding !== undefined) return p.hostPadding
+        return 0
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        Layout.topMargin: Kirigami.Units.largeSpacing
+        spacing: 0
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: -root.bleed
+            Layout.rightMargin: -root.bleed
+            implicitHeight: 1
+            color: Qt.alpha(Kirigami.Theme.textColor, 0.1)
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.round(Kirigami.Units.gridUnit * 2)
+            spacing: Kirigami.Units.smallSpacing * 2
+            Rectangle {
+                implicitWidth: 8
+                implicitHeight: 8
+                radius: 2
+                color: Studio.NodeStyle.byKey.output.color
+            }
+            Label {
+                text: i18n("Render queue")
+                font.weight: Font.Medium
+            }
+            Label {
+                Layout.fillWidth: true
+                text: Studio.RenderQueue.count > 0 ? i18np("%1 job", "%1 jobs", Studio.RenderQueue.count) : ""
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+            }
+            ToolButton {
+                visible: Studio.RenderQueue.count > Studio.RenderQueue.pendingCount
+                icon.name: "edit-clear-history"
+                display: AbstractButton.IconOnly
+                text: i18n("Clear finished renders")
+                implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.25)
+                padding: 3
+                icon.width: Kirigami.Units.iconSizes.small
+                icon.height: Kirigami.Units.iconSizes.small
+                implicitWidth: implicitHeight
+                onClicked: Studio.RenderQueue.clearFinished()
+                ToolTip.text: text
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+
+        Studio.RenderQueueList {
+            Layout.fillWidth: true
+            Layout.preferredHeight: contentHeight
+        }
+
+        Label {
+            Layout.fillWidth: true
+            visible: Studio.RenderQueue.count === 0
+            bottomPadding: Kirigami.Units.smallSpacing
+            text: i18n("Nothing is rendering")
+            wrapMode: Text.WordWrap
+            font: Kirigami.Theme.smallFont
+            color: Kirigami.Theme.disabledTextColor
+        }
+    }
+}

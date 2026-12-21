@@ -1,0 +1,318 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtCore
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// The page the window shows before there is a document, and over the
+// document when a new one is asked for: templates, recent projects,
+// recovered work, and the ways to learn the application. It fades in over
+// the editor and out again once a document is made.
+Item {
+    id: root
+
+    required property var manager
+    // The window's document: its recent files, and the work a crash left unsaved besides it.
+    required property Studio.DocumentSession session
+    readonly property alias startupViews: starter.startupViews
+    // As DocumentStarter's: where the window opens a document beside the one on show, and shows one already open.
+    property var beside: null
+    property var showOpen: null
+    readonly property alias starter: starter
+
+    // Whether the screen is up; `backTo` names the document under it, if any.
+    readonly property bool opened: root.shown
+    property bool shown: false
+    property string backTo: ""
+    property string page: "home"
+
+    signal documentReady()
+    // The Settings page to open on, or "" for the one it last showed.
+    signal settingsRequested(string category)
+    // The earlier versions of a recent project, asked for from its card.
+    signal versionsRequested(url file)
+
+    // Arriving without a fade, as at start, where there is nothing yet to fade from.
+    property bool atOnce: false
+
+    // Shows the screen; `backTo` is the name of the document it covers, or ""
+    // when there is none to go back to. `atOnce` skips the fade.
+    function open(backTo, atOnce) {
+        root.backTo = backTo || ""
+        root.page = "home"
+        if (pages.home.item) pages.home.item.openType = -1
+        // From the template's defaults again, as Settings may have changed them.
+        starter.chooseType(starter.currentType)
+        root.refresh()
+        // At start with no project under it, what was said before it came up
+        // (renders a crash cut short) is said on it: there is no editor to say it.
+        root.notesSince = atOnce && root.backTo === "" ? 0 : Studio.AppNotifier.lastId()
+        root.atOnce = !!atOnce
+        root.shown = true
+        root.atOnce = false
+        Qt.callLater(root.focusPage)
+    }
+
+    function close() {
+        root.shown = false
+    }
+
+    // Back to the document underneath, when there is one.
+    function goBack() {
+        if (root.backTo !== "" || !root.shown) root.close()
+    }
+
+    // A recent project may have gone since the list was read: opening one
+    // that has looks again, so its card shows it is missing.
+    function openRecent(file) {
+        if (!Studio.FileSaver.exists(file)) root.refresh()
+        root.starter.openDocument(file)
+    }
+
+    function refresh() {
+        root.now = Date.now()
+        root.session.recents.lookAgain()
+        root.refreshRecoveries()
+    }
+
+    function refreshRecoveries() { root.recoveries = root.session.recoveries() }
+
+    function discardRecovery(entry) {
+        Studio.FileSaver.remove(entry.recovery)
+        root.refreshRecoveries()
+    }
+
+    function focusPage() {
+        if (root.page === "home" && pages.home.item) pages.home.item.focusStart()
+        else root.forceActiveFocus()
+    }
+
+    // The home page's template card at `index`, for a harness to point at.
+    function homeCard(index) {
+        return pages.home.item ? pages.home.item.templateCard(index) : null
+    }
+
+    function choosePage(page) {
+        root.page = page
+        Qt.callLater(root.focusPage)
+    }
+
+    // When the list was last read: the "2 hours ago"s are worked out against it.
+    property real now: Date.now()
+    property var recoveries: []
+    // The last message posted before the screen came up: what is said while
+    // it is up - a project that would not open - is said over its pages.
+    property int notesSince: 0
+    readonly property var projects: {
+        if (root.now < 0 || Studio.ProjectTrust.revision < 0 || !root.session) return []
+        let pictured = Studio.AppSettings.keepProjectPreviews
+        return root.session.recents.entries.map(f => {
+            let thumb = Studio.FileSaver.projectThumbnailPath(f)
+            let stamp = Studio.FileSaver.modifiedMs("file://" + thumb)
+            return {
+                url: f,
+                name: root.session.recents.titleOf(f),
+                path: Studio.ProjectFiles.hostPath(f),
+                found: Studio.FileSaver.exists(f),
+                folder: Studio.ProjectFiles.folderOf(f),
+                edited: Studio.ProjectFiles.lastTouched(f),
+                thumbnail: pictured && stamp > 0 ? "file://" + thumb + "?v=" + stamp : "",
+                trusted: Studio.ProjectTrust.isTrusted(f)
+            }
+        })
+    }
+
+    visible: opacity > 0
+    opacity: root.shown ? 1 : 0
+    enabled: root.shown
+    // Fades as one picture, not as a stack of see-through parts.
+    layer.enabled: opacity > 0 && opacity < 1
+    focus: root.shown
+    Behavior on opacity { enabled: !root.atOnce; NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Studio.Motion.easing(root.shown) } }
+
+    // Slides up a little as it arrives, and grows a little as it leaves.
+    transform: [
+        Translate {
+            y: root.shown ? 0 : Kirigami.Units.gridUnit * 1.5
+            Behavior on y { enabled: !root.atOnce; NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+        }
+    ]
+
+    // The screen covers the window, so every key is the screen's while it is
+    // up - Escape and the arrows most of all - but for opening Settings and
+    // quitting. Help, whose menu is on the editor's header, opens Learn, and
+    // Open the file dialog, on whatever keys they are given.
+    Keys.onShortcutOverride: (event) => event.accepted = !Studio.Keymap.matches(event, "app.settings") && !Studio.Keymap.matches(event, "app.quit")
+    Keys.onEscapePressed: root.goBack()
+    Keys.onPressed: (event) => {
+        if (Studio.Keymap.matches(event, "document.open")) { openDialog.open(); event.accepted = true }
+        else if (Studio.Keymap.matches(event, "app.help")) { root.choosePage("learn"); event.accepted = true }
+    }
+
+    Settings {
+        category: "Welcome"
+        property alias recentMode: root.recentMode
+    }
+    property string recentMode: "grid"
+
+    DocumentStarter {
+        id: starter
+        manager: root.manager
+        session: root.session
+        beside: root.beside
+        showOpen: root.showOpen
+        onDocumentReady: {
+            root.close()
+            root.documentReady()
+        }
+    }
+
+    // Swallows the pointer, so nothing under the screen is hovered or clicked.
+    MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.AllButtons
+        onWheel: (wheel) => wheel.accepted = true
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        Kirigami.Theme.colorSet: Kirigami.Theme.Window
+        Kirigami.Theme.inherit: false
+        color: Kirigami.Theme.backgroundColor
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        WelcomeRail {
+            Layout.fillHeight: true
+            Layout.preferredWidth: 268
+            page: root.page
+            backTo: root.backTo
+            onPageChosen: (page) => root.choosePage(page)
+            onSettingsRequested: root.settingsRequested("")
+            onBackRequested: root.goBack()
+        }
+
+        Item {
+            id: pages
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            // A page, built the first time it is shown, crossfading with the others.
+            component Page: Loader {
+                id: pageLoader
+                required property string name
+                readonly property bool current: root.page === name
+                anchors.fill: parent
+                active: false
+                onCurrentChanged: if (current) active = true
+                Component.onCompleted: if (current) active = true
+                visible: opacity > 0
+                opacity: current ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                transform: Translate {
+                    y: pageLoader.current ? 0 : Kirigami.Units.gridUnit * 0.6
+                    Behavior on y { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+                }
+            }
+
+            property alias home: homePage
+
+            Page {
+                id: homePage
+                name: "home"
+                sourceComponent: WelcomeHome {
+                    starter: root.starter
+                    projects: root.projects
+                    recoveries: root.recoveries
+                    recentMode: root.recentMode
+                    pageDrag: pageDrop.containsDrag
+                    onOpenRequested: (file) => root.openRecent(file)
+                    onOpenDialogRequested: openDialog.open()
+                    onFilesDropped: (files) => root.starter.openAll(files)
+                    onForgetRequested: (file) => root.session.recents.forget(file)
+                    onVersionsRequested: (file) => root.versionsRequested(file)
+                    onModeChosen: (mode) => root.recentMode = mode
+                    onRestoreRequested: (entry) => root.starter.restore(entry)
+                    onDiscardRequested: (entry) => root.discardRecovery(entry)
+                }
+            }
+            Page {
+                name: "recent"
+                sourceComponent: WelcomeRecent {
+                    projects: root.projects
+                    recentMode: root.recentMode
+                    onOpenRequested: (file) => root.openRecent(file)
+                    onOpenDialogRequested: openDialog.open()
+                    onForgetRequested: (file) => root.session.recents.forget(file)
+                    onVersionsRequested: (file) => root.versionsRequested(file)
+                    onModeChosen: (mode) => root.recentMode = mode
+                }
+            }
+            Page {
+                name: "templates"
+                sourceComponent: WelcomeTemplates {
+                    starter: root.starter
+                }
+            }
+            Page {
+                name: "learn"
+                sourceComponent: WelcomeLearn {
+                    onSampleRequested: starter.openSample("SampleProject.qml", null, i18n("Sample Project"))
+                    onGameRequested: starter.openTemplate("interactive", "PaddleGame.qml", i18n("Paddle Game"))
+                    onSettingsRequested: (category) => root.settingsRequested(category)
+                }
+            }
+            Page {
+                name: "plugins"
+                sourceComponent: WelcomePlugins {
+                    onSettingsRequested: (category) => root.settingsRequested(category)
+                }
+            }
+            Page {
+                name: "about"
+                sourceComponent: WelcomeAbout {}
+            }
+
+            // The editor's messages are under the screen; these are its own.
+            Studio.NotificationArea {
+                objectName: "welcomeNotifications"
+                anchors.top: parent.top
+                anchors.topMargin: Kirigami.Units.largeSpacing
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(parent.width - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 40)
+                since: root.notesSince
+                leavesTransient: true
+            }
+        }
+    }
+
+    // Files dropped anywhere on the screen start a document around them.
+    DropArea {
+        id: pageDrop
+        anchors.fill: parent
+        keys: ["text/uri-list"]
+        onDropped: (drop) => {
+            if (!drop.hasUrls || drop.urls.length === 0) return
+            drop.accept(Qt.CopyAction)
+            starter.openAll(Studio.DroppedFiles.files(drop))
+        }
+    }
+
+    FileDialog {
+        id: openDialog
+        fileMode: FileDialog.OpenFiles
+        currentFolder: Studio.LastFolder.folder
+        nameFilters: Studio.MediaResolver.openFilters(["Video", "Audio", "Image", "Drawing", "RawImage"], true)
+        onAccepted: { Studio.LastFolder.remember(selectedFile); starter.openAll(selectedFiles) }
+    }
+}

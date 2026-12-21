@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Rectangle
+ * @description A rectangle filling the box you draw.
+ * @keywords box square shape
+ * @typedef {Placeable} Rectangle
+ * @category Vector Graphics
+ * @icon draw-rectangle
+ * @weight 90
+ * @group Shape
+ * @groupicon shapes
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Placeable {
+    id: root
+
+    path: `M 0,0 L ${drawnWidth},0 L ${drawnWidth},${drawnHeight} L 0,${drawnHeight} Z`
+}

@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Stream key
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The stream key, masked until revealed. It is kept in the system keyring
+// for this service and server - never in the project, which gets shared.
+OutputSetting {
+    id: root
+
+    property bool revealed: false
+
+    TextField {
+        Layout.fillWidth: true
+        echoMode: root.revealed ? TextInput.Normal : TextInput.Password
+        passwordCharacter: "•"
+        implicitHeight: Studio.SettingStyle.fieldHeight
+        font.pointSize: Studio.SettingStyle.font.pointSize
+        font.letterSpacing: root.revealed ? 0 : 2
+        text: root.node ? root.node.streamKey : ""
+        placeholderText: i18n("Paste your stream key")
+        onEditingFinished: {
+            if (!root.node || text === root.node.streamKey) return
+            root.node.streamKey = text
+            Studio.StreamKeys.store(root.node.service, root.node.server, text)
+        }
+        ToolTip.text: Studio.StreamKeys.backend === "keyring"
+            ? i18n("Stored in the system keyring, not in the project")
+            : i18n("Stored on this computer, not in the project")
+        ToolTip.visible: hovered && !activeFocus
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    ToolButton {
+        icon.name: root.revealed ? "view-hidden" : "view-visible"
+        display: AbstractButton.IconOnly
+        checkable: true
+        checked: root.revealed
+        text: root.revealed ? i18n("Hide the key") : i18n("Show the key")
+        onToggled: root.revealed = checked
+        ToolTip.text: text
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        // Framed, as the mockup's: it sits beside a field, not in a toolbar.
+        flat: false
+        implicitWidth: Studio.SettingStyle.fieldHeight + 2
+        implicitHeight: Studio.SettingStyle.fieldHeight + 2
+    }
+}

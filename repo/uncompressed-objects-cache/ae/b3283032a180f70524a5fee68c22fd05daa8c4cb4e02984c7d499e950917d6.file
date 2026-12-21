@@ -1,0 +1,162 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Studio mode's other half: the scene lined up next, live, on a page of its
+// own beside the program, with its chip over it, and between the two the
+// Take that puts it on air and the transition it crosses with.
+Item {
+    id: monitor
+
+    // The Scenes node in studio mode.
+    property var scenes: null
+    property var manager: null
+    // Where the next scene's page goes, and the row of chips over the pages.
+    property rect page
+    property real chipY: 0
+    property real chipHeight: 0
+    // The middle of the gap between the two pages, and the program page's
+    // vertical middle, where the Take sits.
+    property real gapCenter: 0
+    property real pagesMiddle: 0
+    // Whether it is on show; it fades in and out as studio mode comes and goes.
+    property bool shown: false
+
+    readonly property var next: monitor.scenes ? monitor.scenes.targets[monitor.scenes.previewScene] ?? null : null
+    readonly property bool hasNext: !!monitor.next && monitor.scenes.previewScene !== monitor.scenes.activeScene
+    readonly property var transitionKinds: ["Cut", "Fade", "Slide", "Stinger"]
+    function nameOf(scene) { return scene ? (scene.name || Studio.JSDocParser.getNodeName(scene)) : "" }
+
+    anchors.fill: parent
+    opacity: monitor.shown ? 1 : 0
+    visible: opacity > 0
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+    // Its picture is drawn off the document's hidden preview, as the Scenes
+    // panel's cards are, which it keeps drawing while it shows.
+    readonly property bool drawing: monitor.shown && !!monitor.manager
+    onDrawingChanged: monitor.drawing ? monitor.manager.beginStill() : monitor.manager.endStill()
+    Component.onDestruction: if (monitor.drawing) monitor.manager.endStill()
+
+    PageShadow {
+        rect: monitor.page
+        visible: monitor.hasNext
+        color: monitor.next && monitor.next.pageColor !== undefined ? monitor.next.pageColor : "black"
+    }
+
+    Studio.SceneThumbnail {
+        objectName: "studioNextPicture"
+        x: monitor.page.x
+        y: monitor.page.y
+        width: monitor.page.width
+        height: monitor.page.height
+        visible: monitor.hasNext
+        scene: monitor.hasNext ? monitor.next : null
+        following: monitor.shown
+        active: monitor.shown
+        // A switch crossing over draws only its two scenes.
+        holding: !!monitor.scenes && monitor.scenes.transitioning && monitor.next !== monitor.scenes.outgoing
+                 && monitor.next !== monitor.scenes.target
+    }
+
+    // The next page is looked at, not edited: a double-click takes it.
+    MouseArea {
+        x: monitor.page.x
+        y: monitor.page.y
+        width: monitor.page.width
+        height: monitor.page.height
+        enabled: monitor.shown
+        onDoubleClicked: if (monitor.hasNext) monitor.scenes.take()
+    }
+
+    // Nothing lined up: where the next scene will show, and how to line one up.
+    Rectangle {
+        x: monitor.page.x
+        y: monitor.page.y
+        width: monitor.page.width
+        height: monitor.page.height
+        visible: !monitor.hasNext
+        radius: Kirigami.Units.cornerRadius
+        color: "transparent"
+        border.width: 1
+        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.25)
+
+        Kirigami.PlaceholderMessage {
+            anchors.centerIn: parent
+            width: parent.width - Kirigami.Units.largeSpacing * 4
+            icon.name: "view-presentation"
+            text: i18n("No scene lined up")
+        }
+    }
+
+    CanvasChip {
+        objectName: "studioNextChip"
+        shown: monitor.shown
+        x: monitor.page.x
+        y: monitor.chipY
+        // As tall as the program's chip across from it, so the two read as one row.
+        height: Math.max(implicitHeight, monitor.chipHeight)
+        leftPadding: Kirigami.Units.smallSpacing * 1.5
+        rightPadding: Kirigami.Units.smallSpacing * 2
+
+        contentItem: RowLayout {
+            spacing: Kirigami.Units.smallSpacing * 2
+            Studio.Pill {
+                text: i18nc("@info the scene lined up to go on air", "NEXT")
+                tone: "highlight"
+            }
+            Label {
+                text: monitor.hasNext ? monitor.nameOf(monitor.next) : i18nc("@info no scene lined up", "None")
+                color: Kirigami.Theme.disabledTextColor
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.92
+            }
+        }
+    }
+
+    // Between the pages: Take, and how the switch crosses over.
+    CanvasChip {
+        objectName: "studioTakeChip"
+        shown: monitor.shown
+        x: Math.round(monitor.gapCenter - width / 2)
+        y: Math.round(monitor.pagesMiddle - height / 2)
+        padding: Kirigami.Units.smallSpacing
+
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+
+            ToolButton {
+                objectName: "studioTakeButton"
+                Layout.fillWidth: true
+                icon.name: "go-next"
+                text: i18nc("@action:button put the next scene on air", "Take")
+                display: AbstractButton.TextUnderIcon
+                enabled: monitor.hasNext
+                onClicked: monitor.scenes.take()
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: Studio.Keymap.tip(i18n("Put %1 on air, and line up %2 as next", monitor.nameOf(monitor.next),
+                                   monitor.nameOf(monitor.scenes ? monitor.scenes.target : null)), "scenes.take")
+            }
+            ComboBox {
+                objectName: "studioTransition"
+                Layout.fillWidth: true
+                flat: true
+                model: [i18n("Cut"), i18n("Fade"), i18n("Slide"), i18n("Stinger")]
+                currentIndex: monitor.scenes ? monitor.transitionKinds.indexOf(monitor.scenes.transition) : 1
+                onActivated: (index) => {
+                    monitor.manager.setNodeProperty(monitor.scenes, "transition", monitor.transitionKinds[index])
+                    currentIndex = Qt.binding(() => monitor.scenes ? monitor.transitionKinds.indexOf(monitor.scenes.transition) : 1)
+                }
+                ToolTip.visible: hovered && !popup.visible
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18n("How the switch crosses over")
+            }
+        }
+    }
+}

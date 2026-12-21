@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Inherit Element
+ * @description Base for every node that wraps a single target, inheriting that target's geometry and timing and passing playback back down to it.
+ * @typedef {Element2D} InheritElement
+ * @param {Element2D} target - Target
+ * @internal {bool} bypassed - Bypassed
+ */
+import QtQuick
+import Studio
+
+Element2D {
+    id: root
+
+    property Item target
+    timeRole: TimedElement.Wrapper
+
+    // Stepped aside: consumers draw the target as if this node were not there.
+    // Only a node that draws a picture of its own (or, like an audio effect,
+    // says so) has anything to step aside from; a time node does not.
+    property bool bypassed: false
+    property bool bypassable: renderSource === root
+    outputSource: bypassed && bypassable && target ? target.outputSource : renderSource
+    // Off only once the target is over (its time held at its end), not before it starts: a
+    // Reverse reads its target a hair before its start at its own end.
+    pictureOn: !target || outputSource !== target.outputSource
+               || ((target.lasting || !(target.duration > 0) || target.timestamp < target.t + target.duration) && target.pictureOn !== false)
+
+    audioPart: MiniAudioNode {
+        effectName: "audiomixer"
+        targets: root.target && root.target.audioPart ? [root.target.audioPart] : []
+    }
+
+    x: target ? target.x : 0
+    width: target ? target.width : 0
+    y: target ? target.y : 0
+    height: target ? target.height : 0
+    t: target ? mapTimeFromElement(target.t, target) : 0
+    contentDuration: target ? mapTimeFromElement(target.duration + target.t, target) - t : 0
+    lasting: target ? target.lasting : true
+    pictureReady: !target || target.pictureReady
+    bitDepth: target ? target.bitDepth : 8
+
+    // What the target is told to do; a time node overrides these. Assigned
+    // on each push, not bound: several elements can share one target.
+    targetPlaying: root.playing
+    targetSpeed: root.speed
+    targetBetweenFrames: root.betweenFrames
+    // A time map of the type's own is followed here: a trim or a delay can change at a fixed playhead.
+    // A leaf (a Tempo) reads its target through its map and hands it nothing:
+    // a Join beside it showing the same target's picture sets its time.
+    readonly property real targetTimestamp: target && followsTimeMap && customTimeMap && timeRole === TimedElement.Wrapper ? timestampFor(target) : 0
+    onTargetTimestampChanged: if (target) updateTimestampOf(target)
+    onTargetChanged: pushTargetState()
+    Component.onCompleted: pushTargetState()
+
+    function getTargetFromPoint(x, y) {
+        return target ? target.getTargetFromPoint(x + root.x - target.x, y + root.y - target.y) : root
+    }
+
+    blendMode: target && target.blendMode !== undefined ? target.blendMode : "normal"
+    blendOpacity: target && target.blendOpacity !== undefined ? target.blendOpacity : 1.0
+
+    // The SVG properties pass through as well. TODO reconsider this longterm.
+    property Item strokeNode: target?.strokeNode ?? null
+    property var gradientItem: target ? target.gradientItem : null
+    property string path: target && target.path ? target.path : ""
+    // A page's print resolution and the unit it is measured in, as its target hands them up.
+    property real dpi: target?.dpi ?? 0
+    property string unit: target?.unit ?? ""
+    // The file of the one still photo its target shows, as it hands it up; "" for anything else.
+    readonly property string photoFile: target?.photoFile ?? ""
+    // How many pictures a second its target hands up, 0 for none it knows.
+    property real frameRate: target?.frameRate ?? 0
+}

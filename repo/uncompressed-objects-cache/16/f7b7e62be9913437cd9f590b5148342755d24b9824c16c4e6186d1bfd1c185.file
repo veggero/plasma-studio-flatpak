@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Roughness Map
+ * @description Makes a 3D surface rough where a picture is bright, polished where it is dark.
+ * @keywords gloss glossiness specular texture
+ * @typedef {Texture3D} RoughnessMap3D
+ * @category 3D
+ * @icon blurfx
+ * @group Surface Map
+ * @weight 25
+ */
+import Studio as Studio
+
+Studio.Texture3D {
+    channel: "roughnessMap"
+    brightness: true
+}

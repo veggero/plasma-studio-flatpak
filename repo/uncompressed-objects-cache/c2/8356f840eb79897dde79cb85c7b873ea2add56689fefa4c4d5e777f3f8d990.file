@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Point Light
+ * @description Light shining every way from one point, like a bare bulb.
+ * @keywords bulb lamp omni
+ * @typedef {Light3D} PointLight3D
+ * @category 3D
+ * @icon flash
+ * @group Light
+ * @weight 62
+ * @param {slider<0,4>} falloff - Falloff
+ */
+import Studio as Studio
+
+Studio.Light3D {
+    kind: "Point"
+}

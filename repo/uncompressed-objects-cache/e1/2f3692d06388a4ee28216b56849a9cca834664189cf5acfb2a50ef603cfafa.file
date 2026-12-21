@@ -1,0 +1,128 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Where a node can be dragged out of - a header button, a palette tile: what
+// NodeDropArea reads (`payloadComponent`, `payloadText`, or `payloadPreset`
+// for a preset of effects), carried under a
+// NodeDragChip. The chip lifts off over the source, glides under the
+// pointer, wears a "+" over a place that takes it, and when let go settles
+// there or, taken by nothing, flies back to the source.
+MouseArea {
+    id: area
+
+    property string component
+    property string text
+    // A preset of effects of UserPresets carried instead of a node, or null.
+    property var preset: null
+    // Whether a chip dropped on nothing flies back here; off for a source
+    // that goes away as the drag starts.
+    property bool returnsHome: true
+    // The chip that is flying back, while it is.
+    property Item flying: null
+    // From the lift until the chip is back: the source stands aside meanwhile.
+    readonly property bool away: area.drag.active || area.flying !== null
+
+    // The drag started, and how it ended.
+    signal lifted()
+    signal dropped(bool accepted)
+
+    readonly property Item stage: area.Window.window ? area.Window.contentItem : null
+
+    // Off for what is only clicked.
+    property bool draggable: true
+
+    drag.target: area.draggable ? proxy : null
+    onPressed: (mouse) => proxy.aim(mouse.x, mouse.y)
+    onReleased: if (area.drag.active) proxy.letGo()
+
+    Item {
+        id: proxy
+        width: chip.implicitWidth
+        height: chip.implicitHeight
+        visible: area.drag.active
+
+        readonly property string payloadComponent: area.preset ? "" : area.component
+        readonly property string payloadText: area.text
+        readonly property var payloadPreset: area.preset
+
+        Drag.active: area.drag.active
+        Drag.keys: ["action"]
+        Drag.source: proxy
+        // Held where the pointer is, read again as it moves the chip. Not the chip's middle: the
+        // chip is made as the press lands, after it was centred there, and the drag sets off
+        // without jumping its threshold, so a drop went beside the pointer (on the clip above it).
+        readonly property point grip: { proxy.x; proxy.y; return area.mapToItem(proxy, area.mouseX, area.mouseY) }
+        Drag.hotSpot.x: grip.x
+        Drag.hotSpot.y: grip.y
+
+        // Centred under the press, so the drag carries it from there.
+        function aim(x, y) {
+            proxy.x = x - proxy.width / 2
+            proxy.y = y - proxy.height / 2
+        }
+
+        Drag.onActiveChanged: {
+            if (!Drag.active) return
+            // The chip starts over the source and closes in on the pointer.
+            let c = area.mapToItem(proxy, area.width / 2, area.height / 2)
+            glide.stop()
+            offset.x = c.x - proxy.width / 2
+            offset.y = c.y - proxy.height / 2
+            glide.start()
+            area.flying = null
+            area.lifted()
+        }
+
+        function letGo() {
+            let accepted = proxy.Drag.drop() !== Qt.IgnoreAction
+            glide.stop()
+            if (area.stage) {
+                let at = proxy.mapToItem(area.stage, offset.x, offset.y)
+                let home = area.mapToItem(area.stage, (area.width - proxy.width) / 2, (area.height - proxy.height) / 2)
+                let back = !accepted && area.returnsHome
+                let chip = Studio.Motion.land(area.stage, {
+                    x: at.x, y: at.y, component: area.component, text: area.text,
+                    accepted: accepted, home: back ? home : at, source: back ? area : null })
+                if (back) area.flying = chip
+            }
+            area.dropped(accepted)
+        }
+
+        states: State {
+            when: area.drag.active && area.stage !== null
+            ParentChange { target: proxy; parent: area.stage }
+            PropertyChanges { proxy.z: 100000 }
+        }
+
+        // Made with its shadow only once pressed: sources come by the dozen,
+        // and are made again as a search narrows or the selection moves.
+        Loader {
+            id: chip
+            active: area.pressed || area.drag.active
+            visible: proxy.visible
+            transform: Translate { id: offset }
+            sourceComponent: Studio.NodeDragChip {
+                text: area.text
+                component: area.component
+                overTarget: proxy.Drag.target !== null
+            }
+        }
+
+        ParallelAnimation {
+            id: glide
+            NumberAnimation {
+                target: offset; property: "x"; to: 0
+                duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: offset; property: "y"; to: 0
+                duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic
+            }
+        }
+    }
+}

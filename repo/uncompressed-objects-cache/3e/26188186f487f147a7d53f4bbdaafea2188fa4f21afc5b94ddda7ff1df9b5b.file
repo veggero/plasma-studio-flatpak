@@ -1,0 +1,150 @@
+/**
+ * @edit ObjectRange
+ * @select ObjectRange
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// An Object Range's points on the picture: a green dot on what is kept, a red
+// one on what is left out, dragged to move, clicked to take away. While its
+// points are being picked (ObjectPicking, the settings' button, or at once
+// for a range with none yet) a click on the picture puts one down: on the
+// object, or with Shift (or the right button) off it. In footage the dots are
+// where the points have been followed to on the frame on show, a lost one
+// faint where it was seen last; one put down or dragged is put down on that
+// frame.
+Studio.EditorTool {
+    id: picker
+
+    readonly property var range: editTarget
+    readonly property bool armed: !!picker.range && Studio.ObjectPicking.node === picker.range
+
+    // [{ x, y, found, keep, at }], in fractions of the content's picture: where
+    // each point is on the frame on show, and `at` where it was put down, { x, y, ms }.
+    readonly property var marks: {
+        let out = []
+        const a = picker.range ? picker.range.written : [], p = picker.range ? picker.range.placed : []
+        for (let i = 0; i + 3 < a.length && i + 3 < p.length; i += 4)
+            out.push({ x: p[i], y: p[i + 1], found: p[i + 3] === 1, keep: a[i + 2] === 1, at: { x: a[i], y: a[i + 1], ms: a[i + 3] } })
+        return out
+    }
+    // A point put down at (x, y) of the frame on show.
+    function putDown(x, y, keep) {
+        return { x: x, y: y, found: true, keep: keep, at: { x: x, y: y, ms: picker.range.footageTime } }
+    }
+    function text(marks) {
+        return marks.map(m => {
+            let parts = [m.at.x.toFixed(4), m.at.y.toFixed(4), m.keep ? 1 : 0]
+            if (Number.isFinite(m.at.ms)) parts.push(m.at.ms.toFixed(2))
+            return parts.join(",")
+        }).join(";")
+    }
+    function write(marks, undoText) {
+        if (picker.manager) picker.manager.setEach([picker.range], [{ points: picker.text(marks) }], undoText)
+        else picker.range.points = picker.text(marks)
+    }
+
+    // Fractions of the whole range, however much of it the preview shows.
+    function pictureToScreen(cx, cy) {
+        if (!picker.range) return Qt.point(0, 0)
+        return editToScreen(picker.range.x + picker.range.width * cx, picker.range.y + picker.range.height * cy)
+    }
+    // The point of the picture under the screen point, or null off it.
+    function pictureAt(sx, sy) {
+        if (!picker.range || !(picker.range.width > 0) || !(picker.range.height > 0)) return null
+        const p = editToLocal(sx, sy)
+        const cx = (p.x - picker.range.x) / picker.range.width, cy = (p.y - picker.range.y) / picker.range.height
+        return cx >= 0 && cx <= 1 && cy >= 0 && cy <= 1 ? Qt.point(cx, cy) : null
+    }
+    // Whether a click at the screen point is on a dot, which takes it away instead.
+    function onMark(sx, sy) {
+        return picker.marks.some(m => { const s = picker.pictureToScreen(m.x, m.y); return Math.hypot(s.x - sx, s.y - sy) <= 13 })
+    }
+
+    // A range just made has nothing to find yet: the next click is its first
+    // point. (The host hands the range over once the module is made.)
+    onRangeChanged: if (picker.range && picker.range.points === "") Studio.ObjectPicking.begin(picker.range)
+    Component.onDestruction: if (picker.armed) Studio.ObjectPicking.cancel()
+
+    MouseArea {
+        id: area
+        objectName: "objectPickArea"
+        anchors.fill: parent
+        visible: picker.armed
+        z: 5
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        cursorShape: Qt.CrossCursor
+        readonly property bool over: containsMouse && picker.pictureAt(mouseX, mouseY) !== null
+        onClicked: (mouse) => {
+            const c = picker.pictureAt(mouse.x, mouse.y)
+            if (!c || picker.onMark(mouse.x, mouse.y)) return
+            const keep = mouse.button === Qt.LeftButton && !(mouse.modifiers & Qt.ShiftModifier)
+            picker.write(picker.marks.concat([picker.putDown(c.x, c.y, keep)]),
+                       keep ? i18nc("@action:undo", "Add Point on Object") : i18nc("@action:undo", "Add Point off Object"))
+        }
+    }
+
+    Repeater {
+        model: picker.range ? picker.marks.length : 0
+        DragHandle {
+            id: mark
+            required property int index
+            readonly property var point: picker.marks[index] ?? { x: 0, y: 0, found: true, keep: true }
+            objectName: "objectPoint" + index
+            tool: picker
+            pos: picker.pictureToScreen(point.x, point.y)
+            editText: i18nc("@action:undo", "Move Point")
+            dragged: p => {
+                const c = picker.pictureAt(p.x, p.y)
+                if (!c) return
+                let moved = picker.marks.slice()
+                moved[mark.index] = picker.putDown(c.x, c.y, mark.point.keep)
+                picker.setProp(picker.range, "points", picker.text(moved))
+            }
+
+            TapHandler {
+                onTapped: picker.write(picker.marks.filter((m, i) => i !== mark.index), i18nc("@action:undo", "Remove Point"))
+            }
+            // A point lost on this frame: faint, where it was seen last.
+            opacity: mark.point.found ? 1 : 0.45
+            Rectangle {
+                anchors.centerIn: parent
+                width: 16
+                height: 16
+                radius: width / 2
+                color: mark.point.keep ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor
+                border.color: "white"
+                border.width: 2
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                width: 8
+                height: 2
+                color: "white"
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                visible: mark.point.keep
+                width: 2
+                height: 8
+                color: "white"
+            }
+        }
+    }
+
+    // Beside the pointer while it is over the picture.
+    Studio.CanvasTip {
+        x: Math.round(Math.min(area.mouseX + 16, picker.width - width - 4))
+        y: Math.round(area.mouseY + 20)
+        shown: picker.armed && area.over && !area.pressed
+        text: picker.marks.length === 0 ? i18nc("@info over the preview", "Click the object to keep")
+                                      : i18nc("@info over the preview", "Click more of it, Shift+click what to leave out")
+    }
+}

@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The bottom panel for a live show: the document's Scenes node as a row of
+// cards to switch between - click, or its number key - with the transition
+// beside them, and a mixer of every source that makes sound.
+Rectangle {
+    id: root
+
+    required property var manager
+    // Set while a tool in the view above claims Return, as the path tool does.
+    property bool returnYields: false
+
+    // The document's Scenes node, the first one there is.
+    readonly property var scenes: documentScenes.first
+    Studio.NodesOfType {
+        id: documentScenes
+        manager: root.manager
+        type: "Scenes"
+    }
+    readonly property var sceneList: root.scenes ? Array.from(root.scenes.targets) : []
+    readonly property var audioSources: [...sceneAudio.sources]
+    Studio.SceneAudio {
+        id: sceneAudio
+        manager: root.manager
+        node: root.scenes
+    }
+
+    readonly property var transitionKinds: ["Cut", "Fade", "Slide", "Stinger"]
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+
+    // Clicking a card: live straight away, or lined up as next in studio mode.
+    function pick(index) {
+        if (!root.scenes) return
+        if (root.scenes.studioMode) root.scenes.previewScene = index
+        else root.scenes.switchTo(index, true)
+    }
+
+    // The cards keep the document's hidden preview drawing, as they show its scenes.
+    readonly property bool drawing: root.visible && root.sceneList.length > 0
+    onDrawingChanged: if (root.manager) root.drawing ? root.manager.beginStill() : root.manager.endStill()
+    Component.onDestruction: if (root.drawing && root.manager) root.manager.endStill()
+
+    Repeater {
+        model: 9
+        delegate: Item {
+            required property int index
+            Shortcut {
+                sequence: Studio.Keymap.keys("scenes.pick")[index]
+                enabled: root.visible && index < root.sceneList.length && !Studio.ModifierWatcher.editingText
+                onActivated: root.pick(index)
+            }
+        }
+    }
+    Shortcut {
+        sequences: Studio.Keymap.keys("scenes.take")
+        enabled: root.visible && !!root.scenes && root.scenes.studioMode && !root.returnYields && !Studio.ModifierWatcher.editingText
+        onActivated: root.scenes.take()
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // Header: the panel's name, then how a switch crosses over.
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 38
+            Layout.leftMargin: Kirigami.Units.smallSpacing * 3
+            Layout.rightMargin: Kirigami.Units.smallSpacing * 2
+            spacing: Kirigami.Units.smallSpacing * 1.5
+
+            Label {
+                text: i18n("Scenes")
+                font.weight: Font.DemiBold
+            }
+            Item { Layout.fillWidth: true }
+            ToolButton {
+                visible: !!root.scenes && root.scenes.studioMode
+                icon.name: "go-next"
+                text: i18n("Take")
+                enabled: !!root.scenes && root.scenes.previewScene >= 0 && root.scenes.previewScene !== root.scenes.activeScene
+                onClicked: root.scenes.take()
+                ToolTip.text: i18n("Put the next scene on air (Return)")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            Label {
+                text: i18n("Transition")
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+            }
+            Studio.JoinedButtons {
+                compact: true
+                enabled: !!root.scenes
+                model: [
+                    { text: i18n("Cut"), tip: i18n("Switch at once") },
+                    { text: i18n("Fade"), tip: i18n("Crossfade picture and sound") },
+                    { text: i18n("Slide"), tip: i18n("Push the old scene out sideways") },
+                    { text: i18n("Stinger"), tip: root.scenes && root.scenes.stinger ? i18n("Play the stinger clip over the switch")
+                                                                                      : i18n("Connect a clip to the Stinger input first") }
+                ]
+                currentIndex: root.scenes ? root.transitionKinds.indexOf(root.scenes.transition) : 1
+                onActivated: (index) => root.manager.setNodeProperty(root.scenes, "transition", root.transitionKinds[index])
+            }
+            Studio.OutputField {
+                Layout.fillWidth: false
+                Layout.preferredWidth: 78
+                typesOnKey: false
+                enabled: !!root.scenes && root.scenes.transition !== "Cut" && root.scenes.transition !== "Stinger"
+                text: root.scenes ? Math.round(root.scenes.transitionDuration) : ""
+                unit: i18nc("milliseconds", "ms")
+                onStepped: (steps) => root.manager.setNodeProperty(root.scenes, "transitionDuration",
+                                                                    Math.max(50, Math.min(5000, root.scenes.transitionDuration + steps * 50)))
+                onEntered: (text) => { const v = parseInt(text); if (v >= 0 && v <= 10000) root.manager.setNodeProperty(root.scenes, "transitionDuration", v) }
+            }
+        }
+
+        Kirigami.Separator { Layout.fillWidth: true; opacity: 0.6 }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
+            Studio.SceneStrip {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                manager: root.manager
+                scenes: root.scenes
+                sceneList: root.sceneList
+                onPicked: (index) => root.pick(index)
+            }
+
+            Kirigami.Separator { Layout.fillHeight: true; opacity: 0.6; visible: root.audioSources.length > 0 }
+
+            RowLayout {
+                visible: root.audioSources.length > 0
+                Layout.fillHeight: true
+                readonly property real mixerWidth: Math.max(230, root.audioSources.length * 76)
+                Layout.fillWidth: false
+                Layout.preferredWidth: mixerWidth
+                Layout.maximumWidth: mixerWidth
+                Layout.leftMargin: 10
+                Layout.rightMargin: 10
+                Layout.topMargin: 12
+                Layout.bottomMargin: 12
+                spacing: 4
+
+                // By index: a row holding the node itself would dangle once the node is deleted.
+                Repeater {
+                    model: root.audioSources.length
+                    delegate: Studio.MixerStrip {
+                        required property int index
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        source: root.audioSources[index] ?? null
+                        manager: root.manager
+                    }
+                }
+            }
+        }
+    }
+
+    Kirigami.PlaceholderMessage {
+        anchors.centerIn: parent
+        width: parent.width - Kirigami.Units.gridUnit * 4
+        visible: !root.scenes
+        icon.name: "view-presentation"
+        text: i18n("No scenes")
+    }
+}

@@ -1,0 +1,123 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Selection List
+ * @description A list to pick one line from.
+ * @keywords dropdown choice options picker interactive
+ * @typedef {UIControl} UISelectionList
+ * @category Interface
+ * @icon view-list-details
+ * @weight 90
+ * @param {string<lines>} options - Lines
+ * @param {int} currentIndex - Picked
+ * @param {bool} enabled - Enabled
+ * @param {number} width - Width
+ * @param {number} height - Height
+ * @param {color} accentColor - Accent
+ * @param {color} textColor - Text color
+ * @param {color} backgroundColor - Background
+ * @param {number} cornerRadius - Corner radius
+ * @param {font} fontFamily - Font
+ * @param {number} fontSize - Font size
+ * @output {string} currentText - Picked text
+ */
+pragma ComponentBehavior: Bound
+import QtQuick
+import Studio as Studio
+
+Studio.UIControl {
+    id: root
+    name: "Selection List"
+    width: 220
+    height: 160
+
+    // One option per line.
+    property string options: "First\nSecond\nThird"
+    property int currentIndex: 0
+    readonly property var lines: options.split("\n").filter(l => l.length > 0)
+    readonly property string currentText: lines[currentIndex] ?? ""
+
+    control: list
+    role: "list"
+    accessibleName: name
+
+    readonly property bool hot: pointerOver && enabled
+    readonly property real rowHeight: Math.round(fontSize * 2.3)
+    readonly property real inset: 4
+    // The row under the pointer, or -1.
+    readonly property int hoverRow: hot ? list.indexAt(pointer.x - list.x, pointer.y - list.y + list.contentY) : -1
+
+    Rectangle {
+        anchors.fill: parent
+        radius: root.radius
+        color: root.backgroundColor
+        border.width: root.focused ? 2 : 1.5
+        border.color: root.focused ? root.accentColor : root.hot ? root.hairlineHover : root.hairline
+        opacity: root.enabled ? 1 : 0.4
+    }
+
+    ListView {
+        id: list
+        x: root.inset + 1
+        y: root.inset + 1
+        width: parent.width - 2 * x
+        height: parent.height - 2 * y
+        clip: true
+        interactive: false
+        model: root.lines
+        currentIndex: root.currentIndex
+        opacity: root.enabled ? 1 : 0.4
+        Accessible.name: root.accessibleName
+
+        function pick(i) {
+            const last = root.lines.length - 1
+            const to = Math.max(0, Math.min(last, i))
+            if (to === root.currentIndex) return
+            root.currentIndex = to
+            positionViewAtIndex(to, ListView.Contain)
+            root.edited()
+        }
+        Keys.onUpPressed: pick(root.currentIndex - 1)
+        Keys.onDownPressed: pick(root.currentIndex + 1)
+        Keys.onPressed: (event) => {
+            if (event.key === Qt.Key_Home) pick(0)
+            else if (event.key === Qt.Key_End) pick(root.lines.length - 1)
+            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) root.submitted()
+            else return
+            event.accepted = true
+        }
+
+        delegate: Item {
+            id: row
+            required property int index
+            required property string modelData
+            readonly property bool picked: index === root.currentIndex
+            width: list.width
+            height: root.rowHeight
+
+            Rectangle {
+                anchors.fill: parent
+                radius: Math.max(0, root.radius - root.inset)
+                color: row.picked ? root.accentColor : row.index === root.hoverRow ? Qt.alpha(root.textColor, 0.08) : "transparent"
+            }
+            Text {
+                anchors.fill: parent
+                anchors.leftMargin: Math.round(root.fontSize * 0.7)
+                anchors.rightMargin: anchors.leftMargin
+                text: row.modelData
+                font.family: root.fontFamily
+                font.pixelSize: root.fontSize
+                font.weight: row.picked ? Font.DemiBold : Font.Normal
+                renderType: Text.CurveRendering
+                color: row.picked ? root.accentText : root.textColor
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            MouseArea {
+                anchors.fill: parent
+                onClicked: list.pick(row.index)
+            }
+        }
+    }
+}

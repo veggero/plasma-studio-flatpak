@@ -1,0 +1,127 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// The welcome screen's left rail: the application, its pages, and at the
+// bottom Settings and About. With a document open behind, a way back to it.
+Rectangle {
+    id: root
+
+    // Which page is showing: "home", "recent", "templates", "learn", "plugins" or "about".
+    property string page: "home"
+    // The name of the document the welcome screen was opened over, or "" for none.
+    property string backTo: ""
+
+    signal pageChosen(string page)
+    signal settingsRequested()
+    signal backRequested()
+
+    readonly property var pages: [
+        { id: "home", icon: "go-home", text: i18n("Home") },
+        { id: "recent", icon: "document-open-recent", text: i18n("Recent") },
+        { id: "templates", icon: "view-list-icons", text: i18n("Templates") },
+        { id: "learn", icon: "help-contents", text: i18n("Learn") },
+        { id: "plugins", icon: "plugins", text: i18n("Node plugins") },
+    ]
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+    implicitWidth: 268
+
+    Rectangle {
+        anchors.right: parent.right
+        width: 1
+        height: parent.height
+        color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.16)
+    }
+
+    component RailItem: ItemDelegate {
+        Layout.fillWidth: true
+        implicitHeight: 34
+        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.02
+        icon.width: Kirigami.Units.iconSizes.small
+        icon.height: Kirigami.Units.iconSizes.small
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.topMargin: 26
+        anchors.bottomMargin: 26
+        anchors.leftMargin: 14
+        anchors.rightMargin: 15
+        // The delegates keep their own gap, as Breeze insets their highlight.
+        spacing: 0
+
+        RowLayout {
+            Layout.leftMargin: 8
+            Layout.bottomMargin: 26
+            spacing: 12
+
+            Image {
+                source: "qrc:/app/plasmastudio.png"
+                sourceSize.width: 40
+                sourceSize.height: 40
+                Layout.preferredWidth: 40
+                Layout.preferredHeight: 40
+                smooth: true
+                mipmap: true
+            }
+            ColumnLayout {
+                spacing: 0
+                Label {
+                    text: "Plasma Studio"
+                    font.pixelSize: 18
+                    font.weight: Font.DemiBold
+                }
+                Label {
+                    visible: Qt.application.version !== ""
+                    text: i18n("Version %1", Qt.application.version)
+                    font.pixelSize: 12
+                    color: Kirigami.Theme.disabledTextColor
+                }
+            }
+        }
+
+        RailItem {
+            visible: root.backTo !== ""
+            Layout.bottomMargin: Kirigami.Units.largeSpacing
+            icon.name: "go-previous"
+            // Drawn as it is, "&" and all (org.kde.desktop's ItemDelegate takes no mnemonic).
+            text: i18n("Back to %1", root.backTo)
+            onClicked: root.backRequested()
+            ToolTip.visible: hovered
+            ToolTip.text: i18n("Back to the project (Esc)")
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+
+        Repeater {
+            model: root.pages
+            RailItem {
+                required property var modelData
+                icon.name: modelData.icon
+                text: modelData.text
+                highlighted: root.page === modelData.id
+                onClicked: root.pageChosen(modelData.id)
+            }
+        }
+
+        Item { Layout.fillHeight: true }
+
+        RailItem {
+            icon.name: "configure"
+            text: i18n("Settings")
+            onClicked: root.settingsRequested()
+        }
+        RailItem {
+            icon.name: "help-about"
+            text: i18n("About & donate")
+            highlighted: root.page === "about"
+            onClicked: root.pageChosen("about")
+        }
+    }
+}

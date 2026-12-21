@@ -1,0 +1,306 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting pointcurve
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A curve given as points, edited by dragging them: which channel on top
+// (all of them together first, when they are red, green and blue), the
+// curve box, and the selected point's two coordinates under it. Double-click
+// the box for a point, Delete takes the selected one away. The string form
+// is Studio.CurveMath's; the type's options are [xLabel, yLabel, min, max, channels...].
+ColumnLayout {
+    id: root
+
+    property Item sourceItem
+    property string propKey
+    property string visibleName: propKey
+    property var propertyType
+    property var manager
+    // Kept for the settings grid, which hands every widget these.
+    property bool showLabel: true
+    // Other nodes edited together with sourceItem, which an edit sets to this curve.
+    property var peers: []
+    readonly property bool mixed: Studio.SettingRows.mixed([root.sourceItem, ...root.peers].filter(n => !!n).map(n => n[root.propKey]))
+
+    width: parent ? parent.width : 0
+    spacing: Studio.SettingStyle.rowGap
+
+    readonly property string text: sourceItem && sourceItem[propKey] !== undefined ? sourceItem[propKey].toString() : ""
+    readonly property var args: propertyType && propertyType.options ? propertyType.options : []
+    readonly property string xLabel: args[0] || "in"
+    readonly property string yLabel: args[1] || "out"
+    readonly property var channelNames: args.slice(4)
+    readonly property int channelCount: Math.max(1, channelNames.length)
+    // No explicit domain means the x axis is the element's own clock.
+    readonly property bool timeDomain: args.length < 4
+    // Whole milliseconds on a clock, four decimals on a unit axis.
+    readonly property int decimals: timeDomain ? 0 : 4
+    readonly property real xEpsilon: timeDomain ? 1 : 1e-4
+    // Hue along x, as Hue Curves has it: a flat 0.5 changes nothing.
+    readonly property bool hueAxis: !root.timeDomain && root.xLabel === "hue"
+    // A clock runs straight between its points, a tone or a hue smoothly.
+    readonly property int shape: root.timeDomain ? Studio.CurveMath.Linear : root.hueAxis ? Studio.CurveMath.Periodic : Studio.CurveMath.Smooth
+    // Red, green and blue, first, can be edited all at once; a curve after them (a luma) on its own.
+    readonly property bool rgb: channelNames.length >= 3 && channelNames.slice(0, 3).every((n, i) => n.toLowerCase().startsWith(["red", "green", "blue"][i]))
+    // The curves that move as one with every channel together.
+    readonly property var together: root.rgb ? root.curves.slice(0, 3) : root.curves
+
+    // -1 is every channel together.
+    // All together to begin with while the channels can move as one.
+    property int channel: root.rgb && root.together.every(c => c.length === root.together[0].length) ? -1 : 0
+    readonly property var curves: Studio.CurveMath.parseChannels(root.text, root.channelCount)
+    // Together only while every channel has as many points to move.
+    readonly property bool linked: root.channel < 0 && root.together.every(c => c.length === root.together[0].length)
+    readonly property var points: root.channel >= 0 ? (root.curves[Math.min(root.channel, root.curves.length - 1)] || [])
+        : root.linked ? root.together[0].map((p, i) => [p[0], root.together.reduce((sum, c) => sum + c[i][1], 0) / root.together.length])
+        : []
+    property int selected: -1
+    readonly property var selectedPoint: selected >= 0 && selected < points.length ? points[selected] : null
+    readonly property alias plot: curvePlot
+
+    // The domain, with room past the end of a time curve so the last point can be dragged later.
+    readonly property var dataBounds: Studio.CurveMath.bounds(root.curves)
+    readonly property real elementStart: timeDomain && sourceItem ? sourceItem.t : 0
+    readonly property real elementEnd: timeDomain && sourceItem && sourceItem.duration > 0 ? sourceItem.t + sourceItem.duration : 0
+    readonly property real rawMin: timeDomain ? Math.min(0, elementStart, dataBounds ? dataBounds.min : 0) : propertyType ? propertyType.min : 0
+    readonly property real rawMax: timeDomain ? Math.max(elementEnd, dataBounds ? dataBounds.max : 0, rawMin + 1000) : propertyType ? propertyType.max : 1
+    readonly property real headroom: timeDomain ? 0.15 : 0
+    // Frozen for the length of a drag.
+    property bool dragging: false
+    property real frozenMin: 0
+    property real frozenMax: 1
+    readonly property real domainMin: dragging ? frozenMin : rawMin
+    readonly property real domainMax: dragging ? frozenMax : rawMin + (rawMax - rawMin) * (1 + headroom)
+
+    function setDragging(on) {
+        if (on) { root.frozenMin = root.domainMin; root.frozenMax = root.domainMax }
+        root.dragging = on
+    }
+
+    function clampDomain(v) { return Math.max(root.domainMin, Math.min(root.domainMax, v)) }
+
+    // A mutable copy of the value, so an edit lands as one undo step.
+    function edited() { return root.curves.map(c => c.map(p => [p[0], p[1]])) }
+    // The channels an edit touches.
+    function targets() { return root.channel >= 0 ? [root.channel] : root.together.map((c, i) => i) }
+
+    function write(text) {
+        if (root.manager) root.manager.setNodesProperty([root.sourceItem, ...root.peers], root.propKey, text)
+        else if (root.sourceItem) root.sourceItem[root.propKey] = text
+    }
+    function commit(list) { root.write(Studio.CurveMath.serializeChannels(list, root.decimals)) }
+
+    // Into the domain first, then between the neighbours; together, every
+    // channel's point moves by as much as the shared one.
+    function movePoint(index, x, y) {
+        let list = root.edited()
+        let shared = root.points[index]
+        if (!shared) return
+        for (const c of root.targets()) {
+            let pts = list[c]
+            if (!pts || index >= pts.length) continue
+            let dy = root.channel < 0 ? pts[index][1] - shared[1] : 0
+            pts[index] = Studio.CurveMath.clampToNeighbours(pts, index, root.clampDomain(x), root.clampDomain(y + dy), root.xEpsilon)
+            if (!root.hueAxis) continue
+            // Against hue a curve rises and falls as it likes, and wraps round:
+            // both ends are red, and hold one value.
+            pts[index][1] = root.clampDomain(y + dy)
+            if (index === 0 || index === pts.length - 1) pts[index === 0 ? pts.length - 1 : 0][1] = pts[index][1]
+        }
+        root.commit(list)
+    }
+
+    function addPointAt(x) {
+        let list = root.edited()
+        let index = -1
+        for (const c of root.targets()) {
+            let res = Studio.CurveMath.insert(list[c], root.clampDomain(x), NaN, root.shape)
+            list[c] = res.points
+            index = res.index
+        }
+        root.selected = index
+        root.commit(list)
+    }
+
+    // At the playhead on a time curve; in the widest gap on a fixed range.
+    function addPointHere() {
+        if (root.timeDomain && root.sourceItem) root.addPointAt(root.sourceItem.timestamp)
+        else if (root.points.length < 2) root.addPointAt((root.domainMin + root.domainMax) / 2)
+        else root.addPointAt(Studio.CurveMath.widestGapMidpoint(root.points))
+    }
+
+    // Two points are the least a curve can be made of.
+    function removeSelected() {
+        if (root.selected < 0 || root.points.length < 3) return
+        let list = root.edited()
+        for (const c of root.targets()) list[c].splice(root.selected, 1)
+        root.selected = Math.min(root.selected, root.points.length - 2)
+        root.commit(list)
+    }
+
+    // Every channel back to the straight line.
+    function resetCurve() {
+        let fresh = root.manager ? root.manager.defaultValue(root.sourceItem, root.propKey) : undefined
+        if (fresh === undefined) return
+        root.selected = -1
+        root.write(fresh)
+    }
+
+    readonly property bool picking: !!root.sourceItem && Studio.ColorSampling.node === root.sourceItem
+
+    // The preview picks a colour from the curve's input; its tone is the
+    // channel's own, or its brightness with every channel together, and on
+    // a hue axis its hue, if it has one.
+    function pickTone() { Studio.ColorSampling.begin(root.sourceItem, root) }
+    Connections {
+        target: Studio.ColorSampling
+        function onPicked(requester, c) {
+            const tone = requester === root ? Studio.GradeMath.toneOf(c, root.channel, root.hueAxis) : -1
+            if (tone >= 0) root.addPointAt(root.domainMin + tone * (root.domainMax - root.domainMin))
+        }
+    }
+
+    function seekTo(t) {
+        if (!root.timeDomain || !root.sourceItem) return
+        root.sourceItem.timestamp = Math.max(root.elementStart, Math.min(root.elementEnd > 0 ? root.elementEnd : root.rawMax, Math.round(t)))
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        Studio.JoinedButtons {
+            visible: root.channelNames.length > 1
+            compact: true
+            readonly property var colors: ["#e05252", "#3bb33b", "#4a8fe0"]
+            model: (root.rgb ? [{ text: "RGB", tip: i18n("All channels") }] : []).concat(root.channelNames.map((n, i) => ({
+                text: root.rgb && i < 3 ? `<font color="${colors[i]}">${n.charAt(0)}</font>` : root.rgb ? n.charAt(0) : n, tip: n })))
+            currentIndex: root.channel + (root.rgb ? 1 : 0)
+            onActivated: (index) => {
+                root.channel = index - (root.rgb ? 1 : 0)
+                root.selected = -1
+            }
+        }
+        Label {
+            visible: root.channelNames.length <= 1
+            text: root.visibleName
+            font: Studio.SettingStyle.font
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+        }
+        Label {
+            visible: root.mixed
+            text: i18nc("@info several values that differ", "Mixed")
+            font: Studio.SettingStyle.smallFont
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+        }
+
+        Item { Layout.fillWidth: true }
+
+        // Click a tone in the preview for a point there.
+        MiniButton {
+            visible: !root.timeDomain
+            icon.name: "color-picker"
+            checkable: true
+            checked: root.picking
+            enabled: root.channel >= 0 || root.linked
+            onClicked: {
+                root.picking ? Studio.ColorSampling.cancel() : root.pickTone()
+                checked = Qt.binding(() => root.picking)
+            }
+            tip: i18n("Pick a tone from the preview")
+        }
+        // A tone curve takes its points from the picker or a double-click.
+        MiniButton {
+            visible: root.timeDomain
+            icon.name: "list-add"
+            enabled: root.channel >= 0 || root.linked
+            onClicked: root.addPointHere()
+            tip: root.timeDomain ? i18n("Add a point at the playhead") : i18n("Add a point in the widest gap")
+        }
+        MiniButton {
+            icon.name: "edit-reset"
+            onClicked: root.resetCurve()
+            tip: i18n("Back to a straight line")
+        }
+    }
+
+    PointCurvePlot {
+        id: curvePlot
+        Layout.fillWidth: true
+        Layout.preferredHeight: Math.round(Kirigami.Units.gridUnit * (root.timeDomain ? 5.5 : 7.5))
+        curves: root.curves
+        channelNames: root.channelNames
+        channel: root.channel
+        points: root.points
+        editable: root.channel >= 0 || root.linked
+        selected: root.selected
+        manager: root.manager
+        element: root.timeDomain ? root.sourceItem : null
+        domainMin: root.domainMin
+        domainMax: root.domainMax
+        rawMin: root.rawMin
+        rawMax: root.rawMax
+        onPointMoved: (i, x, y) => root.movePoint(i, x, y)
+        onPointAdded: (x) => root.addPointAt(x)
+        onPointPicked: (i) => root.selected = i
+        onSeekRequested: (t) => root.seekTo(t)
+        onDraggingChanged: (d) => root.setDragging(d)
+        onRemoveRequested: root.removeSelected()
+        picture: root.timeDomain || root.hueAxis || !root.sourceItem ? null : (root.sourceItem.target ?? null)
+        neutral: root.hueAxis ? 0.5 : NaN
+        hueAxis: root.hueAxis
+        shape: root.shape
+
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Kirigami.Units.smallSpacing
+            visible: root.channel < 0 && !root.linked
+            text: i18n("The channels differ. Pick one to edit.")
+            font: Studio.SettingStyle.smallFont
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+        }
+
+        // How to pick or add a point, while the pointer is over a curve with none picked.
+        HoverHandler { id: plotHover }
+        Label {
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: Kirigami.Units.smallSpacing
+            leftPadding: Kirigami.Units.smallSpacing
+            rightPadding: Kirigami.Units.smallSpacing
+            opacity: plotHover.hovered && root.selected < 0 && curvePlot.editable ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            text: root.timeDomain ? i18nc("@info over a curve editor", "Click a point to edit it") : i18nc("@info over a curve editor", "Click or drag to add a point")
+            font: Studio.SettingStyle.smallFont
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+            background: Rectangle {
+                radius: Kirigami.Units.cornerRadius
+                color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.85)
+            }
+        }
+    }
+
+    PointCurveControls {
+        Layout.fillWidth: true
+        point: root.selectedPoint
+        index: root.selected
+        canRemove: root.selected >= 0 && root.points.length > 2
+        timeDomain: root.timeDomain
+        xLabel: root.xLabel
+        yLabel: root.yLabel
+        manager: root.manager
+        onRemoveRequested: root.removeSelected()
+        onXEdited: (v) => { if (root.selectedPoint) root.movePoint(root.selected, v, root.selectedPoint[1]) }
+        onYEdited: (v) => { if (root.selectedPoint) root.movePoint(root.selected, root.selectedPoint[0], v) }
+    }
+}

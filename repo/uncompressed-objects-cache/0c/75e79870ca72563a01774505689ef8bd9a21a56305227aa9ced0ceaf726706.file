@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A page of the Settings window: its title and its sections in a centred
+// column that scrolls.
+ScrollView {
+    id: root
+
+    property string title
+    // The page's settings in AppSettings.defaults, which its Reset All puts
+    // back; "" for a page without one.
+    property string defaultsOf: ""
+    // Its settings were put back: the window makes the page again, as a
+    // control the person changed no longer follows its setting.
+    signal defaultsRestored()
+    readonly property alias resetPrompt: resetPrompt
+    default property alias content: column.data
+    // Its rows in page order, which the search scrolls to the first match of.
+    property var searchRows: []
+    readonly property string query: Studio.WindowContext.search.trim().toLowerCase()
+
+    contentWidth: availableWidth
+    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+    // As wide as its column likes to be. The style's own width is its
+    // content's, which takes the page's width, which the window's layout
+    // takes from this: a loop.
+    implicitWidth: 720 + Kirigami.Units.gridUnit * 2
+
+    // The control Tab moves to is scrolled into view.
+    Studio.FocusReveal {
+        flickable: root.contentItem
+        margin: Kirigami.Units.gridUnit
+    }
+
+    // Once the rows have matched, laid out as they now are.
+    onQueryChanged: Qt.callLater(root.reveal)
+    Component.onCompleted: Qt.callLater(root.reveal)
+    function reveal() {
+        column.ensurePolished()
+        let first = root.searchRows.find(r => r && r.matched && r.visible)
+        let flick = root.contentItem
+        if (first) flick.contentY = Math.max(0, Math.min(first.mapToItem(flick.contentItem, 0, 0).y - Kirigami.Units.gridUnit * 3, flick.contentHeight - flick.height))
+    }
+
+    Item {
+        width: root.availableWidth
+        implicitHeight: column.implicitHeight + 26 * 2
+
+        ColumnLayout {
+            id: column
+            y: 26
+            width: Math.min(720, parent.width - Kirigami.Units.gridUnit * 2)
+            x: (parent.width - width) / 2
+            spacing: 0
+
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: root.title
+                    font.pixelSize: 22
+                    font.weight: Font.DemiBold
+                }
+                Button {
+                    objectName: "resetPage"
+                    visible: root.defaultsOf !== ""
+                    text: i18n("Reset All")
+                    icon.name: "edit-undo"
+                    enabled: !Studio.AppSettings.isDefault(root.defaultsOf)
+                    onClicked: resetPrompt.open()
+                    ToolTip.text: i18n("Put every setting on this page back to its default")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+        }
+    }
+
+    Kirigami.PromptDialog {
+        id: resetPrompt
+        objectName: "resetPagePrompt"
+        parent: Overlay.overlay
+        title: i18n("Reset all settings on this page?")
+        subtitle: i18n("Every setting on %1 goes back to its default.", root.title)
+        dialogType: Kirigami.PromptDialog.Warning
+        preferredWidth: Kirigami.Units.gridUnit * 24
+        standardButtons: Kirigami.Dialog.NoButton
+        customFooterActions: [
+            Kirigami.Action {
+                objectName: "resetPageConfirm"
+                text: i18n("Reset All")
+                icon.name: "edit-undo"
+                onTriggered: {
+                    resetPrompt.close()
+                    Studio.AppSettings.resetPage(root.defaultsOf)
+                    root.defaultsRestored()
+                }
+            },
+            Kirigami.Action {
+                text: i18n("Cancel")
+                icon.name: "dialog-cancel"
+                onTriggered: resetPrompt.close()
+            }
+        ]
+    }
+}

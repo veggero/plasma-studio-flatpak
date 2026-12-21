@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.formcard as FormCard
+
+// A titled group of settings: the heading, then its rows in one form card.
+ColumnLayout {
+    id: root
+
+    property string title
+    // A line under the title saying what the group has in common.
+    property string note: ""
+    default property alias rows: card.delegates
+
+    Layout.fillWidth: true
+    spacing: 8
+
+    Label {
+        Layout.topMargin: 22
+        Layout.leftMargin: 4
+        visible: root.title !== ""
+        text: root.title
+        font.weight: Font.DemiBold
+        color: Kirigami.Theme.disabledTextColor
+    }
+    Label {
+        Layout.leftMargin: 4
+        Layout.topMargin: -4
+        Layout.fillWidth: true
+        visible: root.note !== ""
+        text: root.note
+        wrapMode: Text.Wrap
+        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+        color: Kirigami.Theme.disabledTextColor
+    }
+
+    FormCard.FormCard {
+        id: card
+        Layout.fillWidth: true
+        // Just under its width, so the card keeps its rounded frame.
+        maximumWidth: width - 2
+    }
+}

@@ -1,0 +1,186 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One "→ Change likes by +1" line of a rule: the action's kind as a combo,
+// then what it needs - chips, fields - as its catalog entry lists them. A
+// Set or a Change carries an "ease" chip once it is eased.
+Item {
+    id: line
+
+    required property var manager
+    required property var node
+    required property var rules
+    required property var choices
+    required property int ruleIndex
+    required property int index
+    // Where its list starts among the rule's actions: the "otherwise" ones come after the others.
+    property int offset: 0
+    readonly property int at: line.index + line.offset
+    // The action as stored: { do, ...settings }.
+    required property var action
+    // The rule is pointed at or in use: the line's tools show.
+    property bool hot: false
+    property real lead: Math.round(Kirigami.Units.gridUnit * 2)
+
+    readonly property var kinds: line.manager.interaction.actions
+    readonly property var spec: line.rules.actionSpec(line.action.do)
+    readonly property var options: line.spec.options ?? []
+    // A Set or a Change aims at a variable or a property, which one chip says.
+    readonly property bool subjective: line.options.some(o => o.type === "variable") && line.options.some(o => o.type === "property")
+    readonly property bool eases: line.options.some(o => o.key === "ease")
+    readonly property real ease: line.action.ease ?? 0
+    // A Go to screen places an element on arrival once asked to, or once it does.
+    readonly property bool places: line.options.some(o => o.key === "place")
+    property bool placing: false
+    readonly property bool placed: line.placing || (line.action.place ?? "") !== "" || (line.action.at ?? "") !== ""
+    // A behavior the action aims at is switched on or off (Change toggles it), unless a formula says which.
+    readonly property bool behaviorAimed: (line.action.property ?? "").startsWith("behavior:") && (line.action.variable ?? "") === ""
+    readonly property bool switches: line.behaviorAimed && ["true", "false", "0", ""].includes(String(line.action.value ?? ""))
+    readonly property var onOff: ({ key: "value", label: i18n("To"), type: "choice:false|true",
+                                    labels: i18nc("@option a behavior switched off", "Off") + "|" + i18nc("@option a behavior switched on", "On") })
+    // What is shown as chips of its own: not the subject, not the ease, what it places only once it does, and no amount to toggle by.
+    readonly property var shown: line.options.filter(o => !(line.subjective && ["variable", "property", "element"].includes(o.key)) && o.key !== "ease" && o.key !== "curve"
+                                                          && (line.placed || (o.key !== "place" && o.key !== "at")) && !(line.behaviorAimed && o.key === "by"))
+
+    implicitHeight: content.implicitHeight
+
+    function set(values) { line.rules.setOptions(line.ruleIndex, line.at, values) }
+    // Settings with words of their own: "to (s)" reads "to" between the chips. The ones that point at something need none.
+    function worded(option) { return option.word !== undefined || ["formula", "number", "text"].includes(option.type) }
+    function wordFor(option) { return option.word ?? option.label.replace(/\s*\(.*\)$/, "").toLowerCase() }
+
+    RowLayout {
+        id: content
+        anchors.left: parent.left
+        anchors.right: parent.right
+        spacing: 0
+
+        Item {
+            Layout.alignment: Qt.AlignTop
+            Layout.preferredWidth: line.lead
+            Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "→"
+                font: Studio.SettingStyle.font
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+            }
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: Math.round(Kirigami.Units.smallSpacing * 1.25)
+
+            KindCombo {
+                objectName: "actionKind"
+                options: line.kinds.map(a => a.id)
+                displayOptions: line.kinds.map(a => a.label)
+                storedIndex: Math.max(0, line.kinds.findIndex(a => a.id === line.action.do))
+                onActivated: (i) => line.rules.setAction(line.ruleIndex, line.at, line.kinds[i].id)
+                Accessible.name: i18n("Action")
+            }
+
+            SubjectChip {
+                id: subject
+                visible: line.subjective
+                choices: line.choices
+                action: line.action
+                onChanged: (values) => line.set(values)
+            }
+
+            Repeater {
+                model: line.shown
+                delegate: Row {
+                    id: item
+                    required property int index
+                    required property var modelData
+                    spacing: Math.round(Kirigami.Units.smallSpacing * 1.25)
+
+                    Label {
+                        visible: line.worded(item.modelData)
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: line.wordFor(item.modelData)
+                        font: Studio.SettingStyle.font
+                        color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    }
+                    OptionChip {
+                        objectName: "actionOption"
+                        anchors.verticalCenter: parent.verticalCenter
+                        option: line.switches && item.modelData.key === "value" ? line.onOff : item.modelData
+                        manager: line.manager
+                        node: line.node
+                        choices: line.choices
+                        value: line.action[item.modelData.key]
+                        unit: item.modelData.unit ?? (item.modelData.type === "formula" ? subject.unit : "")
+                        signedValue: item.modelData.key === "by"
+                        onEdited: (v) => line.set({ [item.modelData.key]: v })
+                        onScriptRequested: line.manager.logic.editScript(line.node, "Rule", line.ruleIndex, line.at)
+                    }
+                }
+            }
+
+            // Made once it is eased.
+            Loader {
+                active: line.ease > 0
+                visible: active
+                sourceComponent: EaseLine {
+                    manager: line.manager
+                    duration: line.ease
+                    curve: line.action.curve ?? 3
+                    onDurationEdited: (ms) => line.set({ ease: ms })
+                    onCurveEdited: (c) => line.set({ curve: c })
+                }
+            }
+        }
+    }
+
+    // The line's own tools, over its right end while the rule is pointed at.
+    Rectangle {
+        anchors.right: parent.right
+        anchors.top: parent.top
+        width: tools.width + Kirigami.Units.smallSpacing
+        height: Studio.SettingStyle.fieldHeight
+        radius: Kirigami.Units.cornerRadius
+        color: Kirigami.Theme.alternateBackgroundColor
+        opacity: line.hot ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        Row {
+            id: tools
+            anchors.centerIn: parent
+            Studio.MiniButton {
+                visible: line.eases && !line.behaviorAimed
+                small: true
+                icon.name: "chronometer"
+                highlighted: line.ease > 0
+                tip: line.ease > 0 ? i18n("No easing") : i18n("Ease in and out")
+                onClicked: line.set({ ease: line.ease > 0 ? 0 : 150 })
+            }
+            Studio.MiniButton {
+                visible: line.places
+                small: true
+                icon.name: "mark-location"
+                highlighted: line.placed
+                tip: line.placed ? i18n("Place nothing") : i18n("Place an element there")
+                onClicked: {
+                    if (!line.placed) return line.placing = true
+                    line.placing = false
+                    line.set({ place: "", at: "" })
+                }
+            }
+            Studio.MiniButton {
+                small: true
+                icon.name: "list-remove-symbolic"
+                tip: i18n("Remove this action")
+                onClicked: line.rules.removeAction(line.ruleIndex, line.at)
+            }
+        }
+    }
+}

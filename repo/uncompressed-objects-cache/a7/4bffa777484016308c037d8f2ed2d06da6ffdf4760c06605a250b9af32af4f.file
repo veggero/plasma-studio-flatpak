@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The timeline's sizes and colours, in the theme of the view it sits in: a
+// lane and its clips wear the colour of what they hold.
+Item {
+    id: look
+
+    readonly property real laneHeaderWidth: 170
+    readonly property real headerHeight: 42
+    readonly property real rulerHeight: 26
+
+    function kindColor(kind) {
+        let key = { video: "media", group: "mask", audio: "audio", captions: "vector", graphics: "effect" }[kind]
+        return key ? Studio.NodeStyle.byKey[key].color : Kirigami.Theme.disabledTextColor
+    }
+    // A shade darker, so white names and waveforms read on it. Graphics made
+    // of type are deeper than pictures, so a title beside a still stands apart.
+    function clipColor(kind, leaf) {
+        let base = look.kindColor(kind)
+        if (kind === "graphics" && leaf) {
+            let typed = Studio.NodeStyle.kindOf(leaf) === "text"
+            return Kirigami.ColorUtils.linearInterpolation(base, typed ? "black" : "white", 0.1)
+        }
+        return Kirigami.ColorUtils.linearInterpolation(base, "black", ({ video: 0.26, audio: 0.2, captions: 0.17 })[kind] ?? 0)
+    }
+    readonly property color separatorColor: Qt.alpha(Kirigami.Theme.textColor, Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark ? 0.07 : 0.1)
+    readonly property color trackColor: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.025)
+    readonly property color trackAltColor: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.05)
+}

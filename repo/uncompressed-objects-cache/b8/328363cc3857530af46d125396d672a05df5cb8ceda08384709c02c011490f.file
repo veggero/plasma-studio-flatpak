@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// A small rounded label: a count, a state, a tag.
+Control {
+    id: root
+    property string text
+    property string iconName
+    // One of "neutral", "highlight", "positive", "negative", "warning", or a colour.
+    property var tone: "neutral"
+    readonly property color toneColor: typeof tone !== "string" ? tone
+        : tone === "highlight" ? Kirigami.Theme.highlightColor
+        : tone === "positive" ? Kirigami.Theme.positiveTextColor
+        : tone === "negative" ? Kirigami.Theme.negativeTextColor
+        : tone === "warning" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
+
+    leftPadding: Kirigami.Units.smallSpacing * 1.5
+    rightPadding: leftPadding
+    topPadding: 1
+    bottomPadding: 1
+    background: Rectangle {
+        radius: height / 2
+        color: Qt.alpha(root.toneColor, root.tone === "neutral" ? 0.12 : 0.14)
+        border.color: Qt.alpha(root.toneColor, 0.45)
+        border.width: 1
+    }
+    contentItem: RowLayout {
+        spacing: 3
+        Kirigami.Icon {
+            visible: root.iconName !== ""
+            source: root.iconName
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small * 0.75
+            Layout.preferredHeight: Layout.preferredWidth
+            color: root.tone === "neutral" ? Kirigami.Theme.textColor : root.toneColor
+        }
+        Label {
+            text: root.text
+            font: Kirigami.Theme.smallFont
+            color: root.tone === "neutral" ? Kirigami.Theme.disabledTextColor : root.toneColor
+        }
+    }
+}

@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Outline
+ * @description Strokes all or part of a shape's outline, solid or dashed.
+ * @keywords stroke border line dash trim draw write reveal
+ * @typedef {Path} Outline
+ * @category Vector Graphics
+ * @icon format-stroke-color
+ * @weight 50
+ * @param {color} strokeColor - Color
+ * @param {number} strokeWidth - Width
+ * @param {combobox<Miter,Round,Bevel>} joinStyle - Join
+ * @param {combobox<Solid,Dash,Dot,Dash dot>} strokeStyle - Dash
+ * @param {number} dashLength - Length
+ * @param {number} dashGap - Gap
+ * @param {slider<0,1>} trimStart - Trim start
+ * @param {slider<0,1>} trimEnd - Trim end
+ * @param {number} trimOffset - Trim offset
+ * @param {combobox<Together,One by one>} trimOrder - Parts
+ * @param {combobox<Flat,Square,Round>} capStyle - Caps
+ * @param {combobox<Inside,Center,Outside>} strokeAlign - Align
+ * @unit dashLength ×
+ * @unit dashGap ×
+ * @unit trimOffset %
+ * @internal {number} miterLimit - Miter limit
+ * @param {Path} target - Target
+ * @hide targets
+ * @hide path
+ * @hide fillColor
+ * @hide fillRule
+ */
+import QtQuick
+import Studio as Studio
+
+// A group in time and a path in space, like PathUnion: the target is held as
+// a target so its animations still play, and the picture is its path stroked.
+Studio.BaseGroup {
+    id: root
+
+    property Item target
+    targets: [target]
+
+    renderSource: shape
+    x: shape.x
+    y: shape.y
+    width: shape.width
+    height: shape.height
+
+    property alias path: shape.path
+    property alias fillColor: shape.fillColor
+    property alias fillRule: shape.fillRule
+    property string strokeColor: "black"
+    property real strokeWidth: 2
+    property string strokeStyle: "Solid"
+    property real dashLength: 4
+    property real dashGap: 2
+    property string capStyle: "Flat"
+    property string joinStyle: "Miter"
+    property string strokeAlign: "Center"
+    // How far a mitred corner may reach, in stroke widths, before it is bevelled.
+    property real miterLimit: 2
+    // The stretch of the outline drawn, as shares of its length, and how far it is moved along it, wrapping round.
+    property real trimStart: 0
+    property real trimEnd: 1
+    property real trimOffset: 0
+    // "Together" trims each subpath by the same share; "One by one" draws them in turn.
+    property string trimOrder: "Together"
+    readonly property Item strokeNode: root
+    property alias gradientItem: shape.gradientItem
+    property alias fillTexture: shape.fillTexture
+    property alias parts: shape.parts
+    property alias partStates: shape.partStates
+    property alias pictures: shape.pictures
+    property alias picturesShown: shape.picturesShown
+
+    // A solid line has no dashes to size, nor ends to cap until it is trimmed; dots have no length.
+    // The order subpaths are trimmed in matters only once there are several and they are.
+    readonly property var unusedSettings: (root.strokeStyle === "Solid" ? ["dashLength", "dashGap"].concat(shape.trimmed ? [] : ["capStyle"])
+        : root.strokeStyle === "Dot" ? ["dashLength"] : []).concat(shape.trimmed && Studio.PathTrim.parts(root.path) > 1 ? [] : ["trimOrder"])
+
+    // One shape, not a group of one: a hit lands on the outline itself.
+    function getTargetFromPoint(x, y) {
+        return (x >= 0 && y >= 0 && x < width && y < height) ? root : null
+    }
+
+    Studio.Path {
+        id: shape
+        path: root.target?.path ?? ""
+        fillRule: root.target?.fillRule ?? "Even-odd"
+        gradientItem: root.target?.gradientItem ?? null
+        fillTexture: root.target?.fillTexture ?? null
+        parts: root.target?.parts ?? []
+        partStates: root.target?.partStates ?? []
+        pictures: root.target?.pictures ?? []
+        picturesShown: root.target?.picturesShown ?? true
+        strokeNode: root
+    }
+}

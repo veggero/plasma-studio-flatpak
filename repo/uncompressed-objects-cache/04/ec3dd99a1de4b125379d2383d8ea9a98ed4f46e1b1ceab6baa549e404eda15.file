@@ -1,0 +1,297 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The wires between the cards, in canvas units under the view's pan and zoom.
+// Each takes the colour of what flows along it; a property link and a wire
+// into the wrong kind of input are dashed. A wire is worked out again only
+// when a card at one of its ends moved or changed, or the wiring did.
+Studio.GraphWires {
+    id: links
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphCamera camera
+    required property Studio.GraphChips chips
+    required property Studio.GraphScope scope
+
+    // The wires as the topology says, rebuilt when a connection, a link or a
+    // chip comes or goes: [{ from, fromKey, to, toKey, index, flow, dashed, error, link, chips, feeder, both }],
+    // `feeder` being what the input really reads. A property link also names the
+    // setting it drives, { linksNode, linksKey }: drawn into its group's card
+    // when the group's Group Settings show it. A connection carrying picture and
+    // sound is two wires, one per socket; a selector on it is the socket it leaves from.
+    property var specs: []
+    property bool specsDirty: true
+    // Where each spec's wire runs, as last worked out: [from, to] in canvas units, or null.
+    property var drawn: []
+    // The node ids whose cards moved or changed since the last refresh, or everything.
+    property var touched: ({})
+    property bool everything: true
+    // Whether every wire's colour or width wants setting again.
+    property bool restyle: true
+
+    function invalidate() { links.specsDirty = true; links.requestPaint() }
+    function requestPaint() { links.everything = true; links.schedule() }
+    function touch(id) {
+        links.touched[id] = true
+        links.schedule()
+    }
+    function restyleAll() { links.restyle = true; links.schedule() }
+
+    // The modifier chips on the wires: { nodeId, cx, cy, flow } in canvas units.
+    readonly property ListModel chipRows: ListModel {}
+
+    // A cut stroke in progress, in the canvas's world coordinates.
+    property bool cutting: false
+    property point cutFrom: Qt.point(0, 0)
+    property point cutTo: Qt.point(0, 0)
+    onCuttingChanged: links.restyleAll()
+    onCutToChanged: if (links.cutting) links.restyleAll()
+    // A flow the legend is pointing at: the other wires step back.
+    property string emphasis: ""
+    onEmphasisChanged: links.restyleAll()
+    // The wire under the pointer, and the one selected on its own; the
+    // selected one is drawn lit, as is the wire a card carried over it would
+    // go into: thicker, and toward the text colour, whatever it carries.
+    property var hovered: null
+    property var selected: null
+    property var insertSpec: null
+    onHoveredChanged: links.restyleAll()
+    onSelectedChanged: links.restyleAll()
+    onInsertSpecChanged: links.restyleAll()
+
+    // A wire in hand, from its output end to its input end, dashed when it
+    // links a property; and the wire it was picked up off, { node, key, index }.
+    property bool held: false
+    property point heldFrom: Qt.point(0, 0)
+    property point heldTo: Qt.point(0, 0)
+    property string heldFlow: ""
+    property bool heldDashed: false
+    property var detached: null
+    onHeldChanged: links.requestPaint()
+    onHeldFromChanged: links.schedule()
+    onHeldToChanged: links.schedule()
+
+    // Thicker zoomed in, thinner zoomed out, within limits.
+    readonly property real wireWidth: 2.2 * Math.max(0.6, Math.min(1.4, links.camera.zoom))
+    onWireWidthChanged: links.restyleAll()
+
+    Connections {
+        target: links.manager.connections
+        function onCountChanged() { links.invalidate() }
+    }
+    Connections {
+        target: links.manager.propertyLinks
+        function onCountChanged() { links.invalidate() }
+    }
+    Connections {
+        target: links.manager
+        function onPublishedParamsChanged() { links.invalidate() }
+        function onOwnValuesChanged() { links.invalidate() }
+        function onExposedParamsChanged() { links.invalidate() }
+    }
+    Connections {
+        target: links.cards
+        function onTouched(id) { links.touch(id) }
+    }
+    Connections {
+        target: links.chips
+        function onIdsChanged() { links.invalidate() }
+    }
+    Connections {
+        target: links.scope
+        function onScopeIdsChanged() { links.invalidate() }
+    }
+
+    function rebuild() {
+        let out = []
+        let conns = links.manager.connections
+        for (let i = 0; i < conns.count; ++i) {
+            let c = conns.get(i)
+            if (!c.sourceNode || !c.targetNode || links.chips.isChip(c.targetNode) || !links.scope.inScope(c.targetNode)) continue
+            let feeds = []
+            links.feedsPast(c.sourceNode, c.sourceNode, "", [], false, feeds)
+            let first = true
+            for (const f of feeds) {
+                if (!f.from || !links.scope.inScope(f.from)) continue
+                const styles = Studio.GraphTypes.wires(links.manager, f.from, f.stream, c.targetNode, c.portKey)
+                for (let k = 0; k < styles.length; ++k) {
+                    const style = styles[k]
+                    // Chips ride the first wire only.
+                    out.push({ from: f.from, fromKey: style.fromKey, to: c.targetNode, toKey: c.portKey, index: c.index,
+                               flow: style.flow, dashed: style.error, error: style.error, link: false, chips: first ? f.chips : [],
+                               feeder: f.feeder, both: styles.length > 1, joined: f.joined,
+                               fromId: links.manager.nodeIdOf(f.from), toId: links.manager.nodeIdOf(c.targetNode) })
+                    first = false
+                }
+            }
+        }
+        let props = links.manager.propertyLinks
+        for (let i = 0; i < props.count; ++i) {
+            let e = props.get(i)
+            // A setting shown in its group's settings is wired on the group's card.
+            let to = e.targetNode, toKey = e.portKey
+            if (links.manager.publishedParams(to).includes(toKey) && !links.manager.exposedParams(to).includes(toKey)) {
+                const holder = links.manager.settingsHolderOf(to)
+                if (holder) { toKey = "held:" + links.manager.nodeIdOf(to) + ":" + toKey; to = holder }
+            }
+            if (!links.scope.inScope(e.sourceNode) || !links.scope.inScope(to)) continue
+            out.push({ from: e.sourceNode, fromKey: e.sourceKey, to: to, toKey: toKey, index: 0,
+                       flow: Studio.GraphTypes.outputFlow(links.manager, e.sourceNode, e.sourceKey) || "number",
+                       dashed: true, error: false, link: true, chips: [], feeder: e.sourceNode, both: false, joined: false,
+                       linksNode: e.targetNode, linksKey: e.portKey,
+                       fromId: links.manager.nodeIdOf(e.sourceNode), toId: links.manager.nodeIdOf(to) })
+        }
+        // A Linked Copy's own links, into its card's sockets for its group's settings.
+        for (const e of links.manager.ownLinks()) {
+            if (!links.scope.inScope(e.source) || !links.scope.inScope(e.copy)) continue
+            out.push({ from: e.source, fromKey: e.output, to: e.copy, toKey: "held:" + links.manager.nodeIdOf(e.node) + ":" + e.key, index: 0,
+                       flow: Studio.GraphTypes.outputFlow(links.manager, e.source, e.output) || "number",
+                       dashed: true, error: false, link: true, chips: [], feeder: e.source, both: false, joined: false,
+                       linksNode: links.manager.twinOf(e.copy, e.node), linksKey: e.key, ownCopy: e.copy, ownNode: e.node,
+                       fromId: links.manager.nodeIdOf(e.source), toId: links.manager.nodeIdOf(e.copy) })
+        }
+        links.specs = out
+        links.hovered = links.sameIn(out, links.hovered)
+        links.selected = links.sameIn(out, links.selected)
+        links.drawn = []
+        links.specsDirty = false
+        links.everything = true
+    }
+
+    // What a wire into an input is drawn from, past the chips folded into it:
+    // past a Join, its picture and its sound apart, the picture first.
+    // `feeder` is what really feeds that stretch: the Join's input past one.
+    function feedsPast(node, feeder, stream, chips, joined, out) {
+        let from = node, chain = chips.slice()
+        for (let guard = 0; from && links.chips.isChip(from) && guard < 64; ++guard) {
+            if (Studio.GraphTypes.joins(links.manager, from)) {
+                if (from.picture && stream !== "audio") links.feedsPast(from.picture, from.picture, "visual", chain, true, out)
+                if (from.target && stream !== "visual") links.feedsPast(from.target, from.target, "audio", chain, true, out)
+                return
+            }
+            const selects = Studio.GraphTypes.selects(links.manager, from)
+            if (selects !== "") stream = selects
+            else chain.unshift(from)
+            from = links.manager.connections.firstSourceInto(from)
+        }
+        out.push({ from: from, stream: stream, chips: chain, feeder: feeder, joined: joined })
+    }
+
+    // The spec in `list` for the same wire as `spec`, or null.
+    function sameIn(list, spec) {
+        if (!spec) return null
+        return list.find(s => s.to === spec.to && s.toKey === spec.toKey && s.index === spec.index && s.link === spec.link
+                              && s.fromKey === spec.fromKey && s.flow === spec.flow) ?? null
+    }
+
+    // A wire's ends in canvas units, or null for one without both cards built.
+    function ends(spec) {
+        let a = links.cards.socket(spec.from, "out", spec.fromKey, 0)
+        let b = links.cards.socket(spec.to, "in", spec.toKey, spec.index)
+        if (!a || !b) return null
+        return [links.cards.socketPoint(a), links.cards.socketPoint(b)]
+    }
+
+    function isDetached(spec) {
+        let d = links.detached
+        return d && spec.to === d.node && spec.toKey === d.key && spec.index === d.index
+    }
+
+    // The wires a finished cut would take.
+    function cutSpecs() {
+        let hit = []
+        for (let i = 0; i < links.specs.length; ++i) {
+            let e = links.drawn[i]
+            if (e && Studio.GraphTypes.curveCrosses(e[0], e[1], links.cutFrom, links.cutTo)) hit.push(links.specs[i])
+        }
+        return hit
+    }
+
+    // The wire passing within `reach` of canvas point `p`, or null; property
+    // links only `withLinks`, as a node let go there goes into the others.
+    function wireNear(p, reach, withLinks) { return links.wiresNear(p, reach, withLinks)[0] ?? null }
+    // Every such wire, the nearest first: two wires into one input run close.
+    function wiresNear(p, reach, withLinks) {
+        let found = []
+        for (let i = 0; i < links.specs.length; ++i) {
+            let e = links.drawn[i], spec = links.specs[i]
+            if (!e || (spec.link && !withLinks) || p.y < Math.min(e[0].y, e[1].y) - reach || p.y > Math.max(e[0].y, e[1].y) + reach) continue
+            for (let r = reach / 4; r <= reach; r += reach / 4) {
+                let across = [Qt.point(p.x - r, p.y), Qt.point(p.x + r, p.y)]
+                let down = [Qt.point(p.x, p.y - r), Qt.point(p.x, p.y + r)]
+                if (Studio.GraphTypes.curveCrosses(e[0], e[1], across[0], across[1])
+                        || Studio.GraphTypes.curveCrosses(e[0], e[1], down[0], down[1])) {
+                    found.push({ spec: spec, r: r })
+                    break
+                }
+            }
+        }
+        return found.sort((a, b) => a.r - b.r).map(f => f.spec)
+    }
+
+    // Chips ride their wire in chain order, a chip's width apart.
+    function placeChips(spec, e, placed) {
+        if (!spec.chips.length) return
+        let points = Studio.GraphTypes.chipPoints(e[0], e[1], spec.chips.length, 74)
+        for (let k = 0; k < spec.chips.length; ++k)
+            placed.push({ nodeId: links.manager.nodeIdOf(spec.chips[k]), cx: points[k].x, cy: points[k].y, flow: spec.flow })
+    }
+
+    // Only what moved is written, so a chip standing still is left alone.
+    function syncChips(placed) {
+        while (links.chipRows.count > placed.length) links.chipRows.remove(links.chipRows.count - 1)
+        for (let i = 0; i < placed.length; ++i) {
+            if (i >= links.chipRows.count) { links.chipRows.append(placed[i]); continue }
+            let had = links.chipRows.get(i), p = placed[i]
+            for (const key of ["nodeId", "cx", "cy", "flow"])
+                if (had[key] !== p[key]) links.chipRows.setProperty(i, key, p[key])
+        }
+    }
+
+    function styleOf(spec, hit) {
+        let color = spec.error || hit ? Studio.NodeStyle.errorWire : Studio.NodeStyle.wireColor(spec.flow)
+        return links.emphasis !== "" && links.emphasis !== spec.flow ? Qt.alpha(color, 0.2) : color
+    }
+
+    onRefreshRequested: {
+        if (links.specsDirty) links.rebuild()
+        let n = links.specs.length
+        links.count = n + 2
+        let cut = links.cutting ? links.cutSpecs() : []
+        let placed = []
+        for (let i = 0; i < n; ++i) {
+            let spec = links.specs[i]
+            let moved = links.everything || links.touched[spec.fromId] || links.touched[spec.toId]
+            if (moved) links.drawn[i] = links.ends(spec)
+            let e = links.drawn[i]
+            if (e && spec.chips.length) links.placeChips(spec, e, placed)
+            if (!moved && !links.restyle) continue
+            if (!e || links.isDetached(spec)) { links.hideStroke(i); continue }
+            let hit = cut.includes(spec)
+            let dashed = spec.dashed || hit
+            let lit = spec === links.insertSpec || spec === links.selected
+            let hovered = spec === links.hovered
+            let color = links.styleOf(spec, hit)
+            links.setStroke(i, e[0], e[1], lit ? Kirigami.ColorUtils.linearInterpolation(color, Kirigami.Theme.textColor, 0.55) : color,
+                            links.wireWidth * (lit ? 2 : hovered ? 1.7 : 1), dashed ? 11 : 0, dashed ? 8.8 : 0)
+        }
+        if (links.held) {
+            links.setStroke(n, links.heldFrom, links.heldTo, Studio.NodeStyle.wireColor(links.heldFlow), links.wireWidth,
+                            links.heldDashed ? 11 : 0, links.heldDashed ? 8.8 : 0)
+        } else {
+            links.hideStroke(n)
+        }
+        if (links.cutting) links.setStroke(n + 1, links.cutFrom, links.cutTo, Kirigami.Theme.negativeTextColor, 1.5, 6, 4.5, true)
+        else links.hideStroke(n + 1)
+        links.syncChips(placed)
+        links.touched = {}
+        links.everything = false
+        links.restyle = false
+    }
+}

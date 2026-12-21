@@ -1,0 +1,276 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The field a formula is typed in, for a property's "=" and for a rule's
+// "only if": colours for text and numbers, the names it reads drawn as chips,
+// the problem underlined, and the list of what can be typed - opened by
+// Ctrl+Space or by typing a name. The host keeps the text: `edited` says what
+// was typed, `text` says what it holds. Show what it comes to with a
+// FormulaResult naming this editor.
+FocusScope {
+    id: root
+
+    required property var manager
+    // The element the formula is on: it reads the variables and elements of its page.
+    required property var node
+    property string text
+    property string placeholder: i18n("Formula (Ctrl+Space for suggestions)")
+    // The property the formula computes, so a failure to apply it is told as well.
+    property string propertyName
+
+    // What the text comes to now: { ok, text, kind, value }, or { ok: false, message, position, length }.
+    // A hidden one is asked again once shown, not at every revision.
+    readonly property var result: (!root.visible || root.manager.interaction.revision >= 0) && root.manager.interaction.formulaResult(root.node, edit.text)
+    readonly property var tokens: root.manager.interaction.logicRevision >= 0 && root.manager.interaction.formulaTokens(root.node, edit.text)
+    // False for a moment while typing goes on, so a half-written formula is not scolded.
+    property bool settled: true
+    // The last value the formula came to, kept while it is broken and typing goes on.
+    property string readout: ""
+    readonly property bool stale: !root.result.ok && !root.settled
+    readonly property string applyProblem: {
+        return root.propertyName === "" || (root.visible && root.manager.interaction.revision < 0) ? "" : root.manager.interaction.expressionError(root.node, root.propertyName).message ?? ""
+    }
+    // The problem in plain words, once there is one to show.
+    readonly property string problem: root.result.ok ? root.applyProblem : root.settled ? root.result.message : ""
+    readonly property alias editing: edit.activeFocus
+    // Typing a formula is one undo step.
+    onEditingChanged: root.manager.journal.holdMerge(root.editing)
+
+    // What was typed or taken from the list; the host stores it.
+    signal edited(string text)
+    // Return: done. Escape: the text is back to what it was when the field was entered.
+    signal accepted()
+    signal cancelled()
+
+    property bool syncing: false
+    // What the field held at the last edit: formatting the text makes it announce itself again.
+    property string last: ""
+    property string original: ""
+    property int layoutTick: 0
+    readonly property real padX: Math.round(Kirigami.Units.smallSpacing * 1.75)
+    readonly property real padY: Math.round(Kirigami.Units.smallSpacing)
+
+    implicitWidth: Kirigami.Units.gridUnit * 12
+    implicitHeight: Math.max(Studio.SettingStyle.fieldHeight, edit.contentHeight + root.padY * 2)
+    activeFocusOnTab: false
+
+    function sync(value) {
+        root.syncing = true
+        edit.text = value
+        root.last = value
+        root.syncing = false
+        edit.cursorPosition = edit.length
+    }
+    onTextChanged: if (root.text !== edit.text) root.sync(root.text)
+    Component.onCompleted: {
+        root.sync(root.text)
+        root.readout = root.result.ok ? root.result.text : ""
+    }
+    onResultChanged: if (root.result.ok) root.readout = root.result.text
+
+    // `all` selects the text, so typing replaces it.
+    function forceFocus(all = false) {
+        edit.forceActiveFocus()
+        if (all) edit.selectAll()
+    }
+    // The caret is left in the field's parent chain, so keys are the window's again.
+    function release() {
+        edit.focus = false
+        root.forceActiveFocus()
+    }
+    function revert() {
+        if (edit.text !== root.original) {
+            root.sync(root.original)
+            root.edited(root.original)
+        }
+        root.cancelled()
+        root.release()
+    }
+
+    // Refreshes the list at the caret; `open` shows it even with nothing typed yet.
+    function complete(open) {
+        const found = root.manager.interaction.completions(root.node, edit.text, edit.cursorPosition)
+        const typed = edit.cursorPosition > (found.from ?? 0)
+        if (found.items && found.items.length > 0 && (open || typed || completion.opened)) completion.show(found)
+        else completion.close()
+        completion.from = found.from ?? 0
+        completion.to = found.to ?? 0
+    }
+
+    function take(item) {
+        root.syncing = true
+        edit.remove(completion.from, completion.to)
+        edit.insert(completion.from, item.insert)
+        edit.cursorPosition = completion.from + (item.caret ?? item.insert.length)
+        root.last = edit.text
+        root.syncing = false
+        completion.close()
+        root.edited(edit.text)
+        root.forceFocus()
+    }
+
+    function handleKey(event) {
+        if (completion.opened && completion.handleKey(event)) {
+            event.accepted = true
+            return
+        }
+        if (event.key === Qt.Key_Space && (event.modifiers & Qt.ControlModifier)) root.complete(true)
+        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.accepted(); root.release() }
+        else if (event.key === Qt.Key_Escape) root.revert()
+        else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) edit.nextItemInFocusChain(event.key === Qt.Key_Tab).forceActiveFocus(Qt.TabFocusReason)
+        else return
+        event.accepted = true
+    }
+
+    Timer {
+        id: settle
+        interval: 700
+        onTriggered: root.settled = true
+    }
+
+    Accessible.role: Accessible.EditableText
+    Accessible.name: i18n("Formula")
+    Accessible.description: root.problem
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -1
+        radius: Studio.SettingStyle.fieldRadius + 1
+        color: "transparent"
+        border.width: 1
+        border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.5)
+        visible: edit.activeFocus
+    }
+    Rectangle {
+        id: frame
+        anchors.fill: parent
+        radius: Studio.SettingStyle.fieldRadius
+        color: Kirigami.Theme.backgroundColor
+        border.width: 1
+        border.color: edit.activeFocus ? Kirigami.Theme.highlightColor
+                    : root.problem !== "" ? Kirigami.Theme.negativeTextColor : Studio.SettingStyle.border(Kirigami.Theme)
+        Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    // A name's chip, drawn behind its letters from where the text puts them.
+    Repeater {
+        model: root.tokens.filter(t => t.kind === "name")
+        delegate: Rectangle {
+            required property var modelData
+            readonly property rect from: root.layoutTick >= 0 ? edit.positionToRectangle(Math.min(modelData.start, edit.length)) : Qt.rect(0, 0, 0, 0)
+            readonly property rect to: root.layoutTick >= 0 ? edit.positionToRectangle(Math.min(modelData.end, edit.length)) : Qt.rect(0, 0, 0, 0)
+            readonly property color tone: modelData.known ? Kirigami.Theme.highlightColor : Kirigami.Theme.negativeTextColor
+            visible: Math.abs(to.y - from.y) < 1 && to.x > from.x
+            x: edit.x + from.x - 3
+            y: edit.y + from.y + 1
+            width: to.x - from.x + 6
+            height: from.height - 2
+            radius: 4
+            color: Qt.alpha(tone, 0.14)
+            border.width: 1
+            border.color: Qt.alpha(tone, 0.5)
+        }
+    }
+
+    TextEdit {
+        id: edit
+        x: root.padX
+        y: root.padY
+        width: root.width - root.padX * 2
+        wrapMode: TextEdit.Wrap
+        font: Studio.SettingStyle.monoFont
+        color: Kirigami.Theme.textColor
+        selectionColor: Kirigami.Theme.highlightColor
+        selectedTextColor: Kirigami.Theme.highlightedTextColor
+        selectByMouse: true
+        persistentSelection: false
+        inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+        activeFocusOnTab: true
+
+        Studio.FormulaHighlighter {
+            textDocument: edit.textDocument
+            textColor: Kirigami.Theme.textColor
+            stringColor: Kirigami.Theme.positiveTextColor
+            numberColor: Kirigami.Theme.neutralTextColor
+            operatorColor: Studio.SettingStyle.muted(Kirigami.Theme)
+        }
+
+        Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape || event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab
+                                                             || (event.key === Qt.Key_Space && (event.modifiers & Qt.ControlModifier))
+        Keys.onPressed: (event) => root.handleKey(event)
+        onActiveFocusChanged: {
+            if (activeFocus) {
+                root.original = edit.text
+                return
+            }
+            root.settled = true
+            completion.close()
+            if (edit.text !== root.text) root.sync(root.text)
+        }
+        onTextChanged: {
+            Qt.callLater(() => root.layoutTick++)
+            if (root.syncing || edit.text === root.last) return
+            root.last = edit.text
+            if (edit.text.indexOf("\n") >= 0) { root.sync(edit.text.replace(/\n/g, " ")); return }
+            root.settled = false
+            settle.restart()
+            root.edited(edit.text)
+            Qt.callLater(root.complete, false)
+        }
+        onContentSizeChanged: root.layoutTick++
+        onWidthChanged: root.layoutTick++
+        onCursorPositionChanged: {
+            if (completion.opened && (edit.cursorPosition < completion.from || edit.cursorPosition > completion.to)) completion.close()
+        }
+
+        Label {
+            visible: edit.length === 0 && !edit.preeditText
+            width: edit.width
+            text: root.placeholder
+            font: edit.font
+            color: Studio.SettingStyle.faint(Kirigami.Theme)
+            wrapMode: Text.Wrap
+        }
+    }
+
+    // The problem, underlined where it starts; at the end of the text it marks the place a value is missing.
+    Shape {
+        id: squiggle
+        readonly property var failure: root.problem !== "" && !root.result.ok && root.result.position >= 0 ? root.result : null
+        readonly property rect from: root.layoutTick >= 0 && failure ? edit.positionToRectangle(Math.min(failure.position, edit.length)) : Qt.rect(0, 0, 0, 0)
+        readonly property rect to: root.layoutTick >= 0 && failure && failure.length > 0 ? edit.positionToRectangle(Math.min(failure.position + failure.length, edit.length)) : from
+        visible: failure !== null && Math.abs(to.y - from.y) < 1
+        x: edit.x + from.x
+        y: edit.y + from.y + from.height - 3
+        width: Math.max(8, to.x - from.x)
+        height: 4
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            strokeWidth: 1.2
+            strokeColor: Kirigami.Theme.negativeTextColor
+            fillColor: "transparent"
+            PathPolyline { path: root.zigzag(squiggle.width) }
+        }
+    }
+
+    function zigzag(w) {
+        let points = []
+        for (let x = 0; x <= w; x += 2) points.push(Qt.point(x, (x / 2) % 2 ? 3 : 0.5))
+        return points
+    }
+
+    FormulaCompletion {
+        id: completion
+        field: root
+        property int from: 0
+        property int to: 0
+        onPicked: (item) => root.take(item)
+    }
+}

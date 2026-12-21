@@ -1,0 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Exclusion
+ * @description Keeps where an odd number of the shapes cover.
+ * @keywords boolean xor
+ * @typedef {PathUnion} PathExclusion
+ * @category Vector Graphics
+ * @icon path-exclusion
+ * @weight 7
+ * @group Combine
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.PathUnion {
+    name: "Path Exclusion"
+    path: Studio.SvgHelper.exclusionPaths(paths)
+}

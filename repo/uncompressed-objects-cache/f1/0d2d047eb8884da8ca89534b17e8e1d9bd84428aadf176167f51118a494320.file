@@ -1,0 +1,176 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// Every template with every preset it offers, one row each. Picking a size
+// chooses it; double-clicking it, or Create, makes the document.
+WelcomePageFrame {
+    id: root
+
+    required property DocumentStarter starter
+
+    readonly property color frameColor: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.16)
+
+    function createFrom(typeIndex) {
+        if (root.starter.currentType !== typeIndex) root.starter.chooseType(typeIndex)
+        if (root.starter.pageless) mediaDialog.open()
+        else root.starter.createDocument()
+    }
+
+    maximumContentWidth: Kirigami.Units.gridUnit * 60
+
+    Label {
+        Layout.bottomMargin: 22
+        text: i18n("Templates")
+        font.pixelSize: 24
+        font.weight: Font.DemiBold
+    }
+
+    Repeater {
+        model: root.starter.types
+
+        Kirigami.AbstractCard {
+            id: row
+            required property var modelData
+            required property int index
+            readonly property bool chosen: root.starter.currentType === index
+            // The groups with each preset's index in the type's flat list.
+            readonly property var groups: root.starter.catalog.presetGroups(modelData)
+
+            Layout.fillWidth: true
+            Layout.bottomMargin: 16
+            padding: 0
+            highlighted: row.chosen
+
+            contentItem: RowLayout {
+                spacing: 0
+
+                Rectangle {
+                    Layout.preferredWidth: 200
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: 128
+                    topLeftRadius: Kirigami.Units.cornerRadius
+                    bottomLeftRadius: Kirigami.Units.cornerRadius
+                    color: Kirigami.Theme.alternateBackgroundColor
+                    TemplateArt {
+                        anchors.centerIn: parent
+                        width: 176
+                        height: 104
+                        kind: row.modelData.art
+                    }
+                    Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: root.frameColor }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.margins: Kirigami.Units.largeSpacing * 1.5
+                    spacing: Kirigami.Units.smallSpacing
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                text: row.modelData.label
+                                font.pixelSize: 16
+                                font.weight: Font.DemiBold
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: row.modelData.blurb
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                        Button {
+                            Layout.alignment: Qt.AlignTop
+                            text: row.modelData.pageless ? row.modelData.opens.button : i18n("Create")
+                            icon.name: row.modelData.pageless ? "document-open" : "document-new"
+                            highlighted: row.chosen
+                            onClicked: root.createFrom(row.index)
+                        }
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.topMargin: Kirigami.Units.smallSpacing
+                        visible: row.groups.length > 0
+                        spacing: Kirigami.Units.smallSpacing
+
+                        Repeater {
+                            model: row.groups
+                            ColumnLayout {
+                                id: group
+                                required property var modelData
+                                spacing: 2
+                                Label {
+                                    Layout.leftMargin: Kirigami.Units.smallSpacing
+                                    text: group.modelData.label
+                                    font: Kirigami.Theme.smallFont
+                                    color: Kirigami.Theme.disabledTextColor
+                                }
+                                Row {
+                                    spacing: Kirigami.Units.smallSpacing
+                                    Repeater {
+                                        model: group.modelData.items
+                                        Studio.PresetTile {
+                                            required property var modelData
+                                            implicitWidth: Kirigami.Units.gridUnit * (row.modelData.ready ? 8 : 5.5)
+                                            implicitHeight: Kirigami.Units.gridUnit * 4.5
+                                            preset: modelData.preset
+                                            current: row.chosen && root.starter.currentPreset === modelData.index
+                                            pageColor: modelData.preset.color ?? row.modelData.pageColor
+                                            sizeText: root.starter.catalog.sizeLabel(modelData.preset)
+                                            pixelText: root.starter.catalog.pixelLabel(modelData.preset)
+                                            onPicked: {
+                                                if (!row.chosen) root.starter.chooseType(row.index)
+                                                root.starter.choosePreset(modelData.index)
+                                            }
+                                            onConfirmed: root.starter.createDocument()
+                                            // A template of the user's own can be removed, with a right-click or Delete.
+                                            TapHandler {
+                                                enabled: row.modelData.id === "yours"
+                                                acceptedButtons: Qt.RightButton
+                                                onTapped: removeDialog.ask(modelData.preset)
+                                            }
+                                            Keys.onDeletePressed: if (row.modelData.id === "yours") removeDialog.ask(modelData.preset)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Studio.ConfirmDialog {
+        id: removeDialog
+        objectName: "removeTemplateDialog"
+        property var preset: null
+        function ask(preset) { removeDialog.preset = preset; removeDialog.open() }
+        title: i18n("Remove the template “%1”?", removeDialog.preset ? removeDialog.preset.label : "")
+        subtitle: i18n("Projects made from it are not affected.")
+        confirmText: i18n("Remove")
+        confirmIcon: "edit-delete"
+        onConfirmed: Studio.UserTemplates.remove(removeDialog.preset.file)
+    }
+
+    FileDialog {
+        id: mediaDialog
+        objectName: "mediaDialog"
+        fileMode: FileDialog.OpenFiles
+        currentFolder: root.starter.opens?.kind === "photo" ? Studio.LastFolder.photoFolder
+                     : root.starter.opens?.kind === "audio" ? Studio.LastFolder.soundFolder : Studio.LastFolder.folder
+        nameFilters: root.starter.opens ? root.starter.opens.filter : []
+        onAccepted: { Studio.LastFolder.remember(selectedFile); root.starter.startWithFiles(selectedFiles) }
+    }
+}

@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The strip along the bottom of the audio editor: the time and how long it
+// all is, the playback buttons in the middle, loop and the monitor volume.
+// Narrow, the length gives way so the buttons stay centered, and then the
+// buttons move over rather than cover the time.
+Rectangle {
+    id: transport
+
+    property var node
+    property bool playing: false
+    property bool loop: false
+    property real totalSpan: 0
+
+    signal playToggled()
+    signal seekRequested(real time)
+    signal stepRequested(int direction)
+    signal loopToggled(bool on)
+
+    implicitHeight: 44
+    Kirigami.Theme.colorSet: Kirigami.Theme.Window
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+
+    Kirigami.Separator { width: parent.width; opacity: 0.6 }
+
+    RowLayout {
+        id: clock
+        anchors.left: parent.left
+        anchors.leftMargin: Kirigami.Units.largeSpacing * 1.5
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Kirigami.Units.smallSpacing * 1.5
+        readonly property string now: Studio.Timecode.format(transport.node ? transport.node.timestamp : 0)
+
+        Label {
+            id: nowLabel
+            objectName: "transportClock"
+            textFormat: Text.StyledText
+            // The hundredths quieter than the seconds.
+            text: clock.now.slice(0, -3) + "<font color=\"" + Kirigami.Theme.disabledTextColor + "\">" + clock.now.slice(-3) + "</font>"
+            font.family: Studio.SettingStyle.monoFamily
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
+            font.weight: Font.Medium
+        }
+        Label {
+            id: totalLabel
+            visible: transport.width / 2 - controls.implicitWidth / 2 - Kirigami.Units.largeSpacing
+                     >= clock.anchors.leftMargin + nowLabel.implicitWidth + clock.spacing + totalLabel.implicitWidth
+            text: "/ " + Studio.Timecode.format(transport.totalSpan)
+            font.family: Studio.SettingStyle.monoFamily
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+            color: Kirigami.Theme.disabledTextColor
+        }
+    }
+
+    Studio.TransportControls {
+        id: controls
+        x: Math.round(Math.max(clock.x + clock.width + Kirigami.Units.largeSpacing,
+                               Math.min((transport.width - width) / 2, trailing.x - Kirigami.Units.largeSpacing - width)))
+        anchors.verticalCenter: parent.verticalCenter
+        node: transport.node
+        playing: transport.playing
+        showClock: false
+        showSteps: true
+        showLoop: false
+        onPlayToggled: transport.playToggled()
+        onSeekRequested: (time) => transport.seekRequested(time)
+        onStepRequested: (direction) => transport.stepRequested(direction)
+    }
+
+    RowLayout {
+        id: trailing
+        anchors.right: parent.right
+        anchors.rightMargin: Kirigami.Units.largeSpacing
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 0
+
+        ToolButton {
+            Accessible.name: ToolTip.text
+            icon.name: "media-repeat-all"
+            display: AbstractButton.IconOnly
+            checkable: true
+            checked: transport.loop
+            onToggled: transport.loopToggled(checked)
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18n("Loop")
+        }
+        Studio.VolumeButton {}
+    }
+}

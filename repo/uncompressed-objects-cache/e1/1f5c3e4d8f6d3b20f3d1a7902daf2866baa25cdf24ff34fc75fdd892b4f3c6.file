@@ -1,0 +1,64 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// The page's grid, drawn over the part of the page on screen.
+Item {
+    id: overlay
+
+    property var space: null
+    property var page: null
+    property bool shown: true
+    // Below this many screen pixels apart the grid is not drawn.
+    property real minPixelSpacing: 6
+
+    readonly property real spacing: page && page.gridSpacing > 0 ? page.gridSpacing : 0
+    readonly property real pxX: space && space.scaleX ? spacing * space.scaleX : 0
+    readonly property real pxY: space && space.scaleY ? spacing * space.scaleY : 0
+    readonly property bool active: shown && spacing > 0 && !!space && !!page && pxX >= minPixelSpacing && pxY >= minPixelSpacing
+
+    anchors.fill: parent
+    visible: active
+    z: 0
+
+    // The band worth drawing: the page clipped to the view, in page units and in pixels.
+    readonly property real bandLeft: Math.max(page ? page.x : 0, active ? space.toElement(0, 0).x : 0)
+    readonly property real bandTop: Math.max(page ? page.y : 0, active ? space.toElement(0, 0).y : 0)
+    readonly property real bandRight: Math.min(page ? page.x + page.width : 0, active ? space.toElement(width, height).x : 0)
+    readonly property real bandBottom: Math.min(page ? page.y + page.height : 0, active ? space.toElement(width, height).y : 0)
+    readonly property real bandX: active ? space.toScreen(bandLeft, 0).x : 0
+    readonly property real bandY: active ? space.toScreen(0, bandTop).y : 0
+    readonly property real bandW: active ? space.toScreen(bandRight, 0).x - bandX : 0
+    readonly property real bandH: active ? space.toScreen(0, bandBottom).y - bandY : 0
+    readonly property real firstX: active ? Math.ceil(bandLeft / spacing) * spacing : 0
+    readonly property real firstY: active ? Math.ceil(bandTop / spacing) * spacing : 0
+    readonly property int countX: active && bandRight > firstX ? Math.floor((bandRight - firstX) / spacing) + 1 : 0
+    readonly property int countY: active && bandBottom > firstY ? Math.floor((bandBottom - firstY) / spacing) + 1 : 0
+
+    Repeater {
+        model: overlay.countX
+        delegate: Rectangle {
+            required property int index
+            color: palette.link
+            opacity: 0.25
+            width: 1
+            height: overlay.bandH
+            y: overlay.bandY
+            x: Math.round(overlay.space.toScreen(overlay.firstX + index * overlay.spacing, 0).x)
+        }
+    }
+
+    Repeater {
+        model: overlay.countY
+        delegate: Rectangle {
+            required property int index
+            color: palette.link
+            opacity: 0.25
+            width: overlay.bandW
+            height: 1
+            x: overlay.bandX
+            y: Math.round(overlay.space.toScreen(0, overlay.firstY + index * overlay.spacing).y)
+        }
+    }
+}

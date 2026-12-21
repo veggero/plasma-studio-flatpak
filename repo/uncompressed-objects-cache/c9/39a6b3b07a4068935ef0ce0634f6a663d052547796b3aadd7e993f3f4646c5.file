@@ -1,0 +1,306 @@
+/**
+ * @edit Mesh colors
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The mesh's control points, drawn on the mesh: a swatch where each point is,
+// tinted with the colour it carries. Click one to open the colour dialog, drag
+// one to move it.
+//
+// Extends PlaceableEditTool rather than sitting beside it, since exactly one
+// module wins per node and `@edit Mesh` would cost a mesh its resize handles.
+Studio.PlaceableEditTool {
+    id: mesh
+
+    // The Mesh whose `colors` and `points` we edit - the same node
+    // PlaceableEditTool is resizing, since the module resolved against it.
+    readonly property var meshNode: editTarget
+
+    // Both axes clamp to 1 exactly as Mesh's own do, so a half-typed "0 rows"
+    // still shows a point rather than nothing.
+    readonly property int gridColumns: meshNode ? Math.max(1, Math.floor(meshNode.columns || 0)) : 1
+    readonly property int gridRows: meshNode ? Math.max(1, Math.floor(meshNode.rows || 0)) : 1
+    readonly property int cells: gridColumns * gridRows
+
+    // One overlay item per control point, and `rows`/`columns` are numbers a
+    // user can drag: past this the overlay stands down rather than building
+    // thousands of swatches mid-drag.
+    readonly property int maxPoints: 256
+
+    readonly property var colors: meshNode ? Studio.ColorList.parse(meshNode.colors) : []
+
+    // Half a swatch plus a little: the outer points sit on the element's own
+    // edges (that is what the shader does with them), which is exactly where
+    // PlaceableEditTool puts its 26px resize handles.
+    readonly property real inset: 18
+    // Small enough to sit on a control point without hiding what is under it,
+    // big enough that the ~10px of colour left inside the ring is still a
+    // colour you can name.
+    readonly property real swatchSize: 14
+
+    // Screen position of the point at fraction (fx, fy) of the place box, on
+    // the inset box.
+    function fractionPos(fx, fy) {
+        if (!meshNode) return Qt.point(0, 0)
+        let p = editToScreen(fx * meshNode.placeWidth, fy * meshNode.placeHeight)
+        let o = insetOffset(fx, fy)
+        return Qt.point(p.x - o.x, p.y - o.y)
+    }
+
+    // How far the inset pulls a swatch at (fx, fy) in from where the point
+    // really is: 0 at the centre, `inset` at either edge, along the placement's
+    // own axes.
+    function insetOffset(fx, fy) {
+        if (!meshNode) return Qt.point(0, 0)
+        let w = meshNode.placeWidth
+        let h = meshNode.placeHeight
+        let o = editToScreen(0, 0)
+        let ex = editToScreen(w, 0)
+        let ey = editToScreen(0, h)
+
+        function unit(a, b) {
+            let dx = b.x - a.x, dy = b.y - a.y
+            let len = Math.hypot(dx, dy)
+            return len > 1e-6 ? Qt.point(dx / len, dy / len) : Qt.point(0, 0)
+        }
+        let ax = unit(o, ex)
+        let ay = unit(o, ey)
+        let sx = (fx - 0.5) * 2 * inset
+        let sy = (fy - 0.5) * 2 * inset
+        return Qt.point(ax.x * sx + ay.x * sy, ax.y * sx + ay.y * sy)
+    }
+
+    // Where control point `index` is, in fractions of the place box.
+    function pointFraction(index) {
+        let p = Studio.MeshPoints.point(index, mesh.gridRows, mesh.gridColumns,
+                                 Studio.MeshPoints.numbers(meshNode ? meshNode.points : ""))
+        return Qt.point(p.x, p.y)
+    }
+
+    // Screen position of the swatch for control point `index`.
+    function pointPos(index) {
+        let f = pointFraction(index)
+        return fractionPos(f.x, f.y)
+    }
+
+    // The inverse of fractionPos: which fraction a swatch dragged to this
+    // screen point is standing on.
+    function fractionAt(sx, sy) {
+        if (!meshNode) return Qt.point(0, 0)
+        function plain(x, y) {
+            let l = screenToLocal(x, y)
+            return Qt.point(l.x / Math.max(1e-6, meshNode.placeWidth),
+                            l.y / Math.max(1e-6, meshNode.placeHeight))
+        }
+        let f = plain(sx, sy)
+        for (let i = 0; i < 3; ++i) {
+            let o = insetOffset(f.x, f.y)
+            f = plain(sx + o.x, sy + o.y)
+        }
+        return f
+    }
+
+    // The colour write, through the same helper the settings panel uses: setting
+    // one cell pads the list to the full grid, so which colour lives in which
+    // cell stops depending on how many there happen to be.
+    function setCell(index, color) {
+        if (!meshNode) return
+        setProp(meshNode, "colors",
+                Studio.ColorList.withCell(meshNode.colors, index, mesh.cells, color))
+    }
+
+    // Every control point's current position, which is both what a write starts
+    // from and what the neighbour constraints are measured against.
+    function pointList() {
+        let list = []
+        for (let i = 0; i < mesh.cells; ++i) {
+            let p = mesh.pointFraction(i)
+            list.push({ x: p.x, y: p.y })
+        }
+        return list
+    }
+
+    // The position write.
+    function setPoint(index, fx, fy) {
+        if (!meshNode) return
+        let list = mesh.pointList()
+        let p = Studio.MeshPoints.constrain(list, index, mesh.gridRows, mesh.gridColumns, fx, fy)
+        setProp(meshNode, "points",
+                Studio.MeshPoints.serialize(Studio.MeshPoints.withPoint(list, index, p.x, p.y)))
+    }
+
+    property int selected: -1
+
+    // The same picker the settings panel uses, over the preview this time.
+    function openPicker(at, cellColor) {
+        const p = at.mapToItem(picker.parent, at.width / 2, at.height)
+        picker.x = p.x
+        picker.y = p.y
+        // openOn rather than open: a second point clicked while the popup is
+        // still up has to move the picker's colour too, not just its position.
+        picker.openOn(cellColor)
+    }
+
+    Studio.ColorPickerPopup {
+        id: picker
+        manager: mesh.manager
+        onPicked: (newColor) => mesh.setCell(mesh.selected, newColor)
+    }
+
+    Repeater {
+        model: mesh.meshNode && mesh.cells <= mesh.maxPoints ? mesh.cells : 0
+
+        delegate: Item {
+            id: point
+            required property int index
+
+            readonly property point pos: mesh.pointPos(index)
+            readonly property string cellColor: Studio.ColorList.at(mesh.colors, index)
+            // This cell is repeating a colour from earlier in the list, because
+            // the list is shorter than the grid. Clicking it fixes that for the
+            // whole mesh; until then the ring says the colour is borrowed.
+            readonly property bool borrowed: index >= mesh.colors.length
+            // A corner cannot move at all, and a 2x2 mesh is nothing but
+            // corners; those swatches are for colours only.
+            readonly property bool draggable:
+                Studio.MeshPoints.movable(index, mesh.gridRows, mesh.gridColumns)
+
+            // A generous hit area around a small swatch: 12px is the right size
+            // to read the colour through, and the wrong size to hit.
+            width: 24
+            height: 24
+            x: Math.round(pos.x - width / 2)
+            y: Math.round(pos.y - height / 2)
+            // Above PlaceableEditTool's resize handles, which sit at z 10: the
+            // inset keeps the two apart, but a swatch dragged towards a handle
+            // should stay the thing under the cursor either way.
+            z: 11
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: mesh.swatchSize
+                height: mesh.swatchSize
+                radius: width / 2
+                color: point.cellColor
+                // White ring, dark outer ring: readable on top of whatever
+                // colour the mesh has put behind it, including its own.
+                border.width: mesh.selected === point.index ? 3 : 2
+                border.color: mesh.selected === point.index ? palette.highlight : "#ffffff"
+
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -1
+                    radius: width / 2
+                    color: "transparent"
+                    border.width: 1
+                    border.color: "#80000000"
+                }
+
+                // Borrowed cells read as outlines rather than as solid points.
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: parent.width + 6
+                    height: width
+                    radius: width / 2
+                    visible: point.borrowed
+                    color: "transparent"
+                    border.width: 1
+                    border.color: "#ffffff"
+                    opacity: 0.7
+                }
+
+                // A pinned point reads as a smaller mark than a movable one, so
+                // the grid says which of its points a drag will do anything to
+                // before one is tried.
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: parent.width * 0.34
+                    height: width
+                    radius: width / 2
+                    visible: !point.draggable
+                    color: "#ffffff"
+                    opacity: 0.85
+                }
+            }
+
+            MouseArea {
+                id: grab
+                anchors.fill: parent
+                cursorShape: point.draggable ? Qt.SizeAllCursor : Qt.PointingHandCursor
+                acceptedButtons: Qt.LeftButton
+                // The preview's MouseArea, the transform editor's drag body
+                // and a Flickable's grab all sit under this; without keeping
+                // the press, a click that wanders a pixel is read as a drag.
+                preventStealing: true
+
+                // Whether this press has moved far enough to be a drag. Tracked
+                // for a pinned point too: it cannot move, but its swatch should
+                // not answer a sweep by opening a colour dialog.
+                property bool swept: false
+                // Whether that sweep opened a gesture.
+                property bool dragging: false
+                property point origin: Qt.point(0, 0)
+
+                readonly property real threshold: 4
+
+                onPressed: (event) => {
+                    mesh.selected = point.index
+                    swept = false
+                    dragging = false
+                    origin = Qt.point(event.x, event.y)
+                }
+
+                onPositionChanged: (event) => {
+                    if (!swept) {
+                        if (Math.hypot(event.x - origin.x, event.y - origin.y) < threshold) return
+                        swept = true
+                    }
+                    if (!point.draggable) return
+                    if (!dragging) {
+                        dragging = true
+                        // One gesture for the whole sweep, so a drag that
+                        // rewrites `points` on every mouse move is one undo
+                        // step rather than a hundred.
+                        mesh.beginEdit(i18n("Move Mesh Point"))
+                        // The same flag every other drag in this folder raises,
+                        // which is how the group knows a sweep is in progress.
+                        mesh.setInteracting(true)
+                    }
+                    let p = grab.mapToItem(mesh, event.x, event.y)
+                    mesh.scheduleDrag(() => {
+                        let f = mesh.fractionAt(p.x, p.y)
+                        mesh.setPoint(point.index, f.x, f.y)
+                    })
+                }
+
+                onReleased: {
+                    if (dragging) {
+                        dragging = false
+                        swept = false
+                        mesh.setInteracting(false)
+                        mesh.endEdit()
+                        return
+                    }
+                    if (swept) { swept = false; return }
+                    // A press that never became a sweep is a click on the
+                    // colour.
+                    mesh.openPicker(point, point.cellColor)
+                }
+
+                onCanceled: {
+                    swept = false
+                    if (!dragging) return
+                    dragging = false
+                    mesh.setInteracting(false)
+                    mesh.cancelEdit()
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// A recent project as a card: the picture its Canvas last saved, its name,
+// when it was last touched and where it lives, and a Safe Mode badge for a
+// project this computer has not trusted. Dimmed while its file cannot be reached.
+WelcomeCard {
+    id: root
+
+    required property var project
+    signal menuRequested()
+
+    implicitWidth: Kirigami.Units.gridUnit * 13
+    implicitHeight: 170 + texts.implicitHeight
+
+    Accessible.name: root.project.name
+    Accessible.description: root.project.edited
+    ToolTip.visible: root.hovered
+    ToolTip.text: root.project.path
+    ToolTip.delay: Kirigami.Units.toolTipDelay * 2
+
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: root.menuRequested()
+    }
+    Keys.onMenuPressed: root.menuRequested()
+
+    contentItem: Item {
+        opacity: root.project.found ? 1 : 0.5
+
+        Item {
+            id: picture
+            x: 1
+            y: 1
+            width: parent.width - 2
+            height: 169
+            clip: true
+
+            ProjectThumbnail {
+                anchors.fill: parent
+                source: root.project.thumbnail
+                topRadius: Kirigami.Units.cornerRadius - 1
+            }
+
+            Studio.Pill {
+                visible: !root.project.trusted && root.project.found
+                x: Kirigami.Units.smallSpacing * 2
+                y: Kirigami.Units.smallSpacing * 2
+                text: i18n("Safe Mode")
+                iconName: "security-medium"
+                tone: "warning"
+                background: Rectangle {
+                    radius: height / 2
+                    color: Kirigami.Theme.backgroundColor
+                    border.color: Qt.alpha(Kirigami.Theme.neutralTextColor, 0.55)
+                }
+                HoverHandler { id: badgeHover }
+                ToolTip.visible: badgeHover.hovered
+                ToolTip.text: i18n("Opens in Safe Mode, with its scripts off")
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+
+        ColumnLayout {
+            id: texts
+            anchors.top: picture.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            spacing: 0
+
+            Label {
+                Layout.fillWidth: true
+                Layout.topMargin: 10
+                text: root.project.name
+                font.weight: Font.DemiBold
+                elide: Text.ElideMiddle
+            }
+            Label {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                text: root.project.found ? root.project.edited : i18n("Not found")
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+                color: Kirigami.Theme.disabledTextColor
+                elide: Text.ElideRight
+            }
+            Label {
+                Layout.fillWidth: true
+                Layout.bottomMargin: 12
+                text: root.project.folder
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+                opacity: 0.7
+                elide: Text.ElideLeft
+            }
+        }
+    }
+}

@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Vibrance
+ * @description Boosts dull colors most, sparing skin tones.
+ * @keywords saturation color skin
+ * @typedef {Effect} Vibrance
+ * @category Color Grading
+ * @icon color-profile
+ * @weight 40
+ * @param {slider<-1,1>} vibrance - Vibrance
+ * @param {bool} protectSkinTones - Protect skin
+ */
+import QtQuick
+import Studio
+
+Effect {
+    perPixel: true
+    property real vibrance: 0.0
+    property bool protectSkinTones: false
+
+    fragmentShader: "qrc:/shaders/vibrance.frag.qsb"
+}

@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name RGB Parade
+ * @description A waveform per color channel, to spot a color cast.
+ * @keywords scope color cast
+ * @typedef {Scope} RGBParade
+ * @category Scopes
+ * @icon office-chart-bar-stacked
+ * @weight 90
+ */
+import QtQuick
+import Studio
+
+Scope {
+    id: root
+    binner.mode: ScopeBinner.Waveform
+    binner.channels: [0, 1, 2]
+    graticule.kind: ScopeGraticule.Parade
+    graticule.panels: 3
+
+    Scope.Plot {
+        fragmentShader: "qrc:/shaders/scope_waveform.frag.qsb"
+        property real panels: 3
+        property real valueBins: root.binner.binHeight
+    }
+}

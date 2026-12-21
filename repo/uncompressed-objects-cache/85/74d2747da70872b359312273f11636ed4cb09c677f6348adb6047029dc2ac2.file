@@ -1,0 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+
+// The Shape every editor overlay draws into: the curve renderer, as nothing here has multisampling.
+Shape {
+    preferredRendererType: Shape.CurveRenderer
+    anchors.fill: parent
+}

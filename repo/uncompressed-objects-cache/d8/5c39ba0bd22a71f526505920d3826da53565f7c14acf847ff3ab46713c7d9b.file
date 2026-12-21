@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The strip under the monitor while no timeline is open: the same transport
+// the timeline's header carries, a scrubber over the whole duration, and
+// what the monitor plays at. With a timeline open the time is shown there
+// instead, and this steps aside.
+ToolBar {
+    id: transport
+
+    required property var node
+    required property var controller
+    // The document's frame rate, for a clock in frames; 0 counts hundredths.
+    property real fps: 0
+    // Set while a panel below shows the transport in its own header.
+    property bool panelShowsTime: false
+
+    signal playToggled()
+    signal seekRequested(real time)
+
+    visible: !!node && node.duration > 0 && !panelShowsTime
+    implicitHeight: 44
+    leftPadding: Kirigami.Units.largeSpacing
+    rightPadding: Kirigami.Units.largeSpacing
+    topPadding: 0
+    bottomPadding: 0
+
+    background: Rectangle {
+        color: Kirigami.Theme.backgroundColor
+        Kirigami.Separator { width: parent.width; anchors.top: parent.top }
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: Kirigami.Units.smallSpacing
+
+        Studio.TransportControls {
+            speedShown: true
+            node: transport.node
+            playing: transport.controller.playing
+            loop: Studio.PlaybackPrefs.loop
+            fps: transport.fps
+            onPlayToggled: transport.playToggled()
+            onSeekRequested: (time) => transport.seekRequested(time)
+            onLoopToggled: (on) => Studio.PlaybackPrefs.loop = on
+        }
+
+        Studio.TimeScrubber {
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+            Layout.rightMargin: Kirigami.Units.smallSpacing
+            node: transport.node
+            onSeekRequested: (time) => transport.seekRequested(time)
+        }
+
+        Label {
+            text: !transport.node ? "" : transport.fps > 0 ? Studio.Timecode.formatFrames(transport.node.t + transport.node.duration, transport.fps)
+                                                           : Studio.Timecode.format(transport.node.t + transport.node.duration)
+            color: Kirigami.Theme.disabledTextColor
+            font.family: Studio.SettingStyle.monoFamily
+        }
+
+        Studio.VolumeButton {}
+
+        Studio.PlaybackSpeedCombo {}
+    }
+}

@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+
+// The combo of a rule's trigger or action: as wide as the word it shows - the
+// sentence reads on - and its list as wide as its longest entry.
+OptionsCombo {
+    id: combo
+
+    FontMetrics {
+        id: metrics
+        font: combo.font
+    }
+    // The list is as wide as its longest entry, which the box need not be.
+    readonly property real listWidth: Math.max(combo.width, Math.max(...combo.displayOptions.map(o => metrics.advanceWidth(o))) + Kirigami.Units.gridUnit * 2.5)
+    Binding { target: combo.popup; property: "width"; value: combo.listWidth }
+
+    implicitWidth: Math.round(metrics.advanceWidth(combo.displayText) + combo.leftPadding + Kirigami.Units.gridUnit * 1.8)
+}

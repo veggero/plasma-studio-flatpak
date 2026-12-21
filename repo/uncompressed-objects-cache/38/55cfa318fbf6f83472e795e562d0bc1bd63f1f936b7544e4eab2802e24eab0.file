@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Mask Intersection
+ * @description Keeps where both mattes cover.
+ * @keywords intersect matte
+ * @typedef {MaskOp} MaskIntersection
+ * @category Color Grading
+ * @icon path-intersection
+ * @weight 1
+ * @group Mask Ops
+ */
+import QtQuick
+import Studio
+
+MaskOp { op: 1 }

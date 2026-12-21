@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// The picture a project's Canvas left when it was last saved, cropped to
+// fill, or a quiet placeholder for a project saved before there were any.
+Item {
+    id: root
+
+    property url source: ""
+    property real topRadius: 0
+    property real radius: 0
+
+    readonly property bool loaded: image.status === Image.Ready
+
+    Rectangle {
+        anchors.fill: parent
+        visible: !root.loaded
+        topLeftRadius: Math.max(root.radius, root.topRadius)
+        topRightRadius: Math.max(root.radius, root.topRadius)
+        bottomLeftRadius: root.radius
+        bottomRightRadius: root.radius
+        color: Kirigami.Theme.alternateBackgroundColor
+
+        Kirigami.Icon {
+            anchors.centerIn: parent
+            width: Math.min(parent.height * 0.4, Kirigami.Units.iconSizes.huge)
+            height: width
+            source: "text-x-qml"
+            opacity: 0.35
+        }
+    }
+
+    // Cropped into a layer first: a texture carries the whole image, not its fill mode.
+    ShaderEffectSource {
+        id: cropped
+        anchors.fill: parent
+        visible: false
+        sourceItem: holder
+        hideSource: true
+    }
+    Item {
+        id: holder
+        anchors.fill: parent
+        Image {
+            id: image
+            anchors.fill: parent
+            source: root.source
+            fillMode: Image.PreserveAspectCrop
+            clip: true
+            asynchronous: true
+            cache: false
+            sourceSize.width: 480
+        }
+    }
+
+    Kirigami.ShadowedTexture {
+        anchors.fill: parent
+        visible: root.loaded
+        source: cropped
+        corners.topLeftRadius: Math.max(root.radius, root.topRadius)
+        corners.topRightRadius: Math.max(root.radius, root.topRadius)
+        corners.bottomLeftRadius: root.radius
+        corners.bottomRightRadius: root.radius
+        opacity: root.loaded ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+    }
+}

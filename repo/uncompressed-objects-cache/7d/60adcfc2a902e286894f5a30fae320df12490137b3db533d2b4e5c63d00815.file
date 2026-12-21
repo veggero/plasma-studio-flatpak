@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The whole graph in 200 by 118: every card as a block of its kind's colour,
+// the frames behind them, and the part on screen outlined. Drag the outline
+// to look elsewhere; click anywhere to go there.
+Kirigami.ShadowedRectangle {
+    id: map
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphCamera camera
+
+    // Dressed as the floating toolbars are.
+    Kirigami.Theme.colorSet: Kirigami.Theme.Window
+    Kirigami.Theme.inherit: false
+    width: 200
+    height: 118
+    radius: Kirigami.Units.cornerRadius
+    color: Kirigami.Theme.backgroundColor
+    border.width: 1
+    border.color: Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, Kirigami.Theme.frameContrast)
+    shadow.size: 15
+    shadow.yOffset: 3
+    shadow.color: Qt.rgba(0, 0, 0, 0.2)
+    z: 90
+
+    function requestPaint() { canvas.requestPaint() }
+    // Drawn again once a turn after cards came, went or moved.
+    Connections {
+        target: map.cards
+        function onRevisionChanged() { canvas.requestPaint() }
+    }
+
+    // Canvas units to minimap pixels: the graph fitted with a margin. The
+    // outline of the view may run off the edge when the view is elsewhere.
+    property rect world: Qt.rect(0, 0, 1, 1)
+    property real unit: 1
+    property point offset: Qt.point(0, 0)
+    function fit() {
+        let box = map.cards.contentBox()
+        map.world = Qt.rect(box.x, box.y, Math.max(1, box.width), Math.max(1, box.height))
+        map.unit = Math.min((map.width - 12) / map.world.width, (map.height - 12) / map.world.height)
+        map.offset = Qt.point((map.width - map.world.width * map.unit) / 2, (map.height - map.world.height * map.unit) / 2)
+    }
+    function toMap(x, y) { return Qt.point(map.offset.x + (x - map.world.x) * map.unit, map.offset.y + (y - map.world.y) * map.unit) }
+    function toWorld(x, y) { return Qt.point(map.world.x + (x - map.offset.x) / map.unit, map.world.y + (y - map.offset.y) / map.unit) }
+
+    Canvas {
+        id: canvas
+        anchors.fill: parent
+        anchors.margins: 1
+        clip: true
+        onPaint: {
+            if (!mouse.pressed) map.fit()
+            let ctx = getContext("2d")
+            ctx.reset()
+            let frames = map.manager.frames
+            for (let i = 0; i < frames.count; ++i) {
+                let f = frames.get(i), p = map.toMap(f.frameX, f.frameY)
+                ctx.fillStyle = Qt.alpha(f.frameColor, 0.15)
+                ctx.fillRect(p.x, p.y, f.frameWidth * map.unit, f.frameHeight * map.unit)
+            }
+            ctx.globalAlpha = 0.55
+            for (const s of map.cards.cards()) {
+                if (!s.sourceItem) continue
+                let p = map.toMap(s.x, s.y)
+                ctx.fillStyle = Studio.NodeStyle.color(s.sourceItem)
+                ctx.beginPath()
+                ctx.roundedRect(p.x, p.y, s.width * map.unit, s.height * map.unit, 2, 2)
+                ctx.fill()
+            }
+        }
+    }
+
+    // The view's outline, held inside the map when the view takes in more
+    // than the graph: it follows the view without the cards being redrawn.
+    Rectangle {
+        readonly property point from: map.toMap(map.camera.viewX, map.camera.viewY)
+        readonly property point to: map.toMap(map.camera.viewX + map.camera.viewWidth, map.camera.viewY + map.camera.viewHeight)
+        readonly property real l: Math.max(3, from.x)
+        readonly property real t: Math.max(3, from.y)
+        readonly property real r: Math.min(canvas.width - 3, to.x)
+        readonly property real b: Math.min(canvas.height - 3, to.y)
+        visible: r > l && b > t
+        x: canvas.x + l - border.width / 2
+        y: canvas.y + t - border.width / 2
+        width: r - l + border.width
+        height: b - t + border.width
+        radius: 3 + border.width / 2
+        color: "transparent"
+        border.width: 1.5
+        border.color: Kirigami.Theme.highlightColor
+    }
+
+    MouseArea {
+        id: mouse
+        anchors.fill: parent
+        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+        property point grabbed: Qt.point(0, 0)
+        onPressed: (event) => {
+            let v = map.toMap(map.camera.viewX, map.camera.viewY)
+            let inside = event.x >= v.x && event.x <= v.x + map.camera.viewWidth * map.unit
+                      && event.y >= v.y && event.y <= v.y + map.camera.viewHeight * map.unit
+            let w = map.toWorld(event.x, event.y)
+            if (inside) {
+                mouse.grabbed = Qt.point(w.x - map.camera.viewX, w.y - map.camera.viewY)
+            } else {
+                mouse.grabbed = Qt.point(map.camera.viewWidth / 2, map.camera.viewHeight / 2)
+                map.camera.centreOn(w.x, w.y, true)
+            }
+        }
+        onPositionChanged: (event) => {
+            let w = map.toWorld(event.x, event.y)
+            map.camera.glide(w.x - mouse.grabbed.x, w.y - mouse.grabbed.y, map.camera.zoom, false)
+        }
+        onReleased: canvas.requestPaint()
+    }
+}

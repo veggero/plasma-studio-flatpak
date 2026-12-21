@@ -1,0 +1,361 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Templates as T
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// The documents the window has open, one tab each, over the header of the one
+// on show: its name, a dot while it has unsaved changes, and a button (or a
+// middle click) that closes it. A tab dragged along the bar moves there.
+//
+// Drawn as part of the header: the strip is a shade darker than the header,
+// and the tab on show is cut from the header itself, so it runs into the
+// toolbar under it. The others are quiet until hovered; their close button
+// shows only then. Tabs share the width once they no longer fit, down to a
+// least width, past which the strip scrolls; where it goes on past the
+// window it fades out, and the wheel scrolls it.
+Item {
+    id: strip
+
+    // The DocumentEditors open, in order, and the one on show.
+    required property var editors
+    required property var current
+
+    signal activated(var editor)
+    signal closeRequested(var editor)
+    // `editor`'s tab dragged to be the `to`th.
+    signal moveRequested(var editor, int to)
+
+    implicitWidth: bar.implicitWidth
+    implicitHeight: bar.implicitHeight
+
+    // Over the tabs, not among them: the bar takes what is put in its list for a tab.
+    Repeater {
+        model: [false, true]
+        delegate: Rectangle {
+            required property bool modelData
+            readonly property bool atEnd: modelData
+            visible: atEnd ? !tabList.atXEnd : !tabList.atXBeginning
+            z: 1
+            width: Kirigami.Units.gridUnit * 1.5
+            height: tabList.height
+            x: bar.leftPadding + (atEnd ? tabList.width - width : 0)
+            y: bar.topPadding
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: atEnd ? "transparent" : bar.stripColor }
+                GradientStop { position: 1; color: atEnd ? bar.stripColor : "transparent" }
+            }
+        }
+    }
+
+    // Down or right goes on to the last tab.
+    WheelHandler {
+        target: null
+        enabled: tabList.contentWidth > tabList.width
+        onWheel: (event) => {
+            const turn = event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x
+            const pixels = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.pixelDelta.x
+            const by = pixels !== 0 ? pixels : turn / 120 * Kirigami.Units.gridUnit * 3
+            const least = tabList.originX, most = tabList.originX + tabList.contentWidth - tabList.width
+            tabList.contentX = Math.max(least, Math.min(most, tabList.contentX - by))
+        }
+    }
+
+    T.TabBar {
+        id: bar
+        objectName: "documentTabs"
+        anchors.fill: parent
+
+        readonly property var editors: strip.editors
+        readonly property var current: strip.current
+
+        signal activated(var editor)
+        signal closeRequested(var editor)
+        signal moveRequested(var editor, int to)
+        onActivated: (editor) => strip.activated(editor)
+        onCloseRequested: (editor) => strip.closeRequested(editor)
+        onMoveRequested: (editor, to) => strip.moveRequested(editor, to)
+
+        Kirigami.Theme.colorSet: Kirigami.Theme.Header
+        Kirigami.Theme.inherit: false
+
+        readonly property color headerColor: Kirigami.Theme.backgroundColor
+        readonly property bool dark: Kirigami.ColorUtils.brightnessForColor(bar.headerColor) === Kirigami.ColorUtils.Dark
+        readonly property color stripColor: Kirigami.ColorUtils.tintWithAlpha(bar.headerColor, "black", bar.dark ? 0.3 : 0.07)
+        // A tab is as wide as its name needs, between these.
+        readonly property real tabMinimum: Kirigami.Units.gridUnit * 6
+        readonly property real tabMaximum: Kirigami.Units.gridUnit * 14
+        // Each tab's share of the strip once they no longer all fit.
+        readonly property real tabShare: Math.max(bar.tabMinimum, (bar.availableWidth - (bar.count - 1) * bar.spacing) / Math.max(1, bar.count))
+
+        implicitWidth: Kirigami.Units.gridUnit * 6
+        implicitHeight: Kirigami.Units.gridUnit + Kirigami.Units.largeSpacing * 2 + topPadding
+        topPadding: Kirigami.Units.smallSpacing * 1.5
+        leftPadding: Kirigami.Units.smallSpacing * 2
+        rightPadding: Kirigami.Units.smallSpacing * 2
+        spacing: 1
+
+        // The tab whose place the pointer, at `x` on the bar, has reached while
+        // `tab` is dragged: a neighbour once `tab`, put in its place, would still
+        // be under the pointer, so tabs of different widths do not swap back and
+        // forth; -1 for none. Places are read from the tabs' widths, not from
+        // where they are drawn, as those sliding aside are still on their way.
+        function placeAt(tab, x) {
+            const at = bar.editors.indexOf(tab.editor)
+            let left = tabList.x + tabList.originX - tabList.contentX
+            for (let i = 0; i < bar.count; ++i) {
+                const other = bar.itemAt(i)
+                if (!other) return -1
+                const right = left + other.width
+                // Over the neighbour, and far enough over it that `tab` in its place is still under the pointer.
+                if (i !== at && x >= left && x < right) {
+                    if (i > at && x >= right - tab.width) return i
+                    if (i < at && x <= left + tab.width) return i
+                }
+                left = right + bar.spacing
+            }
+            return -1
+        }
+
+        // The tabs, one row each, kept in step with `editors` a row at a time:
+        // rebuilt all at once, the bar reads a first tab that is not there.
+        ListModel { id: rows }
+        // Set while the rows move: the bar shifts its own index with them, which shows no other document.
+        property bool moving: false
+        // Counts the rows' changes, for what reads a tab's neighbours.
+        property int rowsMoved: 0
+        onEditorsChanged: {
+            bar.moving = true
+            for (let i = rows.count - 1; i >= 0; --i)
+                if (!bar.editors.includes(rows.get(i).editor)) rows.remove(i)
+            bar.editors.forEach((editor, i) => {
+                const at = Array.from({ length: rows.count }, (_, r) => rows.get(r).editor).indexOf(editor)
+                if (at < 0) rows.insert(i, { editor: editor })
+                else if (at !== i) rows.move(at, i, 1)
+            })
+            bar.moving = false
+            ++bar.rowsMoved
+            bar.currentIndex = Qt.binding(() => bar.editors.indexOf(bar.current))
+        }
+        Component.onCompleted: bar.editorsChanged()
+
+        // Clicking a tab moves the bar's own index first; the window says which is on show.
+        currentIndex: bar.editors.indexOf(bar.current)
+        onCurrentIndexChanged: {
+            if (bar.moving) return
+            const picked = bar.editors[bar.currentIndex]
+            if (picked && picked !== bar.current) bar.activated(picked)
+            else bar.currentIndex = Qt.binding(() => bar.editors.indexOf(bar.current))
+        }
+
+        background: Rectangle {
+            color: bar.stripColor
+        }
+
+        contentItem: ListView {
+            id: tabList
+            model: bar.contentModel
+            currentIndex: bar.currentIndex
+            spacing: bar.spacing
+            orientation: ListView.Horizontal
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.AutoFlickIfNeeded
+            clip: true
+            // The tab on show is kept in sight.
+            highlightMoveDuration: 0
+            highlightRangeMode: ListView.ApplyRange
+            preferredHighlightBegin: Kirigami.Units.gridUnit * 2
+            preferredHighlightEnd: width - Kirigami.Units.gridUnit * 2
+            // Those a dragged tab passes slide aside.
+            moveDisplaced: Transition {
+                NumberAnimation { property: "x"; duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+            }
+        }
+
+        Repeater {
+            model: rows
+
+            delegate: T.TabButton {
+                id: tab
+                required property var editor
+                required property int index
+                readonly property var modelData: tab.editor
+                readonly property var session: tab.modelData.session
+                readonly property bool dirty: tab.session.dirty
+                readonly property bool safeMode: tab.modelData.manager.safeMode
+                // What the tab says: the project's name, without its extension.
+                readonly property string title: tab.session.name
+                readonly property string label: i18nc("document tab: name, unsaved marker", "%1%2", tab.title, tab.dirty ? "*" : "")
+                readonly property bool lit: tab.checked || tab.hovered || closeButton.hovered
+
+                objectName: "documentTab"
+                Accessible.name: tab.label
+                Accessible.description: tab.safeMode ? i18nc("@info:tooltip", "In Safe Mode") : ""
+                focusPolicy: Qt.NoFocus
+                hoverEnabled: true
+                implicitHeight: bar.availableHeight
+                width: Math.min(Math.max(bar.tabMinimum, tab.implicitWidth), bar.tabMaximum, bar.tabShare)
+                implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
+                leftPadding: Kirigami.Units.largeSpacing
+                rightPadding: Kirigami.Units.smallSpacing * 1.5
+                topPadding: Kirigami.Units.smallSpacing
+                bottomPadding: Kirigami.Units.smallSpacing
+
+                background: Item {
+                    // The tab on show: the header itself, rounded at the top, running into the toolbar.
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: tab.checked
+                        color: bar.headerColor
+                        topLeftRadius: Kirigami.Units.cornerRadius
+                        topRightRadius: Kirigami.Units.cornerRadius
+                    }
+                    // Another one, hovered.
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.bottomMargin: Kirigami.Units.smallSpacing
+                        visible: !tab.checked && (tab.hovered || closeButton.hovered)
+                        color: Kirigami.ColorUtils.tintWithAlpha(bar.stripColor, Kirigami.Theme.textColor, 0.08)
+                        radius: Kirigami.Units.cornerRadius
+                    }
+                    // Between two quiet tabs, a short line.
+                    Rectangle {
+                        // Read again once tabs come, go and move: the next one may be made after this one.
+                        readonly property var next: bar.rowsMoved, bar.itemAt(tab.index + 1)
+                        visible: !tab.lit && !!next && !next.lit
+                        width: 1
+                        height: parent.height * 0.45
+                        anchors.left: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenterOffset: -Kirigami.Units.smallSpacing / 2
+                        color: Kirigami.ColorUtils.linearInterpolation(bar.stripColor, Kirigami.Theme.textColor, 0.2)
+                    }
+                }
+
+                // The name, and at its end the close button's place: the button on a
+                // tab hovered or on show, the unsaved dot otherwise, and on any tab
+                // until it is hovered. The tab is as wide with the place empty; the
+                // name runs over it then, rather than shortened beside a gap.
+                contentItem: Item {
+                    implicitWidth: name.implicitWidth + Kirigami.Units.smallSpacing + slot.implicitWidth
+                    implicitHeight: slot.implicitHeight
+                    Label {
+                        id: name
+                        anchors.left: parent.left
+                        anchors.right: slot.filled ? slot.left : parent.right
+                        anchors.rightMargin: slot.filled ? Kirigami.Units.smallSpacing : 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: tab.title
+                        elide: Text.ElideMiddle
+                        color: Kirigami.Theme.textColor
+                        opacity: tab.checked ? 1 : tab.hovered ? 0.9 : 0.7
+                    }
+                    Item {
+                        id: slot
+                        readonly property bool filled: closeButton.visible || tab.dirty
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        implicitWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 2
+                        implicitHeight: implicitWidth
+                        width: implicitWidth
+                        height: implicitHeight
+
+                        Rectangle {
+                            objectName: "documentTabUnsaved"
+                            anchors.centerIn: parent
+                            visible: tab.dirty && !closeButton.visible
+                            width: Kirigami.Units.smallSpacing * 2
+                            height: width
+                            radius: width / 2
+                            color: Kirigami.Theme.textColor
+                            opacity: tab.checked ? 0.8 : 0.6
+                        }
+                        T.AbstractButton {
+                            id: closeButton
+                            objectName: "documentTabClose"
+                            anchors.fill: parent
+                            visible: tab.hovered || hovered || (tab.checked && !tab.dirty)
+                            hoverEnabled: true
+                            focusPolicy: Qt.NoFocus
+                            text: i18nc("@action:button", "Close %1", tab.title)
+                            Accessible.name: text
+                            onClicked: bar.closeRequested(tab.modelData)
+                            background: Rectangle {
+                                radius: width / 2
+                                color: Kirigami.Theme.textColor
+                                opacity: closeButton.pressed ? 0.2 : closeButton.hovered ? 0.12 : 0
+                            }
+                            contentItem: Kirigami.Icon {
+                                source: "tab-close"
+                                implicitWidth: Kirigami.Units.iconSizes.small
+                                implicitHeight: implicitWidth
+                                opacity: closeButton.hovered ? 1 : 0.7
+                            }
+                            ToolTip.text: text
+                            ToolTip.visible: hovered
+                            ToolTip.delay: Kirigami.Units.toolTipDelay
+                        }
+                    }
+                }
+
+                ToolTip.text: {
+                    const where = String(tab.session.file) !== "" ? Studio.MediaResolver.localPath(String(tab.session.file)) : tab.session.name
+                    const notes = [where]
+                    if (tab.dirty) notes.push(i18nc("@info:tooltip", "Unsaved changes"))
+                    if (tab.safeMode) notes.push(i18nc("@info:tooltip", "In Safe Mode: some of its scripts are held back"))
+                    return notes.join("\n")
+                }
+                ToolTip.visible: hovered && !closeButton.hovered && !drag.active
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                // Dragged along the bar, it follows the pointer, over the others, and
+                // takes the place it reaches; let go, it settles into that place.
+                z: drag.active ? 1 : 0
+                transform: Translate {
+                    x: drag.shift
+                    Behavior on x {
+                        enabled: !drag.active
+                        NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+                    }
+                }
+                DragHandler {
+                    id: drag
+                    // Where on the tab it was taken, and the pointer on the bar.
+                    property real grabX: 0
+                    property real pointerX: 0
+                    // From the tab's place to where the pointer holds it, kept on the strip.
+                    readonly property real shift: {
+                        if (!drag.active) return 0
+                        const place = tabList.x + tab.x - tabList.contentX
+                        const left = Math.max(tabList.x, Math.min(tabList.x + tabList.width - tab.width, drag.pointerX - drag.grabX))
+                        return left - place
+                    }
+                    target: null
+                    // The strip's own sideways scroll, once the tabs overflow, does not take the drag away.
+                    grabPermissions: PointerHandler.CanTakeOverFromAnything
+                    yAxis.enabled: false
+                    onActiveChanged: if (active) {
+                        drag.grabX = centroid.pressPosition.x
+                        drag.pointerX = bar.mapFromItem(null, centroid.scenePosition.x, 0).x
+                    }
+                    onCentroidChanged: {
+                        if (!active) return
+                        drag.pointerX = bar.mapFromItem(null, centroid.scenePosition.x, 0).x
+                        const to = bar.placeAt(tab, drag.pointerX)
+                        if (to >= 0) bar.moveRequested(tab.modelData, to)
+                    }
+                }
+
+                // A middle click closes it, as in a browser.
+                TapHandler {
+                    acceptedButtons: Qt.MiddleButton
+                    onTapped: bar.closeRequested(tab.modelData)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,180 @@
+/**
+ * @edit Placeable
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Size editor for a Placeable: handles on its sides and corners - on an
+// ellipse, the four points where it touches its box - editing
+// placeWidth/placeHeight in local space, through the existing placement.
+// An interface control is sized the same way, by its width and height.
+// A shape cut into a mask is outlined in white, legible over the picture.
+Studio.EditorTool {
+    id: root
+
+    readonly property var placeNode: editTarget
+    // Where its size is written, and the least it may be.
+    readonly property var sizing: sizeSpec(placeNode) ?? ({ width: "placeWidth", height: "placeHeight", minimum: Qt.size(1, 1) })
+    // The size and placement offset at drag start.
+    property var sizeDrag: null
+    // The drag in flight, re-run when a modifier changes with the pointer still.
+    property var resizeDrag: null
+    property int mods: Studio.ModifierWatcher.modifiers
+    onModsChanged: if (resizeDrag) scheduleDrag(resizeDrag)
+
+    readonly property bool round: !!placeNode && Studio.JSDocParser.getComponentName(placeNode) === "Circle"
+    // Whether the shape is a mask's: then its edge is the thing being edited, drawn over the picture.
+    readonly property bool masking: !!placeNode && !!selection
+        && Studio.SourceChain.from(selection, placeNode).some(n => Studio.JSDocParser.typeDerivesFrom(Studio.JSDocParser.getComponentName(n), "MaskBase"))
+
+    SnapOverlay {
+        id: snap
+        space: root.space
+        group: root.node
+        xform: root.scopeXform
+        snapping: root.snapEnabled
+        guideLines: root.snapGuides
+        targets: root.snapTargets
+        thresholdPx: root.snapDistance
+    }
+
+    // Snapshotted while a drag runs: a Shift resize moves the placement it reads through.
+    function screenToLocal(sx, sy) {
+        if (!sizeDrag) return placementToLocal(placeNode, sx, sy)
+        let e0 = space.toElement(sx, sy)
+        let e = scopeXform.inverted().times(Qt.vector4d(e0.x, e0.y, 0, 1))
+        let l = sizeDrag.inv.times(Qt.vector4d(e.x / e.w - sizeDrag.ox, e.y / e.w - sizeDrag.oy, 0, 1))
+        return Qt.point(l.x / l.w + sizeDrag.ox, l.y / l.w + sizeDrag.oy)
+    }
+
+    // The pixels the node draws, in its own local space; a polygon is smaller than its place box.
+    readonly property rect drawnBox: placeNode ? Qt.rect(placeNode.x, placeNode.y, placeNode.width, placeNode.height) : Qt.rect(0, 0, 0, 0)
+
+    function cornerPos(ax, ay) {
+        if (!placeNode) return Qt.point(0, 0)
+        let b = drawnBox
+        return editToScreen(b.x + b.width * ax, b.y + b.height * ay)
+    }
+
+    // The placement a resize slides to hold the pinned side still; null unless it only translates.
+    readonly property var placement: Studio.Placement.isTranslateOnly(xform) ? resolver.xformNode : null
+
+    function beginResize() {
+        let p = placement
+        let b = drawnBox
+        sizeDrag = {
+            startW: placeNode[sizing.width], startH: placeNode[sizing.height],
+            box: Qt.rect(b.x, b.y, b.width, b.height),
+            ox: placeNode.x, oy: placeNode.y, inv: xform.inverted(),
+            tx: p?.translationX ?? 0, ty: p?.translationY ?? 0
+        }
+    }
+
+    // Snap in the group's space, then map back through the placement. The
+    // side opposite the handle stays put; Ctrl fits proportions on a corner;
+    // Shift holds the centre. Moving a left or top side needs a placement.
+    function updateResize(handle, sx, sy) {
+        if (!sizeDrag) return
+        let d = sizeDrag
+        let freeX = handle.anchorX !== 0.5, freeY = handle.anchorY !== 0.5
+        let sp = snap.snapScreenPoint(Qt.point(sx, sy), freeX, freeY)
+        let p = screenToLocal(sp.x, sp.y)
+        let m = mods
+        if (!freeX || !freeY) m &= ~Qt.ControlModifier
+        if (!placement) m &= ~Qt.ShiftModifier
+        let b = d.box
+        let fx = handle.anchorX === 0 ? b.x + b.width : b.x, fy = handle.anchorY === 0 ? b.y + b.height : b.y
+        let px = freeX ? p.x : b.x + b.width, py = freeY ? p.y : b.y + b.height
+        let c = placeNode.centerFraction ?? Qt.point(0.5, 0.5)
+        let r = Studio.DragConstraints.resizeRect(b, fx, fy, px, py, m, Qt.point(c.x, c.y))
+        // Under the minimum, the box stops on the pointer's side of the side or centre held still.
+        let least = Qt.size(freeX ? sizing.minimum.width : 0, freeY ? sizing.minimum.height : 0)
+        r = grownFrom(r, m & Qt.ShiftModifier ? Qt.point(b.x + b.width * c.x, b.y + b.height * c.y) : Qt.point(fx, fy), least)
+        let kx = b.width > 0 ? r.width / b.width : 1
+        let ky = b.height > 0 ? r.height / b.height : 1
+        if (freeX) setProp(placeNode, sizing.width, Math.max(sizing.minimum.width, d.startW * kx))
+        if (freeY) setProp(placeNode, sizing.height, Math.max(sizing.minimum.height, d.startH * ky))
+        if (placement) setPlacementTranslation(placement, d.tx + r.x - b.x * kx, d.ty + r.y - b.y * ky)
+    }
+
+    // The box, or the ellipse in it, as the edit outline.
+    Studio.OverlayShape {
+        id: outline
+        visible: root.placeNode !== null
+        readonly property string edgePath: {
+            if (!root.placeNode) return ""
+            if (!root.round) return root.quadPath(root.cornerPos)
+            // Through the eight points a quarter-turn apart, as arcs of the box's own axes.
+            let c = root.cornerPos(0.5, 0.5), e = root.cornerPos(1, 0.5), s = root.cornerPos(0.5, 1)
+            let ax = Qt.point(e.x - c.x, e.y - c.y), ay = Qt.point(s.x - c.x, s.y - c.y)
+            let out = ""
+            for (let i = 0; i <= 64; ++i) {
+                let t = i / 64 * 2 * Math.PI
+                let x = c.x + ax.x * Math.cos(t) + ay.x * Math.sin(t), y = c.y + ax.y * Math.cos(t) + ay.y * Math.sin(t)
+                out += (i ? " L " : "M ") + x + " " + y
+            }
+            return out + " Z"
+        }
+        ShapePath {
+            strokeColor: root.masking ? "white" : Kirigami.Theme.highlightColor
+            strokeWidth: root.masking ? 1.6 : 1.5
+            fillColor: "transparent"
+            PathSvg { path: outline.edgePath }
+        }
+    }
+
+    component SizeHandle: DragHandle {
+        id: handleRef
+        required property real anchorX
+        required property real anchorY
+        tool: root
+        visible: root.placeNode !== null && (root.placement !== null || (anchorX !== 0 && anchorY !== 0))
+        pos: root.cornerPos(anchorX, anchorY)
+        editText: i18n("Resize")
+        began: () => { snap.begin(root.selection); root.beginResize() }
+        ended: () => { snap.end(); root.resizeDrag = null; root.sizeDrag = null }
+        dragged: p => {
+            if (!root.sizeDrag) return
+            root.resizeDrag = () => root.updateResize(handleRef, p.x, p.y)
+            root.resizeDrag()
+        }
+
+        HoverHandler {
+            id: hover
+            cursorShape: handleRef.tool.gripCursor(handleRef.anchorX, handleRef.anchorY)
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            readonly property bool lit: hover.hovered
+            width: root.masking ? 9 : 8
+            height: width
+            radius: 2
+            antialiasing: true
+            color: lit ? Kirigami.ColorUtils.tintWithAlpha("white", Kirigami.Theme.highlightColor, 0.35) : "white"
+            border.color: Kirigami.Theme.highlightColor
+            border.width: 1.5
+            scale: lit ? 1.25 : 1
+            Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+        }
+    }
+
+    // An ellipse is held where it touches its box; anything else by its corners and sides too.
+    Repeater {
+        model: root.round
+            ? [Qt.point(0.5, 0), Qt.point(1, 0.5), Qt.point(0.5, 1), Qt.point(0, 0.5)]
+            : [Qt.point(0, 0), Qt.point(1, 0), Qt.point(0, 1), Qt.point(1, 1), Qt.point(0.5, 0), Qt.point(0, 0.5), Qt.point(1, 0.5), Qt.point(0.5, 1)]
+        delegate: SizeHandle {
+            required property var modelData
+            anchorX: modelData.x
+            anchorY: modelData.y
+        }
+    }
+}

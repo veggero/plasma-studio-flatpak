@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Haze Removal
+ * @description Clears haze and fog from distant scenery.
+ * @keywords dehaze fog mist atmosphere
+ * @typedef {Effect} HazeRemoval
+ * @category Color Grading
+ * @icon weather-fog
+ * @weight 80
+ * @group Clarity
+ * @param {slider<0,1>} strength - Strength
+ * @param {bool} autoAirlight - Measure haze color
+ * @param {color} airlight - Haze color
+ * @param {slider<0.05,1>} minTransmission - Keep far haze
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    property real strength: 0.5
+    // The haze's own color, measured from the picture's haziest part, or `airlight` as set.
+    property bool autoAirlight: true
+    property color airlight: "#e6e6e6"
+    // The least of the scene's light taken to come through, which spares the haziest, farthest parts.
+    property real minTransmission: 0.1
+    readonly property var unusedSettings: root.autoAirlight ? ["airlight"] : []
+
+    sourcePadding: 2
+
+    // The haze is measured on a working copy at most 1024 pixels across, each
+    // of its pixels a block of the picture's, whatever size it is shown at.
+    readonly property int block: Math.max(1, Math.ceil(Math.max(width, height) / 1024))
+    readonly property size workSize: Qt.size(Math.max(1, Math.ceil(width * srcRect.z / block)),
+                                             Math.max(1, Math.ceil(height * srcRect.w / block)))
+    // The dark channel's patch and the guided filter's window, as reaches in working pixels.
+    readonly property int patchReach: 7
+    readonly property int windowReach: 28
+
+    // One pass at the working size, drawn only into its `output`.
+    component Pass: ShaderEffect {
+        id: pass
+        required property int stage
+        required property Item source
+        required property real radius
+        readonly property real strength: root.strength
+        readonly property color airlight: root.airlight
+        readonly property bool autoAirlight: root.autoAirlight
+        // Stage 3 reads the measure, which the stages before it make.
+        readonly property var airlightMap: stage === 3 ? root.airlightMap : source
+        readonly property vector2d texel: stage === 0 ? root.texelSize : Qt.vector2d(1 / root.workSize.width, 1 / root.workSize.height)
+        readonly property vector2d dir: stage % 2 ? Qt.vector2d(1, 0) : Qt.vector2d(0, 1)
+        width: root.workSize.width
+        height: root.workSize.height
+        blending: false
+        fragmentShader: "qrc:/shaders/hazepass.frag.qsb"
+        readonly property var output: ShaderEffectSource {
+            sourceItem: pass
+            hideSource: true
+            visible: false
+            format: ShaderEffectSource.RGBA32F
+            textureSize: root.workSize
+        }
+    }
+    Pass { id: blocks; stage: 0; source: root.source; radius: root.block }
+    Pass { id: darkAcross; stage: 1; source: blocks.output; radius: root.patchReach }
+    Pass { id: dark; stage: 2; source: darkAcross.output; radius: root.patchReach }
+    Pass { id: meansAcross; stage: 3; source: dark.output; radius: root.windowReach }
+    Pass { id: fit; stage: 4; source: meansAcross.output; radius: root.windowReach }
+    Pass { id: fitAcross; stage: 5; source: fit.output; radius: root.windowReach }
+    Pass { id: smoothFit; stage: 6; source: fitAcross.output; radius: root.windowReach }
+    readonly property var refined: smoothFit.output
+
+    // One pass of the airlight's measure, an eighth of the size of the one before.
+    component Measure: ShaderEffect {
+        id: measure
+        required property int stage
+        required property Item source
+        required property size fromSize
+        readonly property Item picture: root.source
+        readonly property size toSize: Qt.size(Math.max(1, Math.ceil(fromSize.width / 8)), Math.max(1, Math.ceil(fromSize.height / 8)))
+        readonly property vector2d texel: Qt.vector2d(1 / root.workSize.width, 1 / root.workSize.height)
+        width: toSize.width
+        height: toSize.height
+        blending: false
+        fragmentShader: "qrc:/shaders/hazelight.frag.qsb"
+        readonly property var output: ShaderEffectSource {
+            sourceItem: measure
+            hideSource: true
+            visible: false
+            format: ShaderEffectSource.RGBA32F
+            textureSize: measure.toSize
+        }
+    }
+    // Four passes take a working copy of up to 1024 pixels down to one.
+    Measure { id: measured1; stage: 0; source: dark.output; fromSize: root.workSize }
+    Measure { id: measured2; stage: 1; source: measured1.output; fromSize: measured1.toSize }
+    Measure { id: measured3; stage: 1; source: measured2.output; fromSize: measured2.toSize }
+    Measure { id: measured4; stage: 2; source: measured3.output; fromSize: measured3.toSize }
+    readonly property var airlightMap: measured4.output
+
+    fragmentShader: "qrc:/shaders/hazeremoval.frag.qsb"
+}

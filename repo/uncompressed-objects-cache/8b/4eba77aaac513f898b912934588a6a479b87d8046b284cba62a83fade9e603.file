@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Limiter
+ * @description Keeps peaks from ever passing a ceiling.
+ * @keywords peak clipping ceiling loudness
+ * @typedef {AudioEffect} AudioLimiter
+ * @category Audio Effects
+ * @icon audio-volume-high-warning
+ * @weight 49
+ * @group Dynamics
+ * @param {slider<-24, 0>} ceiling - Ceiling
+ * @param {slider<10, 1000>} release - Release
+ * @param {bool} truePeak - True peak
+ */
+import Studio
+
+AudioEffect {
+    effectName: "limiter"
+
+    // dBFS, or dBTP while truePeak holds the peaks between samples under it too.
+    property real ceiling: -1
+    property real release: 100
+    property bool truePeak: true
+}

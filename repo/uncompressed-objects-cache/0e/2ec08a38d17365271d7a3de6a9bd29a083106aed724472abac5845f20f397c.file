@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A time axis's zoom as a panel header shows it: out, a slider, in, and fit;
+// a compact one leaves the slider out. Every step keeps the playhead where it
+// is on screen, or the middle when it is off it.
+RowLayout {
+    id: control
+
+    required property var axis
+    property real playheadTime: 0
+    property bool compact: false
+
+    spacing: 2
+
+    readonly property real anchorX: control.axis.anchorFor(control.playheadTime)
+    // The slider runs on the logarithm, so every notch is the same factor.
+    readonly property real span: Math.log(control.axis.maxZoom / control.axis.minZoom)
+    function zoomTo(z) { control.axis.applyZoom(z, control.anchorX, control.axis.timeAt(control.anchorX)) }
+
+    component ZoomButton: ToolButton {
+        display: AbstractButton.IconOnly
+        padding: 3
+        icon.width: Kirigami.Units.iconSizes.small
+        icon.height: Kirigami.Units.iconSizes.small
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        ToolTip.text: text
+    }
+
+    ZoomButton {
+        icon.name: "zoom-out"
+        text: Studio.Keymap.tip(i18n("Zoom out"), "timeline.zoomOut")
+        onClicked: control.axis.zoomBy(1 / 1.5, control.anchorX)
+    }
+
+    Slider {
+        objectName: "zoomSlider"
+        visible: !control.compact
+        Layout.preferredWidth: Kirigami.Units.gridUnit * 5.5
+        from: 0
+        to: 1
+        value: Math.log(control.axis.zoom / control.axis.minZoom) / control.span
+        onMoved: control.zoomTo(control.axis.minZoom * Math.exp(value * control.span))
+        ToolTip.visible: hovered || pressed
+        ToolTip.delay: pressed ? 0 : Kirigami.Units.toolTipDelay
+        ToolTip.text: i18nc("@info:tooltip the timeline's zoom", "Zoom %1%", Math.round(control.axis.zoom * 100))
+    }
+
+    ZoomButton {
+        icon.name: "zoom-in"
+        text: Studio.Keymap.tip(i18n("Zoom in"), "timeline.zoomIn")
+        onClicked: control.axis.zoomBy(1.5, control.anchorX)
+    }
+
+    ZoomButton {
+        objectName: "resetZoomButton"
+        icon.name: "zoom-fit-best"
+        text: Studio.Keymap.tip(i18n("Fit to view"), "timeline.zoomFit")
+        enabled: control.axis.zoom !== 1 || control.axis.scrollX !== 0
+        onClicked: control.axis.zoomToFit()
+    }
+}

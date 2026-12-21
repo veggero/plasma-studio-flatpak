@@ -1,0 +1,264 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One row of a NodeSettings grid: the name, one control per param the row
+// holds (two for width·height, three for a 3D vector), the keyframe diamond,
+// and under an animated row its key navigator. A row whose switch is off
+// dims; a control can ask to be left out while it has nothing to say.
+ColumnLayout {
+    id: line
+
+    // { keys, layout, label } from Studio.SettingRows.rows.
+    required property var row
+    required property Item panel
+
+    readonly property var node: line.panel.sourceItem
+    readonly property var manager: line.panel.manager
+    readonly property var keys: line.row.keys
+    // Read again when the node retypes a param of its own (a Shader's value spans).
+    readonly property var types: (line.node?.settingTypes, line.keys.map(k => Studio.JSDocParser.propertyType(line.node, k)))
+    readonly property string layout: line.row.layout
+    // A graph card's port: its own dot and label, nothing of the grid.
+    readonly property bool raw: line.types[0].isPort && !line.panel.linkPorts
+    // A node's own widget that turns its label off draws the whole row itself.
+    property bool ownsRow: false
+    readonly property bool fullWidth: line.layout === "block" || line.layout === "wheels" || line.layout === "stops" || line.ownsRow
+    readonly property bool animatable: line.panel.keysShown && !line.raw && !line.fullWidth
+        && line.types.every(t => t.isAnimatable)
+    readonly property bool hasKeyColumn: line.panel.keysShown && !line.raw && !line.fullWidth && line.layout !== "buttons"
+    // Beside the diamond, the "=" that makes it a formula: for what a formula can compute, edited one node at a time.
+    readonly property bool hasFormulaColumn: line.hasKeyColumn && line.panel.formulasShown
+    // A text of several lines, whose box grows down.
+    readonly property bool lines: line.types.length === 1 && line.types[0].lines
+    readonly property bool formulaCapable: line.hasFormulaColumn && line.panel.peers.length === 0 && line.types.every(t => t.isExpressible)
+
+    // The switch this row's feature hangs on; off, the row dims.
+    readonly property string switchKey: line.node ? Studio.SettingRows.switchedBy(line.node, line.keys[0]) : ""
+    enabled: line.switchKey === "" || Boolean(line.node[line.switchKey])
+    // Every control of the row asked to be left out (a progress bar at rest).
+    readonly property bool idle: {
+        if (line.layout === "buttons") return !!buttonRow.item && buttonRow.item.idle
+        let loaded = []
+        for (let i = 0; i < controls.count; ++i) loaded.push(controls.itemAt(i))
+        return loaded.length > 0 && loaded.every(l => l && l.item && l.item.idle === true)
+    }
+    visible: !line.idle
+
+    spacing: Math.round(Kirigami.Units.smallSpacing * 0.5)
+
+    function urlFor(type, param) {
+        if (type.kind === Studio.PropertyKind.Element && line.panel.linkPorts) return Qt.resolvedUrl("LinkSetting.qml")
+        return Studio.EditorFiles.getSettingComponentUrl(type, line.node, param)
+    }
+
+    // One param's control, as its *Setting.qml.
+    component ParamControl: Loader {
+        id: control
+        required property int index
+        required property string modelData
+        property bool natural: false
+        readonly property var type: line.types[index]
+        Layout.fillWidth: !control.natural
+        Layout.preferredWidth: control.natural ? implicitWidth : 1
+        Layout.alignment: Qt.AlignVCenter
+        // A property a formula computes is shown by the formula, below.
+        visible: !rowFormulas.has(modelData)
+        source: line.urlFor(type, control.modelData)
+        onLoaded: {
+            item.sourceItem = line.node
+            item.propKey = modelData
+            item.propertyType = type
+            if (item.hasOwnProperty("visibleName")) item.visibleName = line.keys.length > 1 || !line.row.label
+                ? line.panel.uiNodeNames[modelData] || modelData : line.row.label
+            if (item.hasOwnProperty("manager")) item.manager = line.manager
+            if (line.raw) return
+            if (type.kind === Studio.PropertyKind.Widget && item.showLabel === false && line.keys.length === 1) line.ownsRow = true
+            if (item.hasOwnProperty("showLabel") && !line.fullWidth) item.showLabel = false
+            if (item.hasOwnProperty("inGroup")) item.inGroup = line.keys.length > 1
+            if (item.hasOwnProperty("animated")) item.animated = Qt.binding(() => keyState.animations.some(a => a.propertyName === control.modelData))
+            if (item.hasOwnProperty("peers")) item.peers = Qt.binding(() => line.panel.peers)
+            if (item.hasOwnProperty("edgeColor") && line.layout === "triple") item.edgeColor = Studio.SettingStyle.axisColors[index]
+        }
+    }
+
+    RowKeys {
+        id: keyState
+        node: line.node
+        peers: line.panel.peers
+        manager: line.manager
+        keys: line.animatable ? line.keys : []
+    }
+
+    RowFormulas {
+        id: rowFormulas
+        node: line.node
+        manager: line.manager
+        keys: line.formulaCapable ? line.keys : []
+        onStarted: Qt.callLater(() => formulaLines.item?.firstEditor?.forceFocus(true))
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Studio.SettingStyle.columnGap
+
+        SettingLabel {
+            visible: !line.raw && !line.fullWidth
+            text: line.row.label
+            // Against the first line of a box of text, beside anything else.
+            Layout.alignment: line.lines ? Qt.AlignTop : Qt.AlignVCenter
+            Layout.topMargin: line.lines ? Math.round((Studio.SettingStyle.fieldHeight - height) / 2) : 0
+            node: line.node
+            peers: line.panel.peers
+            manager: line.manager
+            keys: line.raw ? [] : line.keys.filter((k, i) => line.types[i].isSaved && !line.types[i].isPort)
+        }
+
+        Loader {
+            active: line.layout === "stops"
+            visible: active
+            Layout.fillWidth: true
+            sourceComponent: GradientStops {
+                node: line.node
+                manager: line.manager
+                peers: line.panel.peers
+            }
+        }
+
+        Loader {
+            active: line.layout === "wheels"
+            visible: active
+            Layout.fillWidth: true
+            sourceComponent: ColorWheels {
+                node: line.node
+                manager: line.manager
+                keys: line.keys
+                peers: line.panel.peers
+            }
+        }
+
+        // A button the node does not offer right now is left out of the flow.
+        Loader {
+            id: buttonRow
+            active: line.layout === "buttons"
+            visible: active
+            Layout.fillWidth: true
+            sourceComponent: Flow {
+                readonly property bool idle: {
+                    for (let i = 0; i < buttons.count; ++i) {
+                        let b = buttons.itemAt(i)
+                        if (!b || !b.item || b.item.idle !== true) return false
+                    }
+                    return buttons.count > 0
+                }
+                spacing: Kirigami.Units.smallSpacing
+                Repeater {
+                    id: buttons
+                    model: line.keys
+                    delegate: ParamControl { natural: true; width: implicitWidth; visible: !(item && item.idle === true) }
+                }
+            }
+        }
+
+        Repeater {
+            id: controls
+            model: line.layout === "buttons" || line.layout === "stops" || line.layout === "wheels" ? [] : line.keys
+            delegate: ParamControl {}
+        }
+
+        // What a formula comes to, in place of the field.
+        Loader {
+            id: formulaResult
+            active: line.keys.length === 1 && rowFormulas.any && !!formulaLines.item?.firstEditor
+            visible: active
+            Layout.fillWidth: true
+            sourceComponent: Studio.FormulaResult {
+                width: parent.width
+                editor: formulaLines.item.firstEditor
+                swatch: line.types[0].kind === Studio.PropertyKind.Color
+            }
+        }
+        Item {
+            visible: rowFormulas.any && !formulaResult.active
+            Layout.fillWidth: true
+        }
+
+        Row {
+            Layout.alignment: Qt.AlignVCenter
+            spacing: 0
+            // A formula and keyframes do not mix: the diamond waits while one computes the row.
+            Loader {
+                active: line.animatable
+                visible: active
+                enabled: !rowFormulas.any
+                opacity: rowFormulas.any ? 0.35 : 1
+                sourceComponent: KeyframeDiamond { rowKeys: keyState }
+                HoverHandler { id: diamondHover }
+                ToolTip.visible: rowFormulas.any && diamondHover.hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18n("Turn the formula off to animate it")
+            }
+            Item {
+                visible: line.hasKeyColumn && !line.animatable
+                width: Studio.SettingStyle.keyColumnWidth
+                height: 1
+            }
+            Loader {
+                active: line.formulaCapable
+                visible: active
+                sourceComponent: FormulaToggle { formulas: rowFormulas; animated: keyState.animated }
+            }
+            Item {
+                visible: line.hasFormulaColumn && !line.formulaCapable
+                width: Studio.SettingStyle.formulaColumnWidth
+                height: 1
+            }
+        }
+    }
+
+    // What the node says of the row's value, under its controls: where it
+    // comes from, what it takes the place of.
+    Label {
+        objectName: "settingNote"
+        readonly property string note: line.raw || !line.node || !line.node.settingNotes ? "" : line.node.settingNotes[line.keys[0]] ?? ""
+        visible: note !== ""
+        text: note
+        Layout.fillWidth: true
+        Layout.leftMargin: line.fullWidth ? 0 : line.panel.settingLabelColumnWidth + Studio.SettingStyle.columnGap
+        wrapMode: Text.Wrap
+        font: Studio.SettingStyle.smallFont
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+    }
+
+    // Under the controls, across the row.
+    Loader {
+        id: formulaLines
+        active: rowFormulas.any
+        visible: active
+        Layout.fillWidth: true
+        sourceComponent: FormulaLines {
+            width: parent.width
+            formulas: rowFormulas
+            node: line.node
+            manager: line.manager
+            names: line.keys.map(k => line.panel.uiNodeNames[k] || k)
+            colors: line.types.map(t => t.kind === Studio.PropertyKind.Color)
+        }
+    }
+
+    // Under the controls, clear of the name column.
+    Loader {
+        active: keyState.animated
+        visible: active
+        Layout.fillWidth: true
+        Layout.leftMargin: line.panel.settingLabelColumnWidth + Studio.SettingStyle.columnGap - Kirigami.Units.smallSpacing
+        Layout.rightMargin: Studio.SettingStyle.keyColumnWidth + (line.hasFormulaColumn ? Studio.SettingStyle.formulaColumnWidth : 0) + Studio.SettingStyle.columnGap
+        sourceComponent: KeyNavigator { rowKeys: keyState }
+    }
+}

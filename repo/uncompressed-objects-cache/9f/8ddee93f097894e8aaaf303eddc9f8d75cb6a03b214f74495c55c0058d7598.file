@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+
+// What makes an element interactive, as the sections that come after its own
+// settings: a Canvas's variables, then its behaviors, then its interactions.
+ColumnLayout {
+    id: logic
+
+    required property var manager
+    // The element.
+    required property var node
+    // The rule to show, asked for by the sidebar; -1 for none.
+    property int reveal: -1
+    // Open or shut as the user left each, by `variables`, `behaviors` and `rules`; absent until they do.
+    property var choices: ({})
+    // The rule asked for is on show, as this item.
+    signal revealed(Item row)
+    // A section ("variables", "behaviors" or "rules") was opened or closed.
+    signal expandChosen(string part, bool open)
+
+    spacing: 0
+
+    Studio.NodePage {
+        id: logicPage
+        manager: logic.manager
+        node: logic.node
+    }
+
+    // The page's variables belong to the page.
+    Loader {
+        Layout.fillWidth: true
+        active: logicPage.page === logic.node
+        visible: active
+        sourceComponent: VariablesSection {
+            manager: logic.manager
+            page: logic.node
+            choice: logic.choices.variables
+            onToggleExpanded: logic.expandChosen("variables", !expanded)
+        }
+    }
+    BehaviorsSection {
+        Layout.fillWidth: true
+        manager: logic.manager
+        node: logic.node
+        choice: logic.choices.behaviors
+        onToggleExpanded: logic.expandChosen("behaviors", !expanded)
+    }
+    InteractionsSection {
+        Layout.fillWidth: true
+        manager: logic.manager
+        node: logic.node
+        reveal: logic.reveal
+        choice: logic.choices.rules
+        onToggleExpanded: logic.expandChosen("rules", !expanded)
+        onRevealed: (row) => logic.revealed(row)
+    }
+}

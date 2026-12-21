@@ -1,0 +1,421 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Camera
+ * @description Films the 3D objects wired into it.
+ * @keywords viewport lens fov perspective
+ * @typedef {BaseGroup} Camera3D
+ * @category 3D
+ * @icon camera-photo
+ * @weight 100
+ * @param {list<Object3D>} targets - Objects
+ * @param {number} width - Picture width
+ * @param {number} height - Picture height
+ * @param {combobox<Perspective,Orthographic>} projection - Projection
+ * @param {slider<1,120>} fieldOfView - Field of view
+ * @param {number} distance - Distance
+ * @param {number} orbitX - Orbit X
+ * @param {number} orbitY - Orbit Y
+ * @param {number} centreX - Orbit center X
+ * @param {number} centreY - Orbit center Y, up
+ * @param {number} centreZ - Orbit center Z
+ * @param {color} background - Background
+ * @param {bool} depthOfField - Depth of field
+ * @param {number} focusDistance - Focus distance
+ * @param {slider<0,5>} focusBlur - Focus blur
+ */
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick3D
+import QtQuick3D.AssetUtils
+import Studio as Studio
+
+Studio.BaseGroup {
+    id: root
+
+    // One picture on a surface, slid and tiled by whatever the surface says.
+    component Map: Texture {
+        required property var item
+        required property var uv
+        sourceItem: item
+        scaleU: uv.scaleU
+        scaleV: uv.scaleV
+        positionU: uv.offsetU
+        positionV: uv.offsetV
+        rotationUV: uv.turn
+        tilingModeHorizontal: Texture.Repeat
+        tilingModeVertical: Texture.Repeat
+    }
+
+    onTargetsChanged: {
+        for (let i = 0; i < root.targets.length; ++i)
+            if (root.targets[i]) root.targets[i].consumer = root
+    }
+
+    // How much finer than its declared size this picture is drawn, which is
+    // what a texture on a surface inside it renders itself at.
+    readonly property real density: Math.max(1, textureWidth / Math.max(1, width))
+
+    // A picture of a declared size, never a box round the objects inside it.
+    x: 0
+    y: 0
+    width: 1280
+    height: 720
+    // Lit and drawn at the working precision, so a lit falloff does not band once graded.
+    bitDepth: Math.max(childBitDepth, Studio.RenderPrecision.effectDepth)
+
+    property string projection: "Perspective"
+    property real fieldOfView: 45
+
+    // The camera hangs `distance` out from the orbit centre and swings around it.
+    property real distance: 900
+    property real orbitX: -15
+    property real orbitY: 25
+    property real centreX: 0
+    property real centreY: 0
+    property real centreZ: 0
+
+    property color background: "transparent"
+
+    // Sharp at `focusDistance` in front of the lens and blurred away from it,
+    // up to `focusBlur` percent of the picture's height far behind.
+    property bool depthOfField: false
+    property real focusDistance: 900
+    property real focusBlur: 1
+
+    // A world wired in lays its own backdrop.
+    readonly property var unusedSettings: (root.depthOfField ? [] : ["focusDistance", "focusBlur"])
+        .concat(root.projection === "Orthographic" ? ["fieldOfView"] : [])
+        .concat(root.world ? ["background"] : [])
+
+    // Everything `pick` finds across the targets, flattened into one list.
+    function gather(pick) {
+        return Array.from(root.targets).reduce((all, o) => o && root.shows(o) ? all.concat(pick(o)) : all, [])
+    }
+
+    // A glow map with no glow colour glows as it is, and a metalness map on a
+    // surface with no metal in it is as metal as the picture is bright: Quick3D
+    // multiplies a map by the value it is given.
+    readonly property var shapes: gather(o => o.shapes).map(s =>
+        Object.assign({}, s, { emissive: s.emissiveMap && s.emissive.length() === 0 ? Qt.vector3d(1, 1, 1) : s.emissive,
+                               metalness: s.metalnessMap && s.metalness === 0 ? 1 : s.metalness }))
+
+    // A built mesh and a model loaded from a file are different Quick3D types.
+    readonly property var meshes: root.shapes.filter(s => String(s.source) === "")
+    readonly property var imports: root.shapes.filter(s => String(s.source) !== "")
+    readonly property var lights: gather(o => o.lights)
+
+    // What a 3D Environment wired in has decided, if one is.
+    readonly property var world: Array.from(root.targets).reduce((w, o) => w || (o ? o.world : null), null)
+    // The sky the scene is lit by: the world's own, or a soft studio one.
+    readonly property bool ownSky: root.world ? String(root.world.sky) !== "" : false
+    readonly property url sky: root.ownSky ? root.world.sky : "qrc:/libstudio/3D/sky/studio.hdr"
+    readonly property bool sorted: root.world ? root.world.sorted : false
+    // The tonemap and antialiasing by name; anything unknown renders filmic, or with none.
+    readonly property var tonemaps: ({ "Linear": SceneEnvironment.TonemapModeLinear, "None": SceneEnvironment.TonemapModeNone,
+        "Filmic": SceneEnvironment.TonemapModeFilmic, "ACES": SceneEnvironment.TonemapModeAces,
+        "Hejl Dawson": SceneEnvironment.TonemapModeHejlDawson })
+    readonly property var antialiasings: ({ "MSAA": SceneEnvironment.MSAA, "SSAA": SceneEnvironment.SSAA })
+
+    readonly property int backdrop: !root.world ? (root.background.a > 0 ? SceneEnvironment.Color : SceneEnvironment.Transparent)
+        : root.world.background === "Sky" ? SceneEnvironment.SkyBox
+        : root.world.background === "Color" ? SceneEnvironment.Color
+        : SceneEnvironment.Transparent
+    readonly property color backdropColor: root.world ? root.world.color : root.background
+    readonly property int tonemap: !root.world ? SceneEnvironment.TonemapModeLinear
+        : root.tonemaps[root.world.tonemap] ?? SceneEnvironment.TonemapModeHejlDawson
+
+    // Whether the picture goes through the lens; with nothing for it to do it
+    // is drawn exactly as the scene leaves it.
+    readonly property bool glowing: root.world ? root.world.glow : false
+    readonly property real exposure: root.world ? root.world.exposure : 0
+    readonly property bool lensUsed: root.depthOfField || root.glowing || root.exposure !== 0
+
+    function lit(kind) { return root.lights.filter(l => l.kind === kind) }
+
+    // How the lens is turned, which is what a thing facing the camera is turned by.
+    readonly property quaternion turn: Studio.Placement3D.turn(Qt.vector3d(root.orbitX, root.orbitY, 0))
+    function turnOf(item) { return item.facing ? root.turn.times(item.faceRot) : item.rot }
+
+    // Which object was drawn at this pixel, or the camera itself over the backdrop.
+    function getTargetFromPoint(px, py) {
+        if (px < 0 || py < 0 || px >= width || py >= height) return null
+        let put = root.pickAt(px, py).originId
+        if (!put) return root
+        return Array.from(root.targets).find(t => t && t.shapes.some(m => m.originId === put)) ?? root
+    }
+
+    // Between scene points and this picture's own pixels; `project`'s z and
+    // `unproject`'s `depth` are how far in front of the camera a point is.
+    function project(scenePos) { return view.mapFrom3DScene(scenePos) }
+    function unproject(px, py, depth) { return view.mapTo3DScene(Qt.vector3d(px, py, depth)) }
+    // How far in front of the lens a scene point is along its axis, which is what focus is measured in.
+    function depthOf(scenePos) { return scenePos.minus(view.camera.scenePosition).dotProduct(view.camera.forward) }
+
+    // The record a drawn mesh was made from; a loaded model's meshes are the loader's children.
+    function recordOf(node) {
+        while (node && node.modelData === undefined) node = node.parent
+        return node ? node.modelData : null
+    }
+
+    // What is drawn at one pixel: the originId of the node that put it there
+    // (0 for nothing) and where in the scene its surface is.
+    function pickAt(px, py) {
+        let hit = view.pick(px, py)
+        let put = root.recordOf(hit.objectHit)?.originId ?? 0
+        return { originId: put, scenePos: hit.scenePosition, distance: hit.distance }
+    }
+
+    View3D {
+        id: view
+        anchors.fill: parent
+        renderFormat: root.bitDepth > 16 ? ShaderEffectSource.RGBA32F : root.bitDepth > 8 ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
+        camera: root.projection === "Orthographic" ? flat : lens
+
+        environment: SceneEnvironment {
+            clearColor: root.backdropColor
+            // The lens lays a colour backdrop and tones the picture itself.
+            backgroundMode: root.lensUsed && root.backdrop === SceneEnvironment.Color ? SceneEnvironment.Transparent : root.backdrop
+
+            lightProbe: dome
+            probeExposure: root.world ? root.world.skyBrightness : 1
+            probeOrientation: root.world ? root.world.skyRotation : Qt.vector3d(0, 0, 0)
+            skyboxBlurAmount: root.world ? root.world.skyBlur : 0
+
+            tonemapMode: root.lensUsed ? SceneEnvironment.TonemapModeNone : root.tonemap
+
+            aoEnabled: root.world ? root.world.occlusion > 0 : false
+            aoStrength: root.world ? root.world.occlusion : 0
+            aoDistance: root.world ? root.world.occlusionRange : 50
+
+            // Through the flat lens Quick3D's weighted blending draws nothing
+            // at all, so there what is see-through is ordered as with Fast.
+            oitMethod: root.sorted && root.projection !== "Orthographic" ? SceneEnvironment.OITWeightedBlended : SceneEnvironment.OITNone
+
+            antialiasingMode: !root.world ? SceneEnvironment.MSAA
+                            : root.antialiasings[root.world.antialiasing] ?? SceneEnvironment.NoAA
+
+            effects: root.lensUsed ? [optics] : []
+
+            fog: Fog {
+                enabled: root.world ? root.world.fog : false
+                color: root.world ? root.world.fogColor : "white"
+                density: root.world ? root.world.fogDensity : 0
+                depthEnabled: true
+            }
+        }
+
+        Studio.Lens3D {
+            id: optics
+            gain: Math.pow(2, root.exposure)
+            tonemap: root.tonemap
+            backdrop: {
+                if (root.backdrop !== SceneEnvironment.Color) return Qt.vector4d(0, 0, 0, 0)
+                let c = Studio.ColorMath.linearRgb(root.backdropColor).times(root.backdropColor.a)
+                return Qt.vector4d(c.x, c.y, c.z, root.backdropColor.a)
+            }
+            focusing: root.depthOfField
+            focusDistance: root.focusDistance
+            blurAmount: root.focusBlur
+            orthographic: root.projection === "Orthographic" ? 1 : 0
+            glowing: root.glowing
+            strength: root.world ? root.world.glowStrength : 1
+            threshold: root.world ? root.world.glowThreshold : 1
+            spread: root.world ? root.world.glowSpread : 0.7
+        }
+
+        // The sky: both the backdrop and what lights the scene.
+        Texture {
+            id: dome
+            source: root.sky
+            mappingMode: Texture.LightProbe
+        }
+
+        Node {
+            position: Qt.vector3d(root.centreX, root.centreY, root.centreZ)
+            eulerRotation: Qt.vector3d(root.orbitX, root.orbitY, 0)
+            PerspectiveCamera {
+                id: lens
+                z: root.distance
+                clipNear: Math.max(1, root.distance / 100)
+                clipFar: Math.max(100, root.distance * 100)
+                fieldOfViewOrientation: PerspectiveCamera.Vertical
+                fieldOfView: root.fieldOfView
+            }
+
+            // A scene with no light and no sky of its own is also lit from over
+            // the lens's shoulder, the studio sky filling in its shadows.
+            DirectionalLight {
+                visible: root.lights.length === 0 && !root.ownSky
+                eulerRotation: Qt.vector3d(-30, -25, 0)
+                brightness: 0.8
+            }
+
+            // Framed like the other lens: as much of the scene across the
+            // orbit centre, so standing further off shows more of it and
+            // changing the projection keeps the framing.
+            OrthographicCamera {
+                id: flat
+                readonly property real zoom: root.height / Math.max(1, 2 * root.distance * Math.tan(root.fieldOfView * Math.PI / 360))
+                z: root.distance
+                clipNear: 1
+                clipFar: Math.max(100, root.distance * 100)
+                horizontalMagnification: flat.zoom
+                verticalMagnification: flat.zoom
+            }
+        }
+
+        // A model per slot rather than per record: a move rewrites the records,
+        // and a model rebuilt for each would drop the built geometry it shares.
+        Repeater3D {
+            model: root.meshes.length
+            delegate: Model {
+                id: mesh
+                required property int index
+                property var modelData: root.meshes[mesh.index]
+                Binding on modelData {
+                    when: mesh.index < root.meshes.length
+                    value: root.meshes[mesh.index]
+                    restoreMode: Binding.RestoreNone
+                }
+                source: mesh.modelData.mesh
+                geometry: mesh.modelData.geometry
+                pickable: true
+                position: mesh.modelData.pos
+                rotation: root.turnOf(mesh.modelData)
+                scale: mesh.modelData.meshScale.times(mesh.modelData.scale)
+
+                property Texture colourMap: Map { item: mesh.modelData.texture; uv: mesh.modelData.uv }
+                property Texture bumpMap: Map { item: mesh.modelData.normalMap; uv: mesh.modelData.uv }
+                property Texture roughMap: Map { item: mesh.modelData.roughnessMap; uv: mesh.modelData.uv }
+                property Texture metalMap: Map { item: mesh.modelData.metalnessMap; uv: mesh.modelData.uv }
+                property Texture glowMap: Map { item: mesh.modelData.emissiveMap; uv: mesh.modelData.uv }
+                property Texture holeMap: Map { item: mesh.modelData.opacityMap; uv: mesh.modelData.uv }
+                property Texture shadeMap: Map { item: mesh.modelData.occlusionMap; uv: mesh.modelData.uv }
+
+                // A card showing a picture or one with holes in it can be see-through
+                // anywhere and has soft edges, so it blends; everything else is drawn
+                // solid, which also puts it in what glass sees through.
+                readonly property bool blends: mesh.modelData.flat
+                    && (mesh.modelData.texture !== null || mesh.modelData.opacityMap !== null || paint.baseColor.a < 1)
+
+                materials: PrincipledMaterial {
+                    id: paint
+                    baseColor: mesh.modelData.color
+                    baseColorMap: mesh.modelData.texture ? mesh.colourMap : null
+                    normalMap: mesh.modelData.normalMap ? mesh.bumpMap : null
+                    roughnessMap: mesh.modelData.roughnessMap ? mesh.roughMap : null
+                    metalnessMap: mesh.modelData.metalnessMap ? mesh.metalMap : null
+                    emissiveMap: mesh.modelData.emissiveMap ? mesh.glowMap : null
+                    opacityMap: mesh.modelData.opacityMap ? mesh.holeMap : null
+                    occlusionMap: mesh.modelData.occlusionMap ? mesh.shadeMap : null
+                    roughness: mesh.modelData.roughness
+                    metalness: mesh.modelData.metalness
+                    emissiveFactor: mesh.modelData.emissive
+                    opacity: mesh.modelData.opacity
+                    clearcoatAmount: mesh.modelData.clearcoat
+                    transmissionFactor: mesh.modelData.transmission
+                    indexOfRefraction: mesh.modelData.ior
+                    lighting: mesh.modelData.unlit ? PrincipledMaterial.NoLighting
+                                                   : PrincipledMaterial.FragmentLighting
+                    cullMode: Material.NoCulling
+                    // Blend drops the depth writes a closed solid needs, or it
+                    // shows its far faces through its near ones.
+                    alphaMode: mesh.blends ? PrincipledMaterial.Blend : PrincipledMaterial.Mask
+                    // A blending card still hides what is behind it where it is
+                    // solid, whichever is drawn first: its solid part leaves depth
+                    // ahead of the blending pass, the rest blends over.
+                    depthDrawMode: mesh.blends ? Material.OpaquePrePassDepthDraw : Material.OpaqueOnlyDepthDraw
+                }
+            }
+        }
+
+        // Per slot too, so moving a model does not load its file again.
+        Repeater3D {
+            model: root.imports.length
+            delegate: RuntimeLoader {
+                id: imported
+                required property int index
+                property var modelData: root.imports[imported.index]
+                Binding on modelData {
+                    when: imported.index < root.imports.length
+                    value: root.imports[imported.index]
+                    restoreMode: Binding.RestoreNone
+                }
+                source: modelData.source
+                position: modelData.pos
+                rotation: root.turnOf(modelData)
+                scale: Qt.vector3d(modelData.scale, modelData.scale, modelData.scale)
+
+                // The file's own materials with the surfaces laid over them, and
+                // what loading it came to, told back to the node that asked.
+                readonly property var surfaces: modelData.surfaces ?? []
+                function restyle() {
+                    if (imported.status === RuntimeLoader.Success) Studio.ModelMaterials.restyle(imported, imported.surfaces)
+                    Studio.ModelMaterials.report(modelData.originId, String(modelData.source), imported)
+                }
+                onSurfacesChanged: restyle()
+                onStatusChanged: restyle()
+            }
+        }
+
+        // One repeater per kind, as a delegate has to be one type.
+        Repeater3D {
+            model: root.lit("Directional")
+            delegate: DirectionalLight {
+                required property var modelData
+                position: modelData.pos
+                rotation: root.turnOf(modelData)
+                color: modelData.color
+                brightness: modelData.brightness
+                ambientColor: modelData.fill
+                castsShadow: modelData.castsShadow
+                shadowFactor: modelData.shadowStrength
+                shadowBias: modelData.shadowBias
+                shadowMapQuality: Light.ShadowMapQualityHigh
+                pcfFactor: modelData.shadowSoftness
+            }
+        }
+
+        Repeater3D {
+            model: root.lit("Point")
+            delegate: PointLight {
+                required property var modelData
+                position: modelData.pos
+                rotation: root.turnOf(modelData)
+                color: modelData.color
+                brightness: modelData.brightness
+                ambientColor: modelData.fill
+                castsShadow: modelData.castsShadow
+                shadowFactor: modelData.shadowStrength
+                shadowBias: modelData.shadowBias
+                shadowMapQuality: Light.ShadowMapQualityHigh
+                pcfFactor: modelData.shadowSoftness
+                quadraticFade: modelData.falloff
+                linearFade: 0
+            }
+        }
+
+        Repeater3D {
+            model: root.lit("Spot")
+            delegate: SpotLight {
+                required property var modelData
+                position: modelData.pos
+                rotation: root.turnOf(modelData)
+                color: modelData.color
+                brightness: modelData.brightness
+                ambientColor: modelData.fill
+                castsShadow: modelData.castsShadow
+                shadowFactor: modelData.shadowStrength
+                shadowBias: modelData.shadowBias
+                shadowMapQuality: Light.ShadowMapQualityHigh
+                pcfFactor: modelData.shadowSoftness
+                quadraticFade: modelData.falloff
+                linearFade: 0
+                coneAngle: modelData.coneAngle
+                innerConeAngle: modelData.innerCone
+            }
+        }
+    }
+}

@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name White Noise
+ * @description Per-pixel static, like television snow.
+ * @keywords static snow tv
+ * @typedef {TexturePattern} WhiteNoise
+ * @category Multimedia
+ * @icon filmgrain
+ * @weight 66
+ * @group Texture
+ * @param {color} colorA - First color
+ * @param {color} colorB - Second color
+ * @param {number} grainSize - Grain size
+ * @param {number} seed - Seed
+ * @param {slider<0,10>} animationSpeed - Speed
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.TexturePattern {
+    id: root
+
+    property string colorA: "white"
+    property string colorB: "black"
+    property real grainSize: 1
+    property real seed: 0
+
+    readonly property int frame: Math.floor(root.patternSeconds * 24)
+
+    Studio.TexturePattern.Frame {
+
+        property color colorA: root.colorA
+        property color colorB: root.colorB
+        property real grainSize: Math.max(1, root.grainSize)
+        property real frame: root.frame
+        property real seed: root.seed
+
+        vertexShader: "qrc:/shaders/tex_hash.vert.qsb"
+        fragmentShader: "qrc:/shaders/tex_whitenoise.frag.qsb"
+    }
+}

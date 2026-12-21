@@ -1,0 +1,242 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// The application's settings, which are only ever about this computer:
+// searchable categories on the left, the chosen one's form cards on the right.
+Kirigami.AbstractApplicationWindow {
+    id: root
+
+    property string current: "general"
+    // Restart Now in the message about settings that wait for one.
+    signal restartRequested()
+    // Quit, from here as from the main window: asked about there.
+    signal quitRequested()
+    property alias searchText: search.text
+    Studio.WindowContext.search: search.text
+
+    readonly property var categories: [
+        { id: "general", icon: "configure", name: i18n("General"), page: generalPage,
+          keywords: i18n("startup starts welcome screen reopen last project empty autosave save backup recovery new frame rate fps video size resolution still length photo title duration appearance color scheme theme dark light timeline ripple delete trim lanes tracks shift sync") },
+        { id: "performance", icon: "speedometer", name: i18n("Performance"), page: performancePage,
+          keywords: i18n("gpu graphics card opengl depth estimation relight engines precision bit float banding hardware decoding vaapi va-api nvdec vulkan cache") },
+        { id: "cache", icon: "folder-temp", name: i18n("Media & cache"), page: cachePage,
+          keywords: i18n("disk cache location folder used size clear thumbnails pictures of projects proxies proxy footage image sequence numbered frames rate whisper models auto subtitles captions speech download delete") },
+        { id: "plugins", icon: "plugins", name: i18n("Node plugins"), page: pluginsPage,
+          keywords: i18n("plugins nodes load folder installed") },
+        { id: "shortcuts", icon: "configure-shortcuts", name: i18n("Shortcuts"), page: shortcutsPage,
+          keywords: i18n("keyboard keys shortcuts") + " " + Studio.Keymap.contexts.map(c => c.title + " " + c.actions.map(a => a.name).join(" ")).join(" ") },
+        { id: "safety", icon: "security-medium-symbolic", name: i18n("Safety"), page: safetyPage,
+          keywords: i18n("safe mode trust all scripts trusted projects folders from elsewhere") },
+    ]
+    // Whether the Shortcuts page lists an action for `query`, by the rule its own
+    // list is narrowed by: "ctrl+o" finds Open, "ctrl" no key. Apart from the
+    // categories, whose page would be made again whenever a key is changed on it.
+    function findsShortcut(query) {
+        return Studio.Keymap.custom.overrides !== null && Studio.Keymap.contexts.some(c => c.actions.some(a => Studio.Keymap.found(a.id, query)))
+    }
+    readonly property var shownCategories: {
+        let q = search.text.trim().toLowerCase()
+        if (q === "") return root.categories
+        return root.categories.filter(c => c.name.toLowerCase().includes(q) || c.keywords.toLowerCase().includes(q)
+                                           || c.id === "shortcuts" && root.findsShortcut(q))
+    }
+    readonly property var currentCategory: root.categories.find(c => c.id === root.current) ?? root.categories[0]
+
+    // Shows the window on `category`, or on the one it last showed.
+    function showCategory(category) {
+        if (category !== "") root.current = category
+        root.show()
+        root.raise()
+        root.requestActivate()
+    }
+
+    // Opened again, it shows every setting, not a search from before that may find none.
+    onVisibleChanged: if (!visible) search.text = ""
+
+    title: i18nc("@title:window", "Settings — Plasma Studio")
+    // Its designed size, or what the screen has room for.
+    width: Screen.desktopAvailableWidth > 0 ? Math.min(1100, Math.round(Screen.desktopAvailableWidth * 0.9)) : 1100
+    height: Screen.desktopAvailableHeight > 0 ? Math.min(760, Math.round(Screen.desktopAvailableHeight * 0.9)) : 760
+    minimumWidth: Kirigami.Units.gridUnit * 40
+    minimumHeight: Kirigami.Units.gridUnit * 25
+
+    onShownCategoriesChanged: {
+        if (root.shownCategories.length > 0 && !root.shownCategories.some(c => c.id === root.current))
+            root.current = root.shownCategories[0].id
+    }
+
+    Shortcut {
+        sequences: Studio.Keymap.keys("settings.close")
+        onActivated: root.close()
+    }
+    Shortcut {
+        sequences: Studio.Keymap.keys("app.quit")
+        onActivated: root.quitRequested()
+    }
+    // Kirigami's own, on Ctrl+Q whatever the Keymap says, closed only this window.
+    Component.onCompleted: root.quitAction.enabled = false
+    Shortcut {
+        sequences: Studio.Keymap.keys("settings.search")
+        onActivated: search.forceActiveFocus()
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: Kirigami.Theme.backgroundColor
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        Rectangle {
+            Layout.fillHeight: true
+            // A small window gives the page the room.
+            Layout.preferredWidth: Math.min(260, Math.round(root.width * 0.3))
+            Kirigami.Theme.colorSet: Kirigami.Theme.View
+            Kirigami.Theme.inherit: false
+            color: Kirigami.Theme.backgroundColor
+
+            Rectangle {
+                anchors.right: parent.right
+                width: 1
+                height: parent.height
+                color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.16)
+            }
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.topMargin: 12
+                anchors.leftMargin: 8
+                anchors.rightMargin: 9
+                spacing: 2
+
+                Kirigami.SearchField {
+                    id: search
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 4
+                    Layout.rightMargin: 4
+                    Layout.bottomMargin: 10
+                    placeholderText: i18n("Search settings")
+                    objectName: "settingsSearch"
+                    focusSequence: ""
+                    Keys.onDownPressed: categoryList.forceActiveFocus()
+                    // Escape empties a search before it closes the window, which took it first.
+                    Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape && search.text !== ""
+                    Keys.onEscapePressed: (event) => { if (search.text !== "") search.text = ""; else event.accepted = false }
+                    onAccepted: if (root.shownCategories.length > 0) root.current = root.shownCategories[0].id
+                }
+
+                ListView {
+                    id: categoryList
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    model: root.shownCategories
+                    // The delegates keep their own gap, as Breeze insets their highlight.
+                    spacing: 0
+                    clip: true
+                    currentIndex: root.shownCategories.findIndex(c => c.id === root.current)
+                    keyNavigationEnabled: true
+                    onCurrentIndexChanged: if (currentIndex >= 0) root.current = root.shownCategories[currentIndex].id
+
+                    add: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration; easing.type: Studio.Motion.enter } }
+                    displaced: Transition { NumberAnimation { properties: "y"; duration: Kirigami.Units.longDuration; easing.type: Studio.Motion.enter } }
+
+                    delegate: ItemDelegate {
+                        required property var modelData
+                        required property int index
+                        width: ListView.view.width
+                        implicitHeight: 36
+                        // org.kde.desktop's ItemDelegate draws its text as it is, "&" and all:
+                        // an "&&" would show doubled.
+                        text: modelData.name
+                        icon.name: modelData.icon
+                        // Small, as in the mockup's list: at this size the category icons are outlines.
+                        icon.width: Kirigami.Units.iconSizes.small
+                        icon.height: Kirigami.Units.iconSizes.small
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.02
+                        highlighted: root.current === modelData.id
+                        onClicked: root.current = modelData.id
+                    }
+                }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
+            Loader {
+                id: pageLoader
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                sourceComponent: root.currentCategory.page
+                visible: root.shownCategories.length > 0
+                opacity: status === Loader.Ready ? 1 : 0
+                onSourceComponentChanged: fade.restart()
+                Connections {
+                    target: pageLoader.item
+                    ignoreUnknownSignals: true
+                    function onDefaultsRestored() {
+                        pageLoader.active = false
+                        pageLoader.active = true
+                    }
+                }
+                NumberAnimation { id: fade; target: pageLoader; property: "opacity"; from: 0.4; to: 1; duration: Kirigami.Units.longDuration; easing.type: Studio.Motion.enter }
+            }
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: root.shownCategories.length === 0
+                Kirigami.PlaceholderMessage {
+                    anchors.centerIn: parent
+                    width: parent.width - Kirigami.Units.gridUnit * 8
+                    icon.name: "search"
+                    text: i18n("No setting matches “%1”", search.text.trim())
+                }
+            }
+
+            // Under the page: it shows as a setting is changed, and over the page it pushed
+            // that setting, and everything else, down from under the pointer.
+            // It names what waits, as the page it was changed on may no longer be on show.
+            Kirigami.InlineMessage {
+                objectName: "restartMessage"
+                readonly property var waiting: [
+                    Studio.AppSettings.colorSchemeWaits ? i18n("Color scheme") : "",
+                    Studio.AppSettings.gpuWaits ? i18n("GPU") : "",
+                    Studio.DepthModels.restartNeeded ? i18n("Depth engines") : "",
+                ].filter(name => name !== "")
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                visible: waiting.length > 0
+                position: Kirigami.InlineMessage.Position.Footer
+                type: Kirigami.MessageType.Information
+                text: i18nc("@info %1 is a list of settings", "Applies after a restart: %1",
+                            waiting.join(i18nc("@info separator of the settings in a list", ", ")))
+                showCloseButton: true
+                actions: [Kirigami.Action {
+                    objectName: "restartNow"
+                    text: i18n("Restart Now")
+                    icon.name: "system-reboot"
+                    tooltip: i18n("Close Plasma Studio, asking about unsaved changes, and open it again with the same projects")
+                    onTriggered: root.restartRequested()
+                }]
+            }
+        }
+    }
+
+    Component { id: generalPage; GeneralSettings {} }
+    Component { id: performancePage; PerformanceSettings {} }
+    Component { id: cachePage; CacheSettings {} }
+    Component { id: pluginsPage; PluginSettings {} }
+    Component { id: shortcutsPage; ShortcutSettings { filter: search.text } }
+    Component { id: safetyPage; SafetySettings {} }
+}

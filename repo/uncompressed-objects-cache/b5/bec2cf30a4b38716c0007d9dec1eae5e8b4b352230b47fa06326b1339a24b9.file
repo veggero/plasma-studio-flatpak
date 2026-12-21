@@ -1,0 +1,76 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What the preview says with nothing to show. An empty document is a place
+// to drop media, a page made around the first thing that lands; a document
+// with nodes but none shown says how to show one; a node shown that is
+// still waiting for its file asks for it.
+Item {
+    id: root
+
+    // Whether the document holds any node at all.
+    property bool documentEmpty: true
+    // The node shown, when it reads a file it has not been given yet.
+    property var waitingNode: null
+    // Something is being dragged over the preview.
+    property bool dragging: false
+
+    signal addNodeRequested()
+    signal showNodesRequested()
+    signal fileRequested(var node)
+
+    readonly property bool dropField: root.documentEmpty && !root.waitingNode
+    // The kind of file the waiting node reads, as the desktop draws it.
+    readonly property string fileIcon: ({ Audio: "audio-x-generic", Video: "video-x-generic", Image: "image-x-generic",
+                                          RawImage: "image-x-generic", Subtitles: "text-x-generic" })
+                                       [root.waitingNode ? Studio.JSDocParser.getComponentName(root.waitingNode) : ""] ?? "document-open"
+    readonly property color dashColor: root.dragging ? Kirigami.Theme.highlightColor
+        : Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.3)
+
+    // A page-shaped field, dashed like the outline of somewhere something can go.
+    Item {
+        id: field
+        anchors.centerIn: parent
+        width: Math.min(parent.width - Kirigami.Units.gridUnit * 4, Kirigami.Units.gridUnit * 30)
+        height: Math.min(parent.height - Kirigami.Units.gridUnit * 4, width * 9 / 16)
+        visible: root.dropField
+        scale: root.dragging ? 1.02 : 1
+        Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Kirigami.Units.cornerRadius * 2
+            color: Kirigami.Theme.highlightColor
+            opacity: root.dragging ? 0.12 : 0
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+        Studio.DashedFrame {
+            anchors.fill: parent
+            radius: Kirigami.Units.cornerRadius * 2
+            strokeColor: root.dashColor
+        }
+    }
+
+    Kirigami.PlaceholderMessage {
+        objectName: "previewEmpty"
+        anchors.centerIn: parent
+        width: root.dropField ? field.width - Kirigami.Units.gridUnit * 2 : Math.min(parent.width - Kirigami.Units.largeSpacing * 4, Kirigami.Units.gridUnit * 26)
+        icon.name: root.waitingNode ? root.fileIcon : root.documentEmpty ? "document-import" : "view-preview"
+        text: root.waitingNode ? i18nc("@info %1 is a node", "%1 has no file", root.waitingNode.name)
+            : root.documentEmpty ? (root.dragging ? i18n("Release to add it") : i18n("Drop media here"))
+            : i18n("Nothing is shown")
+        helpfulAction: Kirigami.Action {
+            icon.name: root.waitingNode ? "document-open" : root.documentEmpty ? "list-add" : "distribute-graph-directed"
+            text: root.waitingNode ? i18n("Choose file…") : root.documentEmpty ? i18n("Add node") : i18n("Show nodes")
+            onTriggered: root.waitingNode ? root.fileRequested(root.waitingNode)
+                       : root.documentEmpty ? root.addNodeRequested() : root.showNodesRequested()
+        }
+    }
+}

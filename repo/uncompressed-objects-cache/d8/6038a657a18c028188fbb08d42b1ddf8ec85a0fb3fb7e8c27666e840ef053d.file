@@ -1,0 +1,118 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// What snapping lines things up with: one checkbox per kind of target, and
+// how near the pointer has to come. Opens above the view chip, from its corner.
+Popup {
+    id: pop
+
+    required property SnapPreferences prefs
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    width: 250
+    padding: 6
+    modal: false
+    focus: true
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+    transformOrigin: Item.BottomRight
+
+    enter: Transition {
+        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+        NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+    }
+    exit: Transition {
+        NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration; easing.type: Easing.InCubic }
+        NumberAnimation { property: "scale"; to: 0.96; duration: Kirigami.Units.shortDuration; easing.type: Easing.InCubic }
+    }
+
+    background: Kirigami.ShadowedRectangle {
+        color: Kirigami.Theme.backgroundColor
+        radius: Kirigami.Units.cornerRadius + 4
+        shadow.size: 28
+        shadow.yOffset: 8
+        shadow.color: Qt.rgba(0, 0, 0, 0.2)
+        border.width: 1
+        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+    }
+
+    // [key on prefs, label]
+    readonly property var kinds: [
+        ["page", i18nc("@option:check snap to", "Page edges & center")],
+        ["guides", i18nc("@option:check snap to", "Guides")],
+        ["objectEdges", i18nc("@option:check snap to", "Object edges")],
+        ["objectCenters", i18nc("@option:check snap to", "Object centers")],
+        ["pathPoints", i18nc("@option:check snap to", "Path points")],
+        ["layoutCells", i18nc("@option:check snap to", "Layout cells")],
+        ["grid", i18nc("@option:check snap to", "Grid")],
+        ["wholePixels", i18nc("@option:check snap to", "Whole pixels")]
+    ]
+
+    contentItem: ColumnLayout {
+        spacing: 0
+
+        Label {
+            text: i18nc("@title snapping targets", "Snap to").toUpperCase()
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+            font.weight: Font.DemiBold
+            color: Kirigami.Theme.disabledTextColor
+            Layout.leftMargin: 8
+            Layout.topMargin: 6
+            Layout.bottomMargin: 4
+        }
+
+        Repeater {
+            model: pop.kinds
+            delegate: CheckBox {
+                required property var modelData
+                objectName: "snapTarget_" + modelData[0]
+                Layout.fillWidth: true
+                implicitHeight: 28
+                leftPadding: 8
+                // "&" shown, not taken for a mnemonic.
+                text: Studio.NodeStyle.menuText(modelData[1])
+                checked: pop.prefs[modelData[0]]
+                onToggled: pop.prefs[modelData[0]] = checked
+            }
+        }
+
+        Kirigami.Separator {
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            Layout.leftMargin: 2
+            Layout.rightMargin: 2
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            Layout.leftMargin: 6
+            Layout.rightMargin: 2
+            Layout.bottomMargin: 2
+            Label {
+                text: i18nc("@label:spinbox how near snapping pulls", "Distance")
+                Layout.fillWidth: true
+            }
+            Studio.UnitSpinBox {
+                objectName: "snapDistance"
+                from: 1
+                to: 40
+                value: pop.prefs.distance
+                Layout.preferredWidth: 96
+                withUnit: (number) => i18nc("@item:valuesuffix screen pixels", "%1 px", number)
+                onValueModified: pop.prefs.distance = value
+                ToolTip.text: i18n("Snap distance in screen pixels")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+    }
+}

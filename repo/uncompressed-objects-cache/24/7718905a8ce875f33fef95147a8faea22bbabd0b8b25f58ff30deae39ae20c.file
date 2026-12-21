@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Audio Only
+ * @description Keeps the sound and drops the picture.
+ * @keywords remove video picture
+ * @typedef {InheritElement} AudioOnly
+ * @category Audio Effects
+ * @icon audio-x-generic
+ * @weight 94
+ */
+import QtQuick
+import Studio
+
+// A wire out of a node's Audio socket: the graph folds it into the wire.
+InheritElement {
+    // No picture, own or passed up; the sound carries through untouched.
+    renderSource: null
+    // So none to wait for: the footage under it is never drawn, and a page
+    // waiting on it would wait for good.
+    pictureReady: true
+
+    // Nothing is drawn, so nothing is there to click.
+    function getTargetFromPoint(x, y) { return null }
+}

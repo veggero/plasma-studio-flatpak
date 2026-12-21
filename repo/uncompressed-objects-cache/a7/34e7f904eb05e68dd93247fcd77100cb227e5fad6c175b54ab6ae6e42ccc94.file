@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Image
+ * @description Loads a still image.
+ * @keywords picture photo still png jpg import logo
+ * @typedef {Element2D} Image
+ * @category Multimedia
+ * @icon image-x-generic
+ * @weight 95
+ * @param {path} source - File
+ * @param {bool} pixelated - Pixelated
+ * @param {widget} hdrSwitch - HDR
+ * @param {widget} turnControl - Turn
+ * @internal {int} turn - Turn
+ * @internal {bool} mirror - Mirror
+ */
+import QtQuick
+import Studio
+
+Element2D {
+    id: root
+
+    // A file that is missing or will not open stands in at its size when it was read, else a common one.
+    width: root.sourceMissing || root.loadError !== "" ? root._knownWidth || 1920 : image.width
+    height: root.sourceMissing || root.loadError !== "" ? root._knownHeight || 1080 : image.height
+    // Its size while its file could be read: gone since (a drive unplugged, its
+    // folder renamed), it keeps it rather than change shape on the page.
+    property int _knownWidth: 0
+    property int _knownHeight: 0
+    readonly property size _readSize: root.sourceMissing || root.loadError !== "" ? Qt.size(0, 0) : Qt.size(image.width, image.height)
+    on_ReadSizeChanged: if (root._readSize.width > 0 && root._readSize.height > 0) {
+        root._knownWidth = root._readSize.width
+        root._knownHeight = root._readSize.height
+    }
+    onSourceChanged: {
+        root._knownWidth = 0
+        root._knownHeight = 0
+    }
+    bitDepth: image.bitDepth
+    // The Color Space its file is tagged as, "Rec. 2100 PQ" or "Rec. 2100 HLG"
+    // (an HDR PNG); empty for SDR. Its pictures stay in it until a Color Space converts them.
+    readonly property string hdrSpace: image.mediaTransfer === "PQ" ? "Rec. 2100 PQ"
+                                     : image.mediaTransfer === "HLG" ? "Rec. 2100 HLG" : ""
+
+    property string source: ""
+    // Drawn larger than its file, each pixel stays a sharp block: for pixel art.
+    property bool pixelated: false
+    // A turn of its file's picture, for a file shot sideways or upside down:
+    // mirrored left to right when `mirror`, then turned `turn` degrees
+    // clockwise, after what the file itself says. Its size turns with it.
+    property int turn: 0
+    property bool mirror: false
+
+    // A file drawn in place of `source` while an export saves other photos with this edit; never saved.
+    property string standIn: ""
+    readonly property string resolvedSource: MediaResolver.generation >= 0 ? MediaResolver.resolve(root.standIn || root.source, root) : ""
+    readonly property bool sourceMissing: (root.standIn || root.source) !== "" && root.resolvedSource === ""
+    // Why its file, which is there, gives no picture: empty, damaged, not an image; empty while it shows.
+    readonly property string loadError: root.sourceMissing ? "" : image.readError
+    // The still photo it is, which an export takes the camera's EXIF from.
+    readonly property string photoFile: root.resolvedSource
+
+    ImageHelper {
+        id: image
+        source: root.resolvedSource
+        samplingSize: Qt.size(Math.round(root.textureWidth), Math.round(root.textureHeight))
+        exact: root.exactTextureSizing
+        pixelated: root.pixelated
+        // A stand-in is another photo, with an orientation of its own.
+        turn: root.standIn ? 0 : root.turn
+        mirror: root.standIn ? false : root.mirror
+        showing: root.onShow
+    }
+
+    MissingMedia {
+        objectName: "missingMedia"
+        anchors.fill: parent
+        source: root.source
+        visible: root.sourceMissing || root.loadError !== ""
+    }
+}

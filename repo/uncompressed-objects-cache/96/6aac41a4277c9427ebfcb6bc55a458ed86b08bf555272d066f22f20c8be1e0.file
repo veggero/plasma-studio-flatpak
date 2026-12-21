@@ -1,0 +1,121 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Over a document with Scenes: which scene is on air (and, in studio mode,
+// which is next), at the page's left, and the program's options at its right.
+// Short of room, the options keep only their icons, then the scenes only
+// their pills; the options never sit on the scene chip.
+Item {
+    id: chips
+
+    // The Scenes node the page shows, or null.
+    property var scenes: null
+    property var manager: null
+    // The page on screen, which the two chips line up with.
+    property rect page
+    property real insetTop: 0
+    // View options, as PlaybackView keeps them.
+    property var prefs: null
+    // The next scene is shown elsewhere (studio mode's own page), not named here.
+    property bool nextApart: false
+
+    anchors.fill: parent
+    readonly property bool shown: !!scenes
+    readonly property real chipY: Math.max(insetTop, page.y - live.height - Kirigami.Units.largeSpacing)
+    readonly property real rowHeight: live.height
+    // Where the row ends, for the chips that go under it; 0 while there is none.
+    readonly property real rowBottom: shown ? chipY + live.height : 0
+    Studio.WidthFit {
+        id: fit
+        levels: 2
+        needed: live.implicitWidth + options.implicitWidth + Kirigami.Units.largeSpacing * 3
+        available: chips.width
+    }
+    function nameOf(scene) { return scene ? (scene.name || Studio.JSDocParser.getNodeName(scene)) : "" }
+    readonly property var next: scenes && scenes.studioMode && !nextApart ? scenes.targets[scenes.previewScene] ?? null : null
+
+    CanvasChip {
+        id: live
+        objectName: "programChip"
+        shown: chips.shown
+        x: Math.max(Kirigami.Units.largeSpacing, chips.page.x)
+        y: chips.chipY
+        // As tall as the chip across from it, so the two read as one row.
+        height: Math.max(implicitHeight, options.implicitHeight)
+        leftPadding: Kirigami.Units.smallSpacing * 1.5
+        rightPadding: Kirigami.Units.smallSpacing * 2
+
+        contentItem: RowLayout {
+            spacing: Kirigami.Units.smallSpacing * 2
+            Studio.Pill {
+                text: i18nc("@info the scene being broadcast", "● PROGRAM")
+                tone: "negative"
+            }
+            Label {
+                visible: fit.level < 2
+                text: chips.nameOf(chips.scenes ? chips.scenes.target : null)
+                color: Kirigami.Theme.disabledTextColor
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.92
+            }
+            Studio.Pill {
+                visible: chips.next !== null
+                text: i18nc("@info the scene lined up to go on air", "NEXT")
+                tone: "highlight"
+            }
+            Label {
+                visible: chips.next !== null && fit.level < 2
+                text: chips.nameOf(chips.next)
+                color: Kirigami.Theme.disabledTextColor
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.92
+            }
+        }
+    }
+
+    CanvasChip {
+        id: options
+        objectName: "programOptionsChip"
+        shown: chips.shown
+        x: Math.max(live.x + live.width + Kirigami.Units.largeSpacing,
+                    Math.min(chips.width - width - Kirigami.Units.largeSpacing, chips.page.x + chips.page.width - width))
+        y: chips.chipY
+
+        contentItem: RowLayout {
+            spacing: 0
+            ToolButton {
+                icon.name: "view-preview"
+                text: i18nc("@action:button", "Studio mode")
+                display: fit.level > 0 ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+                checkable: true
+                checked: !!chips.scenes && chips.scenes.studioMode
+                onToggled: {
+                    chips.manager.setNodeProperty(chips.scenes, "studioMode", checked)
+                    // Next starts as the scene after the live one.
+                    if (checked && chips.scenes.previewScene < 0)
+                        chips.scenes.previewScene = (chips.scenes.activeScene + 1) % Math.max(1, chips.scenes.targets.length)
+                    checked = Qt.binding(() => !!chips.scenes && chips.scenes.studioMode)
+                }
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: (fit.level > 0 ? "<b>" + text + "</b><br>" : "") + i18n("Cue scenes before they go on air")
+            }
+            ToolButton {
+                icon.name: "view-visible"
+                text: i18nc("@action:button", "Show hidden sources")
+                display: fit.level > 0 ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+                checkable: true
+                checked: chips.prefs ? chips.prefs.showHiddenSources : true
+                onToggled: if (chips.prefs) chips.prefs.showHiddenSources = checked
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: (fit.level > 0 ? "<b>" + text + "</b><br>" : "") + i18n("Outline the sources a scene hides")
+            }
+        }
+    }
+}

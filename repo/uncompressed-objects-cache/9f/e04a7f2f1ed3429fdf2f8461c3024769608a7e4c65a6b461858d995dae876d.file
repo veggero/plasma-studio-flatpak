@@ -1,0 +1,25 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Opacity
+ * @description Makes the element partly transparent.
+ * @keywords transparency alpha fade
+ * @typedef {Effect} Opacity
+ * @category Graphical Effects
+ * @icon draw-opacity
+ * @weight 60
+ * @param {slider<0,1>} fade - Opacity
+ */
+import QtQuick
+import Studio
+
+Effect {
+    property real fade: 1
+    fragmentShader: "qrc:/shaders/opacity.frag.qsb"
+
+    // Fully faded out it draws nothing. Playing, a keyed fade-in is drawn from
+    // as far ahead as a group readies its next clip; an export waits for each frame.
+    readonly property var fadeTrack: animations.find(a => a && a.propertyName === "fade") ?? null
+    drawsTarget: bypassed || fade !== 0 || (!exactTextureSizing && fadeTrack !== null && !fadeTrack.zeroAhead)
+}

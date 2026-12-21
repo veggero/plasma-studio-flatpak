@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Cube
+ * @description A box in a 3D scene.
+ * @keywords box primitive
+ * @typedef {Shape3D} Cube3D
+ * @category 3D
+ * @icon shape-cuboid
+ * @group Shape
+ * @groupicon shape-cuboid
+ * @weight 70
+ */
+import Studio as Studio
+
+Studio.Shape3D {
+    builtin: "#Cube"
+}

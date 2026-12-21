@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Filter Curve EQ
+ * @description Shapes the tone with up to eight filter bands, over the sound's spectrum.
+ * @keywords eq frequency parametric bands
+ * @typedef {AudioEffect} AudioEqualizer
+ * @category Audio Effects
+ * @icon labplot-xy-fourier-filter-curve
+ * @weight 55
+ * @group Filter
+ * @groupicon dialog-filters
+ * @param {filtercurve} bands - Bands
+ */
+import Studio
+
+AudioEffect {
+    effectName: "equalizer"
+
+    // Type, frequency (Hz), gain (dB) and Q of each band; see helpers/audio/Equalizer.h.
+    property string bands: "hp 80 0 0.71; bell 400 0 1; bell 2500 0 1; hs 8000 0 0.71"
+}

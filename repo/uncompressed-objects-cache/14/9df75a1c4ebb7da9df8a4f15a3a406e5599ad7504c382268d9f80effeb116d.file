@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Sphere
+ * @description A ball in a 3D scene.
+ * @keywords ball globe primitive
+ * @typedef {Shape3D} Sphere3D
+ * @category 3D
+ * @icon draw-circle
+ * @group Shape
+ * @weight 69
+ */
+import Studio as Studio
+
+Studio.Shape3D {
+    geometry: Studio.RoundGeometry { kind: "Sphere" }
+}

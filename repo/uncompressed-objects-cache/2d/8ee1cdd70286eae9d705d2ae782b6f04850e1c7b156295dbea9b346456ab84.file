@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The combo box of the choice settings: shows `options[storedIndex]`, and
+// asks for fresh options each time it opens, for a set only known at runtime.
+// A trailing aside in brackets, "(X-Trans)", reads muted; so does `detail`
+// after the current option, with `iconName` before it.
+ComboBox {
+    id: combo
+    objectName: "optionsCombo"
+
+    required property var options
+    // What each option reads as; the options themselves by default.
+    property var displayOptions: combo.options
+    required property int storedIndex
+    property string iconName
+    property string detail
+    signal refresh()
+
+    // An option as its words and the aside after them.
+    function parts(option) {
+        let m = String(option).match(/^(.+) (\([^()]+\))$/)
+        return m ? [m[1], m[2]] : [String(option), ""]
+    }
+    readonly property var shown: combo.parts(combo.displayText)
+
+    Layout.fillWidth: true
+    font: Studio.SettingStyle.font
+    // As tall as the settings fields beside it.
+    implicitHeight: Studio.SettingStyle.fieldHeight
+    model: combo.displayOptions
+    displayText: combo.displayOptions[combo.storedIndex] || ""
+    currentIndex: combo.storedIndex
+    // A wheel over it scrolls the panel rather than change the choice.
+    wheelEnabled: false
+
+    // The face below draws the option; the Breeze frame, which would paint
+    // displayText under it, paints only itself and the arrow. The style's own
+    // content item stays, as the style expects a text field there.
+    Binding { target: combo.background; property: "text"; value: "" }
+
+    // The list is as wide as its longest option, not the box: in a narrow
+    // sidebar "Log3G10 / REDWideGamutRGB" would read "Log3G10 / REDWide…".
+    // The window is the limit; the popup moves left to stay inside it.
+    Binding {
+        target: combo.popup
+        property: "width"
+        value: Math.max(combo.width, Math.min(Math.ceil(combo.popup.implicitWidth), (combo.Window.window?.width ?? Infinity) - Kirigami.Units.smallSpacing * 2))
+    }
+
+    // The option's words keep their room; the aside after them gives way first.
+    RowLayout {
+        id: face
+        anchors.fill: parent
+        anchors.leftMargin: combo.leftPadding
+        // Clear of the arrow Breeze draws at the right.
+        anchors.rightMargin: Kirigami.Units.gridUnit * 1.3
+        spacing: Kirigami.Units.smallSpacing
+        Kirigami.Icon {
+            id: faceIcon
+            visible: combo.iconName !== ""
+            source: combo.iconName
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+            Layout.preferredHeight: Kirigami.Units.iconSizes.small
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+        }
+        Label {
+            id: optionLabel
+            text: combo.shown[0]
+            font: combo.font
+            elide: Text.ElideRight
+            Layout.fillWidth: true
+            Layout.maximumWidth: Math.ceil(implicitWidth)
+            Layout.minimumWidth: Math.min(Math.ceil(implicitWidth), face.width - (faceIcon.visible ? faceIcon.width + face.spacing * 2 : face.spacing))
+            Layout.leftMargin: combo.iconName !== "" ? 0 : Kirigami.Units.smallSpacing
+        }
+        Label {
+            text: [combo.shown[1], combo.detail].filter(t => t).join(" ")
+            font: combo.font
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+            elide: Text.ElideRight
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+        }
+    }
+
+    // A name the box cuts is read whole on hovering it.
+    ToolTip.text: combo.displayText
+    ToolTip.visible: combo.hovered && optionLabel.truncated && !combo.popup.visible
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+
+    Connections {
+        target: combo.popup
+        function onAboutToShow() {
+            combo.refresh()
+            combo.currentIndex = Qt.binding(() => combo.storedIndex)
+        }
+    }
+}

@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// While the camera blurs by depth, a target over its picture: dropped on
+// something, it brings the focus to that thing's distance.
+Item {
+    id: target
+
+    required property var tool
+
+    anchors.fill: parent
+    z: 11
+    visible: !!cameraNode && cameraNode.depthOfField
+
+    readonly property var cameraNode: tool.cameraNode
+    // Where it rests, in picture pixels: the middle until it is moved.
+    property point at: Qt.point(-1, -1)
+    readonly property point spot: {
+        if (tool.framingNow.length < 0 || !cameraNode) return Qt.point(0, 0)
+        return at.x < 0 ? tool.pictureToScreen(cameraNode.width / 2, cameraNode.height / 2) : tool.pictureToScreen(at.x, at.y)
+    }
+    // What the drag has come to, shown beside the target.
+    property string readout: ""
+    // The focus and the resting place the drag started from, so Escape can put them back.
+    property var was: null
+
+    // Puts back what the drag found, and ignores the rest of it.
+    function cancel() {
+        if (!was || was.cancelled) return false
+        tool.setProp(cameraNode, "focusDistance", was.focus)
+        at = was.at
+        was.cancelled = true
+        readout = ""
+        return true
+    }
+
+    // Over nothing the focus stays where it was.
+    function focusAt(sx, sy) {
+        if (was && was.cancelled) return
+        let p = tool.screenToPicture(sx, sy)
+        at = p
+        let hit = cameraNode.pickAt(p.x, p.y)
+        if (!hit.distance) return
+        let depth = Math.round(cameraNode.depthOf(hit.scenePos))
+        tool.setProp(cameraNode, "focusDistance", depth)
+        readout = i18n("Focus %1", String(depth))
+    }
+
+    Studio.DragHandle {
+        id: handle
+        objectName: "focusTarget"
+        tool: target.tool
+        pos: target.spot
+        editText: i18n("Focus the 3D Camera")
+        began: () => { target.was = { focus: target.cameraNode.focusDistance, at: Qt.point(target.at.x, target.at.y), cancelled: false }; target.tool.dragStarted() }
+        ended: () => { target.was = null; target.readout = ""; target.tool.dragEnded() }
+        dragged: (p, mods) => target.focusAt(p.x, p.y)
+
+        HoverHandler { id: hover }
+
+        // A ring with a dot, its dark edge keeping it legible over a light picture.
+        Rectangle {
+            anchors.centerIn: parent
+            width: 22
+            height: 22
+            radius: width / 2
+            color: "transparent"
+            border.color: Qt.rgba(0, 0, 0, 0.5)
+            border.width: 3.5
+            scale: hover.hovered ? 1.15 : 1
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 1
+                radius: width / 2
+                color: "transparent"
+                border.color: "white"
+                border.width: 1.5
+            }
+        }
+        Rectangle {
+            anchors.centerIn: parent
+            width: 4
+            height: 4
+            radius: 2
+            color: "white"
+        }
+    }
+
+    Studio.CanvasTip {
+        text: target.readout !== "" ? target.readout : hover.hovered ? i18n("Drag onto what should be sharp") : ""
+        shown: text !== ""
+        x: Math.round(target.spot.x + 20)
+        y: Math.round(target.spot.y - height - 10)
+    }
+}

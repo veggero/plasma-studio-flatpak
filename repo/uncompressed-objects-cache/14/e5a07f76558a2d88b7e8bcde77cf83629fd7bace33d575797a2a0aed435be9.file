@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting indexcombobox
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// ComboboxSetting's picker in front of a number: what is stored is which
+// option was chosen. `indexcombobox<@member>` reads the options off a property
+// or method of the element instead of the declaration.
+SettingRow {
+    id: root
+
+    readonly property string optionsMember: {
+        let declared = root.propertyType ? root.propertyType.options : []
+        return declared.length === 1 && declared[0].startsWith("@") ? declared[0].substring(1) : ""
+    }
+    property int refreshCount: 0
+
+    readonly property var options: {
+        if (root.refreshCount < 0) return []
+        if (!root.optionsMember) return root.propertyType ? root.propertyType.options : []
+        if (!root.sourceItem) return []
+        let member = root.sourceItem[root.optionsMember]
+        let live = typeof member === "function" ? member.call(root.sourceItem) : member
+        return Array.from(live ?? [], v => String(v))
+    }
+
+    readonly property int storedIndex: {
+        let raw = Number(root.sourceValue ?? 0)
+        return isFinite(raw) ? Math.max(0, Math.min(root.options.length - 1, Math.round(raw))) : 0
+    }
+
+    ChoiceControl {
+        name: root.visibleName
+        options: root.options
+        storedIndex: root.storedIndex
+        mixed: root.mixed
+        dynamic: root.optionsMember !== ""
+        onRefresh: root.refreshCount++
+        onActivated: (index) => root.write(index)
+    }
+}

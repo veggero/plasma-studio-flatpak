@@ -1,0 +1,171 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// One render in the queue: its file, what can be done with it now, how far
+// it has got and how it is going.
+Item {
+    id: row
+
+    required property int index
+    required property string name
+    // The file it writes, in full: renders to two folders may share a name.
+    required property string path
+    required property string jobState
+    required property real progress
+    required property string detail
+    required property bool retryable
+    // An Interactive app: a folder written, which cannot be paused.
+    required property bool app
+    // A done render's sound as written, or "".
+    required property string loudness
+    // Writing the end of its file, past pausing.
+    required property bool finishing
+
+    readonly property bool active: row.jobState === "running" || row.jobState === "paused"
+    readonly property bool failed: row.jobState === "failed"
+    // Failed or canceled: nothing more happens to it unless it is tried again.
+    readonly property bool stopped: row.failed || row.jobState === "canceled"
+
+    implicitHeight: column.implicitHeight + Kirigami.Units.smallSpacing * 4
+
+    component JobButton: ToolButton {
+        implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.25)
+        padding: 3
+        icon.width: Kirigami.Units.iconSizes.small
+        icon.height: Kirigami.Units.iconSizes.small
+        ToolTip.text: text
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    ColumnLayout {
+        id: column
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Kirigami.Units.smallSpacing
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 0
+            Label {
+                objectName: "jobName_" + row.index
+                Layout.fillWidth: true
+                text: row.name
+                elide: Text.ElideMiddle
+                font.weight: Font.Medium
+                color: row.failed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+                HoverHandler { id: nameHover }
+                ToolTip.text: row.path
+                ToolTip.visible: nameHover.hovered && row.path !== ""
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            JobButton {
+                objectName: "jobPause_" + row.index
+                visible: row.active && !row.app && !row.finishing
+                icon.name: row.jobState === "paused" ? "media-playback-start" : "media-playback-pause"
+                display: AbstractButton.IconOnly
+                text: row.jobState === "paused" ? i18n("Resume") : i18n("Pause")
+                implicitWidth: implicitHeight
+                onClicked: row.jobState === "paused" ? Studio.RenderQueue.resume(row.index) : Studio.RenderQueue.pause(row.index)
+            }
+            JobButton {
+                visible: row.jobState === "done"
+                icon.name: "document-open-folder"
+                text: i18n("Show in Folder")
+                font: Kirigami.Theme.smallFont
+                onClicked: Studio.RenderQueue.showInFolder(row.index)
+                ToolTip.text: row.app ? i18n("Show the app's folder") : i18n("Show the file in its folder")
+            }
+            JobButton {
+                objectName: "renderRetry"
+                visible: row.retryable
+                icon.name: "view-refresh"
+                text: i18n("Retry")
+                font: Kirigami.Theme.smallFont
+                onClicked: Studio.RenderQueue.retry(row.index)
+                ToolTip.text: row.app ? i18n("Put this export in the queue again") : i18n("Put this render in the queue again")
+            }
+            JobButton {
+                objectName: "jobCancel_" + row.index
+                visible: row.jobState !== "done"
+                icon.name: row.stopped ? "list-remove" : "dialog-cancel"
+                display: AbstractButton.IconOnly
+                text: row.active ? (row.app ? i18n("Cancel the export") : i18n("Cancel the render")) : row.stopped ? i18n("Remove from the list") : i18n("Take off the queue")
+                implicitWidth: implicitHeight
+                // Canceled, the render stays with Retry, and this button turns into Remove
+                // under the pointer: the second click of a double-click is not that.
+                property double canceledAt: 0
+                onClicked: {
+                    if (row.stopped && Date.now() - canceledAt < Qt.styleHints.mouseDoubleClickInterval) return
+                    if (row.active) canceledAt = Date.now()
+                    Studio.RenderQueue.cancel(row.index)
+                }
+            }
+        }
+
+        // Thin, like the mockup's: a full-height ProgressBar would crowd the list.
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.topMargin: 2
+            visible: row.active || row.jobState === "done"
+            implicitHeight: 6
+            radius: 3
+            color: Qt.alpha(Kirigami.Theme.textColor, 0.16)
+            // Its width steps, unanimated: it moves twice a second while the
+            // render runs, and each frame the window draws then is GPU time
+            // the render waits for.
+            Rectangle {
+                height: parent.height
+                radius: 3
+                width: parent.width * Math.max(0, Math.min(1, row.progress))
+                color: row.jobState === "paused" ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.highlightColor
+                Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+            // A failure says why in full, over two lines at most and the rest on hover.
+            Label {
+                id: detailLabel
+                Layout.fillWidth: true
+                text: row.detail
+                elide: Text.ElideRight
+                wrapMode: row.failed ? Text.Wrap : Text.NoWrap
+                maximumLineCount: row.failed ? 2 : 1
+                font: Kirigami.Theme.smallFont
+                color: row.failed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                HoverHandler { id: detailHover; enabled: detailLabel.truncated }
+                ToolTip.text: row.detail
+                ToolTip.visible: detailHover.hovered && detailLabel.truncated
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            Label {
+                objectName: "jobLoudness_" + row.index
+                visible: row.loudness !== ""
+                text: row.loudness
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+                HoverHandler { id: loudnessHover }
+                ToolTip.text: i18n("Integrated loudness and true peak of the sound written")
+                ToolTip.visible: loudnessHover.hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+    }
+
+    Rectangle {
+        anchors.bottom: parent.bottom
+        width: parent.width
+        height: 1
+        color: Qt.alpha(Kirigami.Theme.textColor, 0.1)
+    }
+}

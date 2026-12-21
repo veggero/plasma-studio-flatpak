@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Blend Mode
+ * @description Blends the element into what is below it in its group.
+ * @keywords composite multiply screen overlay add layer
+ * @typedef {InheritElement} BlendMode
+ * @category Graphical Effects
+ * @icon dialog-layers
+ * @weight 55
+ * @param {combobox<normal,darken,multiply,difference,color_burn,exclusion,lighten,hue,screen,saturation,color_dodge,color,overlay,luminosity,soft_light,hard_light>} blendMode - Mode
+ * @param {slider<0,1>} blendOpacity - Opacity
+ */
+import QtQuick
+import Studio
+
+PassThrough {
+    blendMode: "normal"
+    blendOpacity: 1.0
+
+    bitDepth: blendMode === "normal" ? target?.bitDepth ?? 8 : Math.max(target?.bitDepth ?? 8, RenderPrecision.effectDepth)
+}

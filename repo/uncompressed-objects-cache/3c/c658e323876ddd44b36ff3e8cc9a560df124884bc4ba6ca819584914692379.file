@@ -1,0 +1,167 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// The third-party nodes installed in the plugin folders, and where to put more.
+// Whether they load, and which, is Settings' Node plugins page, a click away.
+WelcomePageFrame {
+    id: root
+
+    signal settingsRequested(string category)
+
+    maximumContentWidth: Kirigami.Units.gridUnit * 60
+
+    readonly property var installed: Studio.NodePlugins.installed
+
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.bottomMargin: 22
+        spacing: 12
+        Label {
+            Layout.fillWidth: true
+            text: i18n("Node plugins")
+            font.pixelSize: 24
+            font.weight: Font.DemiBold
+        }
+        Button {
+            Layout.alignment: Qt.AlignBottom
+            text: i18n("Refresh")
+            icon.name: "view-refresh"
+            onClicked: Studio.NodePlugins.rescan()
+        }
+        Button {
+            objectName: "pluginSettings"
+            Layout.alignment: Qt.AlignBottom
+            text: i18n("Plugin Settings…")
+            icon.name: "configure"
+            onClicked: root.settingsRequested("plugins")
+        }
+        Button {
+            objectName: "openPluginFolder"
+            Layout.alignment: Qt.AlignBottom
+            text: i18n("Open Plugin Folder")
+            icon.name: "document-open-folder"
+            highlighted: true
+            onClicked: Qt.openUrlExternally(Studio.NodePlugins.userFolderUrl(true))
+        }
+    }
+
+    Kirigami.InlineMessage {
+        objectName: "pluginsOff"
+        Layout.fillWidth: true
+        Layout.bottomMargin: Kirigami.Units.largeSpacing
+        visible: !Studio.AppSettings.pluginsEnabled
+        type: Kirigami.MessageType.Information
+        text: i18n("Node plugins are turned off: their nodes are not offered.")
+        actions: [Kirigami.Action {
+            text: i18n("Turn On")
+            icon.name: "plugins"
+            onTriggered: Studio.AppSettings.pluginsEnabled = true
+        }]
+    }
+
+    Kirigami.AbstractCard {
+        Layout.fillWidth: true
+        visible: root.installed.length > 0
+        padding: 1
+        contentItem: ColumnLayout {
+            spacing: 0
+            Repeater {
+                model: root.installed
+                ItemDelegate {
+                    id: plugin
+                    required property var modelData
+                    Layout.fillWidth: true
+                    onClicked: Qt.openUrlExternally("file://" + plugin.modelData.file.substring(0, plugin.modelData.file.lastIndexOf("/")))
+                    ToolTip.visible: hovered
+                    ToolTip.text: plugin.modelData.file
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.largeSpacing
+                        Kirigami.Icon {
+                            source: plugin.modelData.icon
+                            fallback: "plugins"
+                            Layout.preferredWidth: Kirigami.Units.iconSizes.medium
+                            Layout.preferredHeight: Kirigami.Units.iconSizes.medium
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Label { text: plugin.modelData.name; font.weight: Font.DemiBold }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: text !== ""
+                                text: plugin.modelData.description || ""
+                                color: Kirigami.Theme.disabledTextColor
+                                elide: Text.ElideRight
+                            }
+                        }
+                        Studio.Pill {
+                            visible: !!plugin.modelData.category
+                            text: plugin.modelData.category || ""
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Kirigami.PlaceholderMessage {
+        Layout.fillWidth: true
+        Layout.topMargin: Kirigami.Units.gridUnit
+        visible: root.installed.length === 0
+        icon.name: "plugins"
+        text: i18n("No node plugins installed")
+    }
+
+    Label {
+        Layout.topMargin: 30
+        Layout.bottomMargin: 10
+        text: i18n("Where plugins are found")
+        font.pixelSize: 17
+        font.weight: Font.DemiBold
+    }
+
+    Kirigami.AbstractCard {
+        Layout.fillWidth: true
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+            Repeater {
+                model: Studio.NodePlugins.folders
+                RowLayout {
+                    required property string modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    Kirigami.Icon {
+                        source: index === 0 ? "user-home" : "folder"
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: modelData
+                        font.family: Studio.SettingStyle.monoFamily
+                        elide: Text.ElideMiddle
+                    }
+                    Label {
+                        text: index === 0 ? i18n("yours") : i18n("all users")
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                wrapMode: Text.Wrap
+                color: Kirigami.Theme.disabledTextColor
+                text: i18n("A plugin is a QML file with a node's JSDoc header. Install only plugins you trust.")
+            }
+        }
+    }
+}

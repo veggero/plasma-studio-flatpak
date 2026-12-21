@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Luminance Range
+ * @description A matte of the pixels within a brightness range.
+ * @keywords luma key brightness qualifier matte select
+ * @typedef {RangeBase} LuminanceRange
+ * @category Color Grading
+ * @icon brightness-low
+ * @weight 4
+ * @group Mask Ops
+ */
+import QtQuick
+import Studio
+
+RangeBase { rangeMode: 1 }

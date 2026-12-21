@@ -1,0 +1,86 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Texture
+ * @description Base for the nodes that paint a picture from the graph onto one channel of a 3D object's surface.
+ * @typedef {Object3D} Texture3D
+ * @param {Object3D} target - Object
+ * @param {Element2D} picture - Picture
+ * @param {slider<0.25,4>} detail - Detail
+ * @param {indexcombobox<@materialSlots>} slot - Applies to
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Modifier3D {
+    id: root
+
+    property Item picture
+
+    // Which field of a mesh record the picture is written to. Set by the concrete node.
+    property string channel: "texture"
+
+    // How much of the picture's resolution to render, on top of what the camera asks for.
+    property real detail: 1
+
+    // Which of a loaded model's own materials it paints: 0 for all of them.
+    property int slot: 0
+    readonly property var materialSlots: Studio.ModelMaterials.slotsOf(root.target ? root.target.shapes : [])
+    readonly property var unusedSettings: root.materialSlots.length > 1 ? [] : ["slot"]
+
+    sources: [root.target, root.picture].filter(s => s !== null)
+
+    // The picture's own box; where it sits in the composition doesn't matter here.
+    width: root.picture ? root.picture.width : 0
+    height: root.picture ? root.picture.height : 0
+
+    // Nothing renders this node in 2D, so the camera alone decides the density.
+    textureWidth: width * root.detail * root.density
+    textureHeight: height * root.detail * root.density
+
+    // Anything else written over the mesh records, beside the channel. Set by
+    // the concrete node.
+    property var extra: ({})
+
+    // A map that takes one number per point reads it from how bright the
+    // picture is, rather than from the one colour channel Quick3D would pick.
+    // Set by the concrete node.
+    property bool brightness: false
+
+    readonly property var applied: {
+        let slot = {}
+        slot[root.channel] = root.picture ? (root.brightness ? root.tone : root.surface) : null
+        return Object.assign(slot, root.extra)
+    }
+
+    shapes: root.target ? Studio.Placement3D.repainted(root.target.shapes, root.applied, {}, root.slot) : []
+
+    // The picture's brightness, drawn as finely as the picture itself. Handed
+    // to Quick3D as a texture source rather than as a layered item: Quick3D
+    // hangs a texture's item with no parent on the window and hides it, but a
+    // layer draws itself beside its item, so it showed over the whole preview.
+    property Item tone: ShaderEffectSource {
+        width: root.width
+        height: root.height
+        sourceItem: root.brightness && root.picture !== null ? root.brightnessOf : null
+        textureSize: Qt.size(Math.ceil(root.textureWidth), Math.ceil(root.textureHeight))
+    }
+
+    property Item brightnessOf: ShaderEffect {
+        readonly property Item source: root.surface
+        readonly property vector4d srcRect: root.surface.uvRect
+        width: root.width
+        height: root.height
+        fragmentShader: "qrc:/shaders/brightness.frag.qsb"
+    }
+
+    property var surface: Studio.TextureHelper {
+        rootItem: root
+        targetItem: root.picture
+        x: 0
+        y: 0
+        width: root.width
+        height: root.height
+    }
+}

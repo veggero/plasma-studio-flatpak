@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Repeat
+ * @description Paints copies of elements in a strip, a grid or a fan.
+ * @keywords copies duplicate clone array
+ * @typedef {LayoutGroup} Repeat
+ * @category Position and Geometry
+ * @icon edit-duplicate
+ * @weight 22
+ * @group Layout
+ * @param {number<0>} count - Copies
+ * @param {number<0>} columns - Per row
+ * @param {number} stepX - Step right
+ * @param {number} stepY - Step down
+ * @param {number} rowStepX - Row step right
+ * @param {number} rowStepY - Row step down
+ * @param {number} stepAngle - Turn
+ * @param {number} stepScale - Scale
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.LayoutGroup {
+    id: root
+    name: "Repeat"
+
+    // How many copies, the first included; several targets cycle through.
+    property int count: 3
+
+    // Copies per row; zero puts them all in one.
+    property int columns: 0
+
+    // The step per copy and per row, defaulted to clear the largest target.
+    property real stepX: root.cellWidth
+    property real stepY: 0
+    property real rowStepX: 0
+    property real rowStepY: root.cellHeight
+
+    // Added and multiplied per copy.
+    property real stepAngle: 0
+    property real stepScale: 1
+
+    placements: Studio.LayoutPlacement.repeat(
+        root.sizes, root.count, root.columns,
+        { x: root.stepX, y: root.stepY, rowX: root.rowStepX, rowY: root.rowStepY,
+          angle: root.stepAngle, scale: root.stepScale })
+}

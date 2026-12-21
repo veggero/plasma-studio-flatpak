@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// A dashed frame round what the selection puts in the scene, as it lands on
+// screen, and a faint one round whatever the pointer is over.
+Item {
+    id: bounds
+
+    required property var tool
+
+    anchors.fill: parent
+    z: 10
+
+    // The record's own box, scaled and turned the way the camera draws it.
+    function corners(m) {
+        return Studio.Placement3D.boxCorners(m.pos, tool.cameraNode.turnOf(m), m.middle, m.extent, m.meshScale.times(m.scale))
+    }
+
+    // The screen rectangle round every box corner in front of the lens. A
+    // light has no box.
+    function boxes(items) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+        for (let m of items) {
+            if (!m.meshScale) continue
+            for (let c of corners(m)) {
+                let p = tool.scenePointOnScreen(c)
+                if (!p.front) continue
+                x0 = Math.min(x0, p.screen.x); y0 = Math.min(y0, p.screen.y)
+                x1 = Math.max(x1, p.screen.x); y1 = Math.max(y1, p.screen.y)
+            }
+        }
+        if (x0 === Infinity) return ""
+        x0 = Math.round(x0) - 0.5; y0 = Math.round(y0) - 0.5; x1 = Math.round(x1) + 0.5; y1 = Math.round(y1) + 0.5
+        return "M " + x0 + " " + y0 + " L " + x1 + " " + y0 + " L " + x1 + " " + y1 + " L " + x0 + " " + y1 + " Z "
+    }
+
+    readonly property string path: tool.framingNow.length >= 0 ? boxes(tool.pickedItems) : ""
+    readonly property string restPath: {
+        if (tool.framingNow.length < 0) return ""
+        return tool.alsoPicked.reduce((all, n) => all + boxes(tool.itemsOf(n)), "")
+    }
+    readonly property string hoverPath: {
+        if (tool.framingNow.length < 0) return ""
+        let over = tool.hovered
+        return !over || over === tool.picked ? "" : boxes(tool.itemsOf(over))
+    }
+
+    Studio.OverlayShape {
+        opacity: 0.45
+        ShapePath { strokeColor: "white"; strokeWidth: 1; strokeStyle: ShapePath.DashLine; dashPattern: [4, 4]; fillColor: "transparent"; PathSvg { path: bounds.hoverPath } }
+    }
+
+    Studio.OverlayShape {
+        ShapePath { strokeColor: palette.highlight; strokeWidth: 1.4; strokeStyle: ShapePath.DashLine; dashPattern: [3.6, 2.9]; fillColor: "transparent"; PathSvg { path: bounds.path } }
+        ShapePath { strokeColor: palette.highlight; strokeWidth: 1; strokeStyle: ShapePath.DashLine; dashPattern: [4, 4]; fillColor: "transparent"; PathSvg { path: bounds.restPath } }
+    }
+}

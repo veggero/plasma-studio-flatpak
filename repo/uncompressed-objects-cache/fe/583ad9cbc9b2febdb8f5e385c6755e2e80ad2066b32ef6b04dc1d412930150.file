@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Spectrogram
+ * @description The sound's frequencies over time, to find hum and hiss.
+ * @keywords frequency spectrum analyzer hum
+ * @typedef {Scope} Spectrogram
+ * @category Scopes
+ * @icon office-chart-area-stacked
+ * @weight 45
+ * @param {slider<100,10000>} windowMs - Window
+ * @param {combobox<256,512,1024,2048,4096>} resolution - Resolution
+ * @param {slider<-160,-10>} floorDb - Floor
+ */
+import QtQuick
+import Studio
+
+Scope {
+    id: root
+
+    measuresPicture: false
+
+    property real windowMs: 2000
+    property string resolution: "1024"
+    property real floorDb: -90
+
+    SpectrogramHelper {
+        id: scope
+        objectName: "scope"
+        anchors.fill: parent
+        audioPart: root.target ? root.target.audioPart : null
+        // The window from the time on show, in the target's clock, which is the scope's.
+        startTime: root.target ? Math.max(0, root.timestamp) : -1
+        windowDuration: root.windowMs
+        fftSize: parseInt(root.resolution)
+        floorDb: root.floorDb
+        exact: root.exactTextureSizing || !!(root.target && root.target.exactTextureSizing)
+    }
+}

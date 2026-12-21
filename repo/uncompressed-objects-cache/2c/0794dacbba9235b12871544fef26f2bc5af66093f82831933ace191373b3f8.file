@@ -1,0 +1,82 @@
+/**
+ * @edit Gradient
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Endpoint handles for a Gradient: local offsets from the shape's bounding
+// origin, mapped through the placement. Each end wears its stop's colour, as
+// the stops do in the settings.
+Studio.EditorTool {
+    id: root
+
+    readonly property var gradNode: editTarget
+    // Only a gradient that runs somewhere has ends to move.
+    readonly property bool aimed: !!root.gradNode && (root.gradNode.fillType === "Linear" || root.gradNode.fillType === "Radial")
+
+    function offsetToScreen(ox, oy) { return gradNode ? editToScreen(gradNode.x + ox, gradNode.y + oy) : Qt.point(0, 0) }
+
+    Studio.OverlayShape {
+        visible: root.aimed
+        ShapePath {
+            strokeColor: Kirigami.Theme.highlightColor
+            strokeWidth: 1.2
+            fillColor: "transparent"
+            startX: root.offsetToScreen(root.gradNode?.startX ?? 0, root.gradNode?.startY ?? 0).x
+            startY: root.offsetToScreen(root.gradNode?.startX ?? 0, root.gradNode?.startY ?? 0).y
+            PathLine {
+                x: root.offsetToScreen(root.gradNode?.endX ?? 0, root.gradNode?.endY ?? 0).x
+                y: root.offsetToScreen(root.gradNode?.endX ?? 0, root.gradNode?.endY ?? 0).y
+            }
+        }
+    }
+
+    // `which` is "start" or "end"; `tint` previews the stop colour.
+    component EndpointHandle: DragHandle {
+        id: handleRef
+        required property string which
+        required property string tint
+        tool: root
+        visible: root.aimed
+        editText: i18n("Move Gradient")
+        pos: root.offsetToScreen(root.gradNode ? root.gradNode[which + "X"] : 0, root.gradNode ? root.gradNode[which + "Y"] : 0)
+        dragged: p => {
+            let l = root.editToLocal(p.x, p.y)
+            root.setProp(root.gradNode, handleRef.which + "X", l.x - root.gradNode.x)
+            root.setProp(root.gradNode, handleRef.which + "Y", l.y - root.gradNode.y)
+        }
+
+        HoverHandler { id: hover; cursorShape: Qt.SizeAllCursor }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 13
+            height: 13
+            radius: 3
+            antialiasing: true
+            color: handleRef.tint
+            border.color: "white"
+            border.width: 2
+            scale: hover.hovered ? 1.2 : 1
+            Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+            // A hairline beneath, so a white stop still shows on white.
+            Rectangle {
+                z: -1
+                anchors.fill: parent
+                anchors.margins: -1
+                radius: parent.radius + 1
+                color: Qt.rgba(0, 0, 0, 0.3)
+            }
+        }
+    }
+
+    EndpointHandle { which: "start"; tint: root.gradNode ? root.gradNode.first : "white" }
+    EndpointHandle { which: "end"; tint: root.gradNode ? root.gradNode.second : "white" }
+}

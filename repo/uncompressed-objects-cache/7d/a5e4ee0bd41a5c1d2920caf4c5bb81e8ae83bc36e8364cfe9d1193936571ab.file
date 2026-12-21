@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The node canvas's keys, live only while it is the view on show: Ctrl+G
+// frames the selection, D bypasses it, F zooms to it, / finds, the zoom keys
+// zoom, F2 renames. Escape is the window's, which asks the view to step back
+// (NodeGraphView.unwind).
+Item {
+    id: keys
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphCamera camera
+    required property Studio.GraphSelection selection
+    required property Studio.NodeGraphLinks links
+    required property Studio.GraphWireEdits edits
+    required property Studio.GraphCommands commands
+    required property Studio.CardShows shows
+    required property Studio.GraphFind find
+    // Whether the canvas is the view on show.
+    property bool live: true
+    readonly property bool typing: Studio.ModifierWatcher.editingText
+
+    component Key: Shortcut {
+        property string action
+        sequences: Studio.Keymap.keys(action)
+        enabled: keys.live
+    }
+
+    Key {
+        action: "graph.frame"
+        enabled: keys.live && !keys.typing
+        onActivated: keys.commands.frameSelection()
+    }
+    Key {
+        action: "graph.bypass"
+        enabled: keys.live && !keys.typing && keys.manager.selectedNode !== null
+        onActivated: keys.shows.toggleBypass()
+    }
+    Key {
+        action: "graph.find"
+        enabled: keys.live && !keys.typing
+        onActivated: keys.find.focusField()
+    }
+    Key { action: "zoom.fit"; onActivated: keys.camera.fitAll(true) }
+    Key {
+        action: "graph.zoomSelection"
+        enabled: keys.live && !keys.typing
+        onActivated: keys.commands.zoomToSelection()
+    }
+    Key { action: "zoom.actual"; onActivated: keys.camera.zoomSmoothly(1, keys.camera.view.width / 2, keys.camera.view.height / 2) }
+    Key { action: "zoom.in"; onActivated: keys.camera.zoomSmoothly(keys.camera.zoomTarget * 1.25, keys.camera.view.width / 2, keys.camera.view.height / 2) }
+    Key { action: "zoom.out"; onActivated: keys.camera.zoomSmoothly(keys.camera.zoomTarget / 1.25, keys.camera.view.width / 2, keys.camera.view.height / 2) }
+    Key {
+        action: "graph.selectAll"
+        enabled: keys.live && !keys.typing
+        onActivated: keys.manager.selectNodes(keys.cards.cards().map(s => s.sourceItem), false)
+    }
+    Key {
+        action: "graph.rename"
+        enabled: keys.live && !keys.typing && keys.manager.selectedNode !== null
+        onActivated: {
+            let s = keys.cards.cardOf(keys.manager.selectedNode)
+            if (s && s.card) s.card.title.beginRename()
+        }
+    }
+    // A frame or a wire on its own is deleted by Del; with cards selected, Del is theirs.
+    Key {
+        action: "graph.deleteFrame"
+        enabled: keys.live && !keys.typing && (keys.selection.frame >= 0 || keys.links.selected !== null)
+                 && keys.manager.selectedNode === null
+        onActivated: {
+            if (keys.links.selected) keys.edits.deleteWire(keys.links.selected)
+            else { keys.manager.removeFrame(keys.selection.frame); keys.selection.frame = -1 }
+        }
+    }
+}

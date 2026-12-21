@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Tone Equalizer
+ * @description Grades five tonal bands, from blacks to whites, apart.
+ * @keywords shadows highlights midtones zones blacks whites
+ * @typedef {Effect} ToneEqualizer
+ * @category Color Grading
+ * @icon adjustlevels
+ * @weight 85
+ * @param {colorwheel<-3,3>} blacks - Blacks
+ * @param {colorwheel<-3,3>} shadows - Shadows
+ * @param {colorwheel<-3,3>} midtones - Midtones
+ * @param {colorwheel<-3,3>} highlights - Highlights
+ * @param {colorwheel<-3,3>} whites - Whites
+ * @param {slider<0,100>} smoothing - Smoothing
+ * @param {bool} showTonalMap - Show bands
+ */
+import QtQuick
+import Studio
+
+Effect {
+    // With smoothing, a pixel is graded by the tones around it.
+    perPixel: smoothing <= 0
+    // Each band's gain in stops, per channel.
+    property vector3d blacks: Qt.vector3d(0, 0, 0)
+    property vector3d shadows: Qt.vector3d(0, 0, 0)
+    property vector3d midtones: Qt.vector3d(0, 0, 0)
+    property vector3d highlights: Qt.vector3d(0, 0, 0)
+    property vector3d whites: Qt.vector3d(0, 0, 0)
+    // How widely each pixel's tone is read, 100 being a twentieth of the short side; texture keeps its contrast.
+    property real smoothing: 30
+    property bool showTonalMap: false
+
+    readonly property real radius: smoothing / 100 * 0.05 * Math.min(width, height)
+    sourcePadding: Math.max(radius, 2)
+
+    fragmentShader: "qrc:/shaders/toneequalizer.frag.qsb"
+}

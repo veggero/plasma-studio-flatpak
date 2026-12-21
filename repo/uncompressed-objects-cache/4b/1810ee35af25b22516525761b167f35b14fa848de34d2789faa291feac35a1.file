@@ -1,0 +1,159 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtQuick
+import QtCore
+import Studio as Studio
+
+// This computer's preferences, as the Settings window writes them. The keys
+// are QSettings' "<category>/<name>", which is how main.cpp and the decoder
+// read the few that have to be known before QML runs.
+QtObject {
+    id: root
+
+    // General
+    // What the window shows when started without a file: "welcome", "last" or "empty".
+    property string startup: "welcome"
+    // 0 for never on a timer: work since the last save is then lost in a crash.
+    property int autosaveSeconds: 60
+
+    // New projects
+    // Seconds a photo or a title lasts on the lanes; the window hands it to its NodeManager.
+    property real stillSeconds: 5
+    // What a new timed project starts at instead of its template's own, 0 for
+    // the template's: frames a second, and a video's size in pixels.
+    property real newFps: 0
+    property int newWidth: 0
+    property int newHeight: 0
+
+    // Timeline
+    // Whether a ripple shifts every unlocked lane, keeping them in sync, or only the edited clips' lanes.
+    property bool rippleEveryLane: true
+
+    // Appearance
+    // A colour scheme's file name, or "" to follow the system. Read at start.
+    property string colorScheme: ""
+
+    // Performance
+    // The PCI slot of the GPU to render on and its driver, or "" for the default. Read at start.
+    property string gpu: ""
+    property string gpuDriver: ""
+    // Bits per channel effects render at at least: 8, 16 or 32.
+    property int precision: 16
+    property bool hardwareDecoding: true
+    // What reads depth for Relight: "auto", "openvino", "webgpu" or "cpu".
+    // DepthModels reads it itself when first used, so it loads nothing at start.
+    property string depthEngine: "auto"
+
+    // Media & cache
+    property bool keepProjectPreviews: true
+    // Whether the preview draws footage from its proxies where it has some.
+    property bool useProxies: true
+    // Frames a second a numbered run of pictures plays at as a Video; ImageSequence reads it.
+    property real sequenceFps: 24
+
+    // What each Settings page's Reset All puts back, by page: the values the
+    // properties above start at. Folders chosen keep their own Default buttons.
+    readonly property var defaults: ({
+        general: { startup: "welcome", autosaveSeconds: 60, stillSeconds: 5, newFps: 0, newWidth: 0, newHeight: 0,
+                   rippleEveryLane: true, colorScheme: "" },
+        performance: { gpu: "", gpuDriver: "", precision: 16, hardwareDecoding: true, depthEngine: "auto" },
+        cache: { keepProjectPreviews: true, useProxies: true, sequenceFps: 24 },
+        plugins: { pluginsEnabled: true, disabledPlugins: "" },
+    })
+    function isDefault(page) {
+        const values = root.defaults[page] ?? {}
+        return Object.keys(values).every(name => root[name] === values[name])
+    }
+    function resetPage(page) {
+        for (const [name, value] of Object.entries(root.defaults[page] ?? {})) root[name] = value
+    }
+
+    // What the settings read only at start were then, which the application
+    // runs on until it starts again; a change set back needs no restart.
+    property var _running: ({})
+    readonly property bool gpuWaits: root.gpu !== root._running.gpu || root.gpuDriver !== root._running.gpuDriver
+    readonly property bool colorSchemeWaits: root.colorScheme !== root._running.colorScheme
+    readonly property bool restartNeeded: root.gpuWaits || root.colorSchemeWaits
+    Component.onCompleted: root._running = { gpu: root.gpu, gpuDriver: root.gpuDriver, colorScheme: root.colorScheme }
+
+    // Panels
+    // How tall the Files and bin previews show a picture, in pixels; 0 for their own default.
+    property real previewHeight: 0
+    // Whether a key that marks a file in the Files review then shows the next one.
+    property bool reviewAdvances: false
+
+    // Node plugins
+    property bool pluginsEnabled: true
+    // Newline-joined files of the plugins switched off.
+    property string disabledPlugins: ""
+
+    readonly property Settings _general: Settings {
+        category: "General"
+        property alias startup: root.startup
+        property alias autosaveSeconds: root.autosaveSeconds
+    }
+    readonly property Settings _editing: Settings {
+        category: "Editing"
+        property alias stillSeconds: root.stillSeconds
+        property alias newFps: root.newFps
+        property alias newWidth: root.newWidth
+        property alias newHeight: root.newHeight
+        property alias rippleEveryLane: root.rippleEveryLane
+    }
+    readonly property Settings _appearance: Settings {
+        category: "Appearance"
+        property alias colorScheme: root.colorScheme
+    }
+    readonly property Settings _performance: Settings {
+        category: "Performance"
+        property alias gpu: root.gpu
+        property alias gpuDriver: root.gpuDriver
+        property alias precision: root.precision
+        property alias hardwareDecoding: root.hardwareDecoding
+        property alias depthEngine: root.depthEngine
+    }
+    // What the render surfaces read, kept in step as the setting changes.
+    readonly property Binding _precisionLive: Binding {
+        target: Studio.RenderPrecision
+        property: "effectDepth"
+        value: root.precision
+    }
+    // Which plugins are nodes, from the start and as the switches change.
+    readonly property Binding _pluginsLoading: Binding {
+        target: Studio.NodePlugins
+        property: "loading"
+        value: root.pluginsEnabled
+    }
+    readonly property Binding _pluginsDisabled: Binding {
+        target: Studio.NodePlugins
+        property: "disabledFiles"
+        value: root.disabledPlugins
+    }
+    readonly property Settings _cache: Settings {
+        category: "Cache"
+        property alias keepProjectPreviews: root.keepProjectPreviews
+    }
+    readonly property Settings _media: Settings {
+        category: "Media"
+        property alias useProxies: root.useProxies
+        property alias sequenceFps: root.sequenceFps
+    }
+    readonly property Binding _proxiesLive: Binding {
+        target: Studio.Proxies
+        property: "enabled"
+        value: root.useProxies
+    }
+    readonly property Settings _mediaPreview: Settings {
+        category: "MediaPreview"
+        property alias stageHeight: root.previewHeight
+        property alias reviewAdvances: root.reviewAdvances
+    }
+    readonly property Settings _plugins: Settings {
+        category: "Plugins"
+        property alias enabled: root.pluginsEnabled
+        property alias disabled: root.disabledPlugins
+    }
+}

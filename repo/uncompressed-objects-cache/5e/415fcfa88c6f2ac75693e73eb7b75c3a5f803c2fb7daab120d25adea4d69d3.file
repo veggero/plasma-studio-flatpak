@@ -1,0 +1,64 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// One channel of a mixer strip's meter, bottom up: green, then yellow from
+// -12 dB, red from -3. The bar jumps up to a peak and falls back at a steady
+// rate; a thin mark holds the recent peak a moment longer.
+Item {
+    id: root
+
+    // What arrived since the last update, in dBFS.
+    property real peakDb: -120
+    property real floorDb: -60
+    property bool active: true
+
+    // After the ballistics.
+    property real shownDb: root.floorDb
+    property real holdDb: root.floorDb
+    property real holdAge: 0
+
+    readonly property real fallDbPerSecond: 24
+    function fractionOf(db) { return Math.max(0, Math.min(1, (db - root.floorDb) / -root.floorDb)) }
+
+    // Called once per poll with the time since the last one.
+    function advance(seconds) {
+        root.shownDb = Math.max(root.peakDb, root.shownDb - root.fallDbPerSecond * seconds, root.floorDb)
+        if (root.peakDb >= root.holdDb) { root.holdDb = root.peakDb; root.holdAge = 0 }
+        else if ((root.holdAge += seconds) > 1.2) root.holdDb = Math.max(root.floorDb, root.holdDb - 12 * seconds)
+    }
+
+    implicitWidth: 7
+    opacity: root.active ? 1 : 0.45
+
+    Rectangle {
+        anchors.fill: parent
+        radius: 2
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: "#da4453" }
+            GradientStop { position: 1 - root.fractionOf(-3) - 0.001; color: "#da4453" }
+            GradientStop { position: 1 - root.fractionOf(-3); color: "#fdbc4b" }
+            GradientStop { position: 1 - root.fractionOf(-12) - 0.001; color: "#fdbc4b" }
+            GradientStop { position: 1 - root.fractionOf(-12); color: "#27ae60" }
+            GradientStop { position: 1.0; color: "#27ae60" }
+        }
+    }
+    // The unlit part, from the top down to the level.
+    Rectangle {
+        anchors.top: parent.top
+        width: parent.width
+        height: parent.height * (1 - root.fractionOf(root.shownDb))
+        radius: 2
+        color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.72)
+    }
+    Rectangle {
+        visible: root.holdDb > root.floorDb + 1
+        width: parent.width
+        height: 1.5
+        y: parent.height * (1 - root.fractionOf(root.holdDb))
+        color: Kirigami.Theme.textColor
+        opacity: 0.6
+    }
+}

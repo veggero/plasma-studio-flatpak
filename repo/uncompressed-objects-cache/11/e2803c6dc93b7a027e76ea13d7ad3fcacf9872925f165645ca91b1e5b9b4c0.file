@@ -1,0 +1,159 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// A value field of the output settings: the value centred with its unit
+// muted after it, and how far along its range it is as a tint. Dragging
+// sideways, the wheel and the arrow keys step it; a double-click (or Return)
+// types an exact value when `editable`.
+FocusScope {
+    id: root
+
+    property string text
+    property string unit
+    // 0..1 of the tint; below 0 there is none.
+    property real fill: -1
+    property bool editable: true
+    // Whether a character typed into it while focused starts typing; off where plain keys
+    // are the panel's own (the Live panel's digits switch scenes).
+    property bool typesOnKey: true
+    // Pixels of drag per step.
+    property real stepPixels: 12
+    signal stepped(int steps)
+    // Typed text, when editable.
+    signal entered(string text)
+    signal clicked()
+
+    readonly property bool hovered: mouse.containsMouse
+    readonly property bool editing: input.visible
+
+    implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.45)
+    implicitWidth: Kirigami.Units.gridUnit * 4
+    Layout.fillWidth: true
+    activeFocusOnTab: true
+    Accessible.role: Accessible.SpinBox
+
+    // Focused, a field that takes typing starts typing at a character or Ctrl+A, as a text field
+    // would; neither reaches the window's shortcuts (S splitting clips, Ctrl+A picking them).
+    function startsTyping(event) {
+        if (!root.editable || root.editing) return false
+        if (event.matches(StandardKey.SelectAll)) return true
+        // Printable text only: Escape, Backspace and Delete hand on a control character ("\x1b"),
+        // which typed an invisible box and kept Escape from ever closing the popup.
+        return root.typesOnKey && event.text.trim() !== "" && event.text.charCodeAt(0) >= 0x20 && event.text.charCodeAt(0) !== 0x7f && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+    }
+    Keys.onShortcutOverride: (event) => event.accepted = root.startsTyping(event)
+    Keys.onPressed: (event) => {
+        if (root.editing) return
+        if (root.startsTyping(event)) {
+            root.beginTyping(event.matches(StandardKey.SelectAll) ? undefined : event.text)
+            event.accepted = true
+        }
+        else if (event.key === Qt.Key_Up || event.key === Qt.Key_Right) { root.stepped(1); event.accepted = true }
+        else if (event.key === Qt.Key_Down || event.key === Qt.Key_Left) { root.stepped(-1); event.accepted = true }
+        else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && root.editable) { root.beginTyping(); event.accepted = true }
+    }
+
+    function finishTyping(event) {
+        event.accepted = true
+        input.visible = false
+        root.entered(input.text)
+    }
+
+    // With `typed`, the typing starts from it in place of the value; else the value is picked whole.
+    function beginTyping(typed) {
+        input.text = typed ?? root.text
+        input.visible = true
+        input.forceActiveFocus()
+        if (typed === undefined) input.selectAll()
+        else input.cursorPosition = input.text.length
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        radius: Kirigami.Units.cornerRadius - 1
+        color: Kirigami.Theme.backgroundColor
+        Kirigami.Theme.colorSet: Kirigami.Theme.View
+        Kirigami.Theme.inherit: false
+        border.width: 1
+        border.color: root.hovered || root.activeFocus || root.editing ? Kirigami.Theme.focusColor
+                    : Qt.alpha(Kirigami.Theme.textColor, 0.16)
+        clip: true
+        Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+
+        Rectangle {
+            visible: root.fill >= 0
+            height: parent.height
+            width: parent.width * Math.max(0, Math.min(1, root.fill))
+            color: Qt.alpha(Kirigami.Theme.highlightColor, 0.22)
+            Behavior on width { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+        }
+    }
+
+    Row {
+        anchors.centerIn: parent
+        visible: !root.editing
+        spacing: 3
+        Label {
+            text: root.text
+            font.features: { "tnum": 1 }
+        }
+        Label {
+            visible: root.unit !== ""
+            text: root.unit
+            color: Kirigami.Theme.disabledTextColor
+        }
+    }
+
+    TextInput {
+        id: input
+        visible: false
+        focus: visible
+        anchors.fill: parent
+        anchors.leftMargin: Kirigami.Units.smallSpacing * 2
+        anchors.rightMargin: anchors.leftMargin
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        color: Kirigami.Theme.textColor
+        selectionColor: Kirigami.Theme.highlightColor
+        selectedTextColor: Kirigami.Theme.highlightedTextColor
+        font: Kirigami.Theme.defaultFont
+        // Taken here: TextInput passes Return on, and the field would start typing again.
+        Keys.onReturnPressed: (event) => root.finishTyping(event)
+        Keys.onEnterPressed: (event) => root.finishTyping(event)
+        // Leaving it - Tab, a click elsewhere - keeps what was typed, as Return does; Escape does not.
+        // Left as it was shown, nothing is entered (a time off its frame stays as it is).
+        onActiveFocusChanged: if (!activeFocus && visible) {
+            visible = false
+            if (text !== root.text) root.entered(text)
+        }
+        Keys.onEscapePressed: visible = false
+    }
+
+    MouseArea {
+        id: mouse
+        anchors.fill: parent
+        enabled: !root.editing
+        hoverEnabled: true
+        cursorShape: Qt.SizeHorCursor
+        property real pressX: 0
+        property int applied: 0
+        property bool moved: false
+        onPressed: (event) => { pressX = event.x; applied = 0; moved = false; root.forceActiveFocus() }
+        onPositionChanged: (event) => {
+            if (!pressed) return
+            const steps = Math.trunc((event.x - pressX) / root.stepPixels)
+            if (steps === applied) return
+            moved = true
+            root.stepped(steps - applied)
+            applied = steps
+        }
+        onReleased: if (!moved) root.clicked()
+        onDoubleClicked: if (root.editable) root.beginTyping()
+        onWheel: (wheel) => { if (wheel.angleDelta.y !== 0) root.stepped(wheel.angleDelta.y > 0 ? 1 : -1) }
+    }
+}

@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQml
+import Studio as Studio
+import StudioEditor as Studio
+
+// The right-click menu on the Keyframes lanes: on a key, what can be done to
+// the selection it joined; on empty space, pasting and selecting.
+Menu {
+    id: laneMenu
+    // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+    Component.onCompleted: contentItem.keyNavigationEnabled = false
+
+    required property Studio.Dopesheet sheet
+    property bool onKey: false
+    property int row: -1
+    // The key's own time: the element's clock on a property, the group's on an element.
+    property real time: 0
+
+    signal seekRequested(real time)
+
+    readonly property var animation: sheet.rowAnimations[row] || null
+    readonly property int keyIndex: animation ? animation.keyframes.findIndex(k => k.t === laneMenu.time) : -1
+    // The easing leaving the key, -1 on an element's row where each property has its own.
+    readonly property int easing: keyIndex >= 0 ? animation.keyframes[keyIndex].e : -1
+    // Whether a key follows this one: the next, or the first again while the keys repeat.
+    readonly property bool keyFollows: keyIndex >= 0 && (keyIndex < animation.keyframes.length - 1 || animation.loop !== "")
+
+    function openFor(onKey, row, time, pos) {
+        laneMenu.onKey = onKey
+        laneMenu.row = row
+        laneMenu.time = time
+        popup(pos.x, pos.y)
+    }
+
+    MenuItem {
+        visible: laneMenu.onKey
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Go to Keyframe")
+        icon.name: "go-jump"
+        onTriggered: laneMenu.seekRequested(laneMenu.animation ? laneMenu.sheet.groupTimeOf(laneMenu.row, laneMenu.time) : laneMenu.time)
+    }
+    MenuItem {
+        visible: laneMenu.onKey && laneMenu.keyFollows
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Hold Until Next Key")
+        icon.name: "media-playback-pause"
+        onTriggered: laneMenu.sheet.setKeyframeEasing(laneMenu.row, laneMenu.keyIndex, Studio.Interpolate.Hold)
+    }
+    // The curves the easing popover offers, for every selected key; only on a key.
+    Studio.SubMenuEntry { menu: laneMenu; subMenu: easingMenu; shown: laneMenu.onKey }
+    Menu {
+        id: easingMenu
+        objectName: "keyEasingMenu"
+        title: i18nc("@title:menu the curve a value follows from a key to the next", "Easing")
+        // One curve at a time: picked again, the checked one stays checked.
+        readonly property ButtonGroup curves: ButtonGroup {}
+        Instantiator {
+            model: laneMenu.sheet.easingPresets
+            delegate: MenuItem {
+                required property var modelData
+                text: modelData.name
+                checkable: true
+                ButtonGroup.group: easingMenu.curves
+                checked: laneMenu.easing === modelData.type
+                onTriggered: laneMenu.sheet.setSelectionEasing(modelData.type)
+            }
+            onObjectAdded: (index, object) => easingMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => easingMenu.removeItem(object)
+        }
+    }
+    // How the row's keys repeat; on a property's row or key.
+    Studio.SubMenuEntry { menu: laneMenu; subMenu: loopMenu; shown: laneMenu.animation !== null }
+    LoopMenu {
+        id: loopMenu
+        manager: laneMenu.sheet.manager
+        nodes: laneMenu.animation ? [laneMenu.sheet.rowNodes[laneMenu.row]] : []
+        keys: laneMenu.animation ? [laneMenu.animation.propertyName] : []
+        animation: laneMenu.animation
+    }
+    Studio.SubMenuEntry { menu: laneMenu; subMenu: wiggleMenu; shown: laneMenu.animation !== null && wiggleMenu.available }
+    WiggleMenu {
+        id: wiggleMenu
+        manager: laneMenu.sheet.manager
+        nodes: laneMenu.animation ? [laneMenu.sheet.rowNodes[laneMenu.row]] : []
+        keys: laneMenu.animation ? [laneMenu.animation.propertyName] : []
+        animation: laneMenu.animation
+    }
+    MenuSeparator { visible: laneMenu.onKey || laneMenu.animation !== null; height: visible ? implicitHeight : 0 }
+    MenuItem {
+        text: i18n("Copy")
+        icon.name: "edit-copy"
+        enabled: laneMenu.sheet.selectedKeyCount > 0
+        onTriggered: laneMenu.sheet.copySelectedKeys()
+    }
+    MenuItem {
+        visible: laneMenu.onKey
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Cut")
+        icon.name: "edit-cut"
+        onTriggered: {
+            laneMenu.sheet.copySelectedKeys()
+            laneMenu.sheet.deleteSelectedKeys()
+        }
+    }
+    MenuItem {
+        text: i18n("Paste at Playhead")
+        icon.name: "edit-paste"
+        enabled: laneMenu.sheet.canPasteKeys
+        onTriggered: laneMenu.sheet.pasteKeys()
+    }
+    MenuItem {
+        visible: laneMenu.onKey
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18np("Delete Keyframe", "Delete %1 Keyframes", laneMenu.sheet.selectedKeyCount)
+        icon.name: "edit-delete"
+        onTriggered: laneMenu.sheet.deleteSelectedKeys()
+    }
+    MenuSeparator {}
+    MenuItem {
+        text: i18n("Select All Keyframes")
+        icon.name: "edit-select-all"
+        onTriggered: laneMenu.sheet.selectAllKeys()
+    }
+    MenuItem {
+        text: i18n("Key All at Playhead")
+        icon.name: "keyframe-add"
+        onTriggered: laneMenu.sheet.keyAll()
+    }
+
+}

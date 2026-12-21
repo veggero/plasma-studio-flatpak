@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Time Remapping
+ * @description Ramps the playback speed up and down along a curve.
+ * @keywords speed ramp retime slow motion freeze frame hold
+ * @typedef {InheritElement} TimeRemapping
+ * @category Video Elements
+ * @icon format-node-curve
+ * @weight 40
+ * @group Time
+ * @groupicon chronometer
+ * @param {pointcurve<in,out>} controlPoints - Time curve
+ * @param {combobox<Repeat frames,Blend frames,Optical flow>} inBetween - Between frames
+ */
+import QtQuick
+import Studio
+
+PassThrough {
+    id: root
+
+    // The identity, a no-op everywhere.
+    property string controlPoints: "0,0, 1000,1000"
+
+    readonly property var points: CurveMath.parseCurve(root.controlPoints)
+
+    // How slowed footage draws the times between its frames: the frame before
+    // (the footage's own steps), the two cross-faded, or the picture moved
+    // along the motion between them. Repeat leaves it to a time node above.
+    property string inBetween: "Repeat frames"
+    targetBetweenFrames: root.inBetween === "Optical flow" ? TimedElement.OpticalFlow
+                       : root.inBetween === "Blend frames" ? TimedElement.BlendFrames : root.betweenFrames
+
+    function mapTimeToElement(t, el) { return CurveMath.remapAt(root.points, t, false) }
+    function mapTimeFromElement(t, el) { return CurveMath.remapAt(root.points, t, true) }
+    targetSpeed: root.speed * Math.max(0.01, CurveMath.slopeAt(root.points, root.timestamp))
+
+    // The rate this node asks for is only true for the instant it was asked at.
+    readonly property bool timeRateVaries: true
+}

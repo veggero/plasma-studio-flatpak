@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A file's pick flag and colour label, as small as a tile's corner allows;
+// nothing for a file with neither.
+Row {
+    id: marks
+
+    property string label: ""
+    property bool flagged: false
+    property real size: 10
+    // Over a picture rather than on the panel.
+    property bool onPicture: false
+
+    spacing: 3
+    visible: marks.flagged || marks.label !== ""
+
+    Kirigami.Icon {
+        objectName: "flagMark"
+        visible: marks.flagged
+        anchors.verticalCenter: parent.verticalCenter
+        width: marks.size
+        height: marks.size
+        source: "flag"
+        isMask: true
+        color: marks.onPicture ? "white" : Kirigami.Theme.textColor
+        Accessible.name: i18n("Pick")
+    }
+    Rectangle {
+        objectName: "labelMark"
+        visible: marks.label !== ""
+        anchors.verticalCenter: parent.verticalCenter
+        width: marks.size - 1
+        height: marks.size - 1
+        radius: width / 2
+        color: Studio.MarkLabels.colorOf(marks.label)
+        border.width: marks.onPicture ? 1 : 0
+        border.color: "white"
+        Accessible.name: Studio.MarkLabels.textOf(marks.label)
+    }
+}

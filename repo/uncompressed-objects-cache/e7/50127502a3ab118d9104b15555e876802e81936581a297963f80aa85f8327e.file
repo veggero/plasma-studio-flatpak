@@ -1,0 +1,354 @@
+/**
+ * @edit Path path
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Node editor for an existing Path: drag anchors and handles, press-drag a
+// segment to bend it, double-click a segment to insert a node, Delete to
+// remove the selected ones, double-click a node to cycle corner/smooth/cusp.
+// Shift or Ctrl adds a node to the selection, and a drag across empty space
+// selects every node it covers; the selected nodes move together.
+Studio.EditorTool {
+    id: tool
+    objectName: "pathEditor"
+
+    property var pathNode: editTarget
+    visible: active
+
+    // Working nodes in path-local coordinates; commit() writes them back.
+    property var nodes: []
+    property bool closed: false
+    // The node whose handles show, and every node a drag moves.
+    property int selectedIndex: -1
+    property var selectedIndices: []
+    // The bounding origin of the path as written: (0, 0) once normalized.
+    property point dataOrigin: Qt.point(0, 0)
+    readonly property real hitRadius: 12
+
+    function workToScreen(px, py) { return placementToScreen(pathNode, px, py) }
+    function screenToWork(sx, sy) { return placementToLocal(pathNode, sx, sy) }
+
+    onActiveChanged: { reload(); announce() }
+    onPathNodeChanged: reload()
+    Component.onCompleted: announce()
+    Component.onDestruction: if (Studio.PathEditFocus.editor === tool) Studio.PathEditFocus.editor = null
+
+    // The sidebar's point rows edit through whichever path editor is open.
+    function announce() {
+        if (active) Studio.PathEditFocus.editor = tool
+        else if (Studio.PathEditFocus.editor === tool) Studio.PathEditFocus.editor = null
+    }
+
+    function reload() {
+        selectedIndex = -1
+        selectedIndices = []
+        readPath()
+    }
+
+    function readPath() {
+        let parsed = pathNode ? Studio.PathTools.parse(pathNode.path || "") : null
+        nodes = parsed ? parsed.nodes : []
+        closed = parsed ? parsed.closed : false
+        let b = Studio.PathTools.pathBounds(nodes, closed)
+        dataOrigin = b ? Qt.point(b.minX, b.minY) : Qt.point(0, 0)
+    }
+
+    // An undo, or the path typed in the sidebar: the working nodes follow, and
+    // the selection holds while the points are still there.
+    property bool writing: false
+    Connections {
+        target: tool.pathNode
+        enabled: tool.active && !tool.writing
+        function onPathChanged() {
+            let kept = tool.selectedIndices
+            tool.readPath()
+            tool.selectedIndices = kept.filter(i => i < tool.nodes.length)
+            if (tool.selectedIndex >= tool.nodes.length) tool.selectedIndex = tool.selectedIndices.length ? tool.selectedIndices[0] : -1
+        }
+    }
+
+    function commit() {
+        normalize()
+        nodes = nodes.slice()
+        writing = true
+        setProp(pathNode, "path", Studio.PathTools.serialize(nodes, closed))
+        writing = false
+    }
+
+    // Keeps the bounding origin at (0, 0), with the placement carrying the rest.
+    function normalize() {
+        let b = Studio.PathTools.pathBounds(nodes, closed)
+        if (!b) return
+        if (!xformNode) { dataOrigin = Qt.point(b.minX, b.minY); return }
+        let o = dataOrigin
+        if (Math.abs(b.minX) < 1e-6 && Math.abs(b.minY) < 1e-6 && Math.abs(o.x) < 1e-6 && Math.abs(o.y) < 1e-6) return
+        for (let nd of nodes) { nd.ax -= b.minX; nd.ay -= b.minY }
+        let m = xformNode.matrix
+        let m0 = m.times(Qt.vector4d(0, 0, 0, 1))
+        let md = m.times(Qt.vector4d(b.minX - o.x, b.minY - o.y, 0, 1))
+        translatePlacementBy(xformNode, md.x / md.w - m0.x / m0.w + o.x, md.y / md.w - m0.y / m0.w + o.y)
+        dataOrigin = Qt.point(0, 0)
+    }
+
+    // Answers whether the press may go on to drag: a Shift or Ctrl click that
+    // took a node out of the selection does not.
+    function selectNode(i, additive) {
+        if (additive && selectedIndices.includes(i)) {
+            selectedIndices = selectedIndices.filter(j => j !== i)
+            selectedIndex = selectedIndices.length ? selectedIndices[selectedIndices.length - 1] : -1
+            return false
+        }
+        selectedIndices = additive ? selectedIndices.concat([i]) : selectedIndices.includes(i) ? selectedIndices : [i]
+        selectedIndex = i
+        return true
+    }
+
+    function clearNodeSelection() {
+        selectedIndex = -1
+        selectedIndices = []
+    }
+
+    SnapOverlay {
+        id: snap
+        space: tool.space
+        group: tool.node
+        xform: tool.scopeXform
+        snapping: tool.snapEnabled
+        guideLines: tool.snapGuides
+        targets: tool.snapTargets
+        thresholdPx: tool.snapDistance
+    }
+
+    // Where the selected nodes were when the drag began, so they move by one shared offset.
+    property var dragStart: null
+
+    // The whole selection is excluded, so a node never snaps to its own path.
+    function beginNodeDrag(i) {
+        snap.begin(tool.selection)
+        dragStart = selectedIndices.map(j => ({ index: j, ax: nodes[j].ax, ay: nodes[j].ay }))
+    }
+    function endNodeDrag() { snap.end(); dragStart = null }
+
+    // The pressed node follows the (snapped) pointer; the others keep their distance to it.
+    function moveAnchor(i, sx, sy) {
+        let nd = nodes[i]
+        if (!nd) return
+        let sp = snap.snapScreenPoint(Qt.point(sx, sy))
+        let w = screenToWork(sp.x, sp.y)
+        let from = dragStart ? dragStart.find(e => e.index === i) : null
+        if (!from) { nd.ax = w.x; nd.ay = w.y; commit(); return }
+        let dx = w.x - from.ax, dy = w.y - from.ay
+        for (let e of dragStart) {
+            let m = nodes[e.index]
+            if (m) { m.ax = e.ax + dx; m.ay = e.ay + dy }
+        }
+        commit()
+    }
+
+    // Every node inside a screen rectangle, added to the selection with a modifier.
+    function selectInside(r, additive) {
+        let inside = []
+        for (let i = 0; i < nodes.length; ++i) {
+            let p = workToScreen(nodes[i].ax, nodes[i].ay)
+            if (p.x >= r.x && p.y >= r.y && p.x <= r.x + r.width && p.y <= r.y + r.height) inside.push(i)
+        }
+        selectedIndices = additive ? Array.from(new Set(selectedIndices.concat(inside))) : inside
+        selectedIndex = selectedIndices.length ? selectedIndices[selectedIndices.length - 1] : -1
+    }
+
+    // A smooth node's other handle stays in line, a symmetric one's as long too.
+    function moveHandle(i, which, sx, sy) {
+        let nd = nodes[i]
+        if (!nd) return
+        let type = Studio.PathTools.nodeType(nd)
+        let w = screenToWork(sx, sy)
+        if (which === 0) { nd.hasIn = true; nd.inDx = w.x - nd.ax; nd.inDy = w.y - nd.ay }
+        else { nd.hasOut = true; nd.outDx = w.x - nd.ax; nd.outDy = w.y - nd.ay }
+        nodes[i] = Studio.PathTools.followHandle(nd, which, type)
+        commit()
+    }
+
+    function neighbours(i) {
+        let n = nodes.length
+        return [nodes[closed ? (i - 1 + n) % n : Math.max(0, i - 1)], nodes[closed ? (i + 1) % n : Math.min(n - 1, i + 1)]]
+    }
+
+    // "cusp", "smooth" or "symmetric", as the sidebar's point-type buttons set it.
+    function setNodeType(i, type) {
+        if (!nodes[i]) return
+        let [prev, next] = neighbours(i)
+        nodes[i] = Studio.PathTools.withNodeType(nodes[i], type, prev, next)
+        commit()
+    }
+
+    // Node `i`'s anchor in the group's coordinates, as the sidebar shows it.
+    function groupPoint(i) {
+        let nd = nodes[i]
+        if (!nd || !node) return Qt.point(0, 0)
+        let s = workToScreen(nd.ax, nd.ay)
+        let e = scopedToElement(s.x, s.y)
+        return Qt.point(e.x - node.x, e.y - node.y)
+    }
+    function setGroupPoint(i, x, y) {
+        let nd = nodes[i]
+        if (!nd || !node) return
+        let s = scopedToScreen(x + node.x, y + node.y)
+        let w = screenToWork(s.x, s.y)
+        nd.ax = w.x; nd.ay = w.y
+        commit()
+    }
+
+    function setClosed(on) {
+        if (closed === on || nodes.length < 2) return
+        closed = on
+        commit()
+    }
+
+    // Down to two nodes at the least, a path's minimum.
+    function deleteSelected() {
+        let doomed = selectedIndices.slice().sort((a, b) => b - a).slice(0, Math.max(0, nodes.length - 2))
+        if (!doomed.length) return
+        for (let i of doomed) nodes.splice(i, 1)
+        clearNodeSelection()
+        commit()
+    }
+
+    // straight -> symmetric (handles along the neighbours) -> cusp -> straight.
+    function cycleNodeType(i) {
+        let nd = nodes[i]
+        if (!nd.hasIn && !nd.hasOut) { setNodeType(i, "symmetric"); return }
+        if (Studio.PathTools.nodeType(nd) !== "cusp") { setNodeType(i, "cusp"); return }
+        nd.hasIn = false; nd.hasOut = false; nd.smooth = false; nd.kind = ""
+        nd.inDx = nd.inDy = nd.outDx = nd.outDy = 0
+        commit()
+    }
+
+    // { seg, t, dist } of the nearest point on the path to a screen point, by sampling.
+    function nearestSegment(sx, sy) {
+        let count = closed ? nodes.length : nodes.length - 1
+        let best = null
+        const steps = 24
+        for (let i = 0; i < count; i++) {
+            let a = nodes[i], b = nodes[(i + 1) % nodes.length]
+            for (let s = 0; s <= steps; s++) {
+                let t = s / steps
+                let w = Studio.PathTools.cubicPoint(a, b, t)
+                let p = workToScreen(w.x, w.y)
+                let d = Math.hypot(p.x - sx, p.y - sy)
+                if (!best || d < best.dist) best = { seg: i, t: t, dist: d }
+            }
+        }
+        return best
+    }
+
+    function insertAt(screenPt) {
+        let near = nearestSegment(screenPt.x, screenPt.y)
+        if (!near) return
+        let a = nodes[near.seg], b = nodes[(near.seg + 1) % nodes.length]
+        let split = Studio.PathTools.splitSegment(a, b, near.t)
+        if (split.curved) {
+            a.outDx = split.aOut.dx; a.outDy = split.aOut.dy
+            b.inDx = split.bIn.dx; b.inDy = split.bIn.dy
+        }
+        nodes.splice(near.seg + 1, 0, split.node)
+        selectedIndex = near.seg + 1
+        selectedIndices = [selectedIndex]
+        commit()
+    }
+
+    PathHandles { editor: tool; interactive: true }
+
+    // Beneath the handles: a press on a segment bends it, sharing the pull
+    // between both control points; a drag across empty space selects nodes.
+    MouseArea {
+        id: bg
+        anchors.fill: parent
+        enabled: tool.active
+        acceptedButtons: Qt.LeftButton
+        preventStealing: true
+        z: -1
+        property var segDrag: null
+        property bool gestureOpen: false
+        property point bandFrom: Qt.point(0, 0)
+        property bool banding: false
+        readonly property rect bandRect: Qt.rect(Math.min(bandFrom.x, mouseX), Math.min(bandFrom.y, mouseY), Math.abs(mouseX - bandFrom.x), Math.abs(mouseY - bandFrom.y))
+
+        onPressed: (mouse) => {
+            segDrag = null
+            banding = false
+            let near = tool.nearestSegment(mouse.x, mouse.y)
+            if (!near || near.dist > tool.hitRadius) { bandFrom = Qt.point(mouse.x, mouse.y); banding = true; return }
+            tool.beginEdit(i18n("Bend Segment"))
+            gestureOpen = true
+            let t = Math.max(0.15, Math.min(0.85, near.t))
+            let a = tool.nodes[near.seg], b = tool.nodes[(near.seg + 1) % tool.nodes.length]
+            let c = Studio.PathTools.cubicPoint(a, b, t)
+            segDrag = { index: near.seg, t: t, curveX: c.x, curveY: c.y,
+                        typeA: Studio.PathTools.nodeType(a), typeB: Studio.PathTools.nodeType(b),
+                        aOutDx: a.hasOut ? a.outDx : 0, aOutDy: a.hasOut ? a.outDy : 0,
+                        bInDx: b.hasIn ? b.inDx : 0, bInDy: b.hasIn ? b.inDy : 0 }
+        }
+
+        onPositionChanged: (mouse) => {
+            if (!segDrag) return
+            let sx = mouse.x, sy = mouse.y
+            tool.scheduleDrag(() => {
+                let w = tool.screenToWork(sx, sy)
+                let dX = w.x - segDrag.curveX, dY = w.y - segDrag.curveY
+                let mt = 1 - segDrag.t
+                let denom = Math.max(0.001, 3 * mt * mt * segDrag.t + 3 * mt * segDrag.t * segDrag.t)
+                let hx = dX / denom, hy = dY / denom
+                let ia = segDrag.index, ib = (segDrag.index + 1) % tool.nodes.length
+                let a = tool.nodes[ia], b = tool.nodes[ib]
+                a.hasOut = true; a.outDx = segDrag.aOutDx + hx; a.outDy = segDrag.aOutDy + hy
+                b.hasIn = true; b.inDx = segDrag.bInDx + hx; b.inDy = segDrag.bInDy + hy
+                // A smooth end keeps its other handle in line.
+                tool.nodes[ia] = Studio.PathTools.followHandle(a, 1, segDrag.typeA)
+                tool.nodes[ib] = Studio.PathTools.followHandle(b, 0, segDrag.typeB)
+                tool.commit()
+            })
+        }
+
+        onReleased: (mouse) => {
+            if (gestureOpen) { gestureOpen = false; tool.endEdit() }
+            if (segDrag) { segDrag = null; return }
+            let additive = (mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) !== 0
+            if (banding && bandRect.width + bandRect.height > 4) tool.selectInside(bandRect, additive)
+            else if (!additive) tool.clearNodeSelection()
+            banding = false
+        }
+
+        onCanceled: {
+            banding = false
+            if (!gestureOpen) return
+            gestureOpen = false
+            segDrag = null
+            tool.cancelEdit()
+        }
+
+        onDoubleClicked: (mouse) => tool.insertAt(Qt.point(mouse.x, mouse.y))
+    }
+
+    Rectangle {
+        visible: bg.banding && bg.pressed
+        x: bg.bandRect.x
+        y: bg.bandRect.y
+        width: bg.bandRect.width
+        height: bg.bandRect.height
+        color: Qt.alpha(palette.highlight, 0.15)
+        border.color: palette.highlight
+        border.width: 1
+    }
+
+    Shortcut {
+        sequences: Studio.Keymap.keys("path.deletePoints")
+        enabled: tool.active && tool.selectedIndices.length > 0 && !Studio.ModifierWatcher.editingText
+        onActivated: tool.deleteSelected()
+    }
+}

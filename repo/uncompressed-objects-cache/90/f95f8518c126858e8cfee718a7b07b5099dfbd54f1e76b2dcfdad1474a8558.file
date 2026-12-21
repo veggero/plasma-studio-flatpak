@@ -1,0 +1,92 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The row under a point curve while a point is picked: its input and output
+// (its time and value on a clock, in seconds), and the way to take it out.
+// With no point picked there is no row; it opens under the curve as one is.
+Item {
+    id: controls
+
+    required property var point
+    required property int index
+    required property bool canRemove
+    required property bool timeDomain
+    required property string xLabel
+    required property string yLabel
+    property var manager
+
+    signal removeRequested()
+    signal xEdited(real value)
+    signal yEdited(real value)
+
+    // Stored in milliseconds on a clock, read in seconds.
+    readonly property var format: controls.timeDomain ? ({ decimals: 2, unit: "s", scale: 0.001 }) : ({ decimals: 2 })
+    // The last point shown, so the row closes on its values rather than blanks.
+    property var shown: controls.point
+    onPointChanged: if (controls.point) controls.shown = controls.point
+
+    implicitHeight: controls.point ? row.implicitHeight : 0
+    Layout.preferredHeight: implicitHeight
+    visible: implicitHeight > 0
+    clip: true
+    opacity: controls.point ? 1 : 0
+    Behavior on implicitHeight { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+    RowLayout {
+        id: row
+        width: parent.width
+        spacing: Studio.SettingStyle.columnGap
+
+        SettingLabel {
+            text: controls.timeDomain ? i18nc("@label the selected point of a curve", "Point %1", controls.index + 1)
+                                      : i18nc("@label a curve point's input and output values", "In · Out")
+        }
+
+        component Coordinate: DraggableValueBox {
+            property string label
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            manager: controls.manager
+            format: controls.format
+            dragSensitivity: controls.timeDomain ? 10 : 0.002
+            ToolTip.visible: hovered && !dragging
+            ToolTip.text: label
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+
+        Coordinate {
+            label: controls.xLabel
+            value: controls.shown ? controls.shown[0] : 0
+            onValueEdited: (v) => controls.xEdited(v)
+        }
+
+        Coordinate {
+            label: controls.yLabel
+            value: controls.shown ? controls.shown[1] : 0
+            onValueEdited: (v) => controls.yEdited(v)
+        }
+
+        ToolButton {
+            Accessible.name: ToolTip.text
+            icon.name: "list-remove"
+            display: AbstractButton.IconOnly
+            implicitWidth: Studio.SettingStyle.keyColumnWidth
+            implicitHeight: Studio.SettingStyle.keyColumnWidth
+            icon.width: Kirigami.Units.iconSizes.small * 0.75
+            icon.height: Kirigami.Units.iconSizes.small * 0.75
+            enabled: controls.canRemove
+            onClicked: controls.removeRequested()
+            ToolTip.text: i18n("Remove the selected point")
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+}

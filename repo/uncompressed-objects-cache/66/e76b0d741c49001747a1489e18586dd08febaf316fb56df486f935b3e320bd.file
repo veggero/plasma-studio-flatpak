@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 2D Element
+ * @description Base for everything that takes part in the composition itself, whether it is seen or only heard.
+ * @typedef {Element} Element2D
+ * @internal {bool} hidden - Hidden
+ * @internal {bool} silent - Silent
+ */
+import Studio
+
+// Nothing of its own: it exists so that an ordinary port can say it takes
+// something from the composition, and so refuse a 3D object - which has no
+// picture and is only ever seen through a 3D Camera.
+Element {
+}

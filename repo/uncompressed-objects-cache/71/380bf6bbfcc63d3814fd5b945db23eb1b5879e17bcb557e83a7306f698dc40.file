@@ -1,0 +1,828 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtCore as QtCore
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One open document and everything that edits it: its manager and session,
+// the header, the three views, the panels around them, the footer, and the
+// dialogs that guard it from being lost. The window holds one per document it
+// has open, side by side, and shows one at a time.
+Page {
+    id: root
+    padding: 0
+    background: Rectangle { color: palette.base }
+
+    // Whether this is the application at all, as the window says; gates every dialog nobody is there to answer.
+    property bool interactive: false
+    // Whether this document is the one the window shows. One put aside plays
+    // nothing and answers no key; the window also takes it out of its scene.
+    property bool shown: true
+    // Set while the welcome screen covers the window.
+    property bool covered: false
+
+    // What the window does for every document alike.
+    signal welcomeRequested(bool atOnce, string page)
+    signal openRequested()
+    signal settingsRequested(string category)
+    signal quitRequested()
+    signal closeRequested()
+    signal nextDocumentRequested()
+    signal previousDocumentRequested()
+    // A document took this one's place, from `file` or made new.
+    signal documentReplaced(url file)
+
+    Studio.NodeManager {
+        id: nodeManager
+        stillSeconds: Studio.AppSettings.stillSeconds
+    }
+    readonly property alias manager: nodeManager
+    readonly property alias session: session
+    // The questions a close or an open asks, each made the first time it is
+    // asked: item is the dialog once made, load() makes it. Popups are not in
+    // the window's visual tree, so a test cannot walk to them.
+    readonly property alias unsavedPrompt: unsavedPrompt
+    readonly property alias rendersPrompt: renderPrompt
+    readonly property alias recoverPrompt: recoveryPrompt
+    // A picture of the project being taken for the welcome screen, which a close waits for.
+    readonly property alias thumbnailer: thumbnailer
+    // The least width the panels and the view between them take.
+    readonly property real leastWidth: leftPane.minimumSize + rightPane.minimumSize + mainSplit.viewMinimumWidth + 2
+    // Brought back in front, the keys go to the view on show.
+    onShownChanged: {
+        root.keepLeftView()
+        if (root.shown) Qt.callLater(root.focusView)
+        // A path being edited here is not what Delete and Ctrl+D mean in the one in front.
+        else if (Studio.PathEditFocus.editor && root.holds(Studio.PathEditFocus.editor)) Studio.PathEditFocus.editor = null
+    }
+    function holds(item) {
+        for (let i = item; i; i = i.parent) if (i === root) return true
+        return false
+    }
+    function focusView() {
+        if (!root.shown) return
+        if (viewStack.currentIndex === Studio.AppHeader.Code) codeView.focusEditor()
+        else [nodeGraphView, root.currentMonitor][viewStack.currentIndex].forceActiveFocus()
+    }
+
+    // The document's file, its autosave and the recent files, and what is
+    // asked before it is saved, replaced or closed.
+    Studio.DocumentSession {
+        id: session
+        manager: nodeManager
+        interactive: root.interactive
+        shown: root.shown
+        unappliedCode: codeView.pendingEdit
+        autosave.intervalMs: Studio.AppSettings.autosaveSeconds > 0 ? Math.max(10, Studio.AppSettings.autosaveSeconds) * 1000 : 0
+
+        onCodeSettleAsked: codeView.settleBeforeSave(() => session.resume(), () => session.cancel())
+        onRendersAsked: renderPrompt.load().open()
+        onUnsavedChangesAsked: unsavedPrompt.load().open()
+        onSaveLocationAsked: (suggested) => saveDialog.ask(suggested)
+        onReplaceAsked: (file) => replacePrompt.load().ask(file)
+        onRecoveryOffered: (document, recovery, when, name) => recoveryPrompt.load().offer(document, recovery, when, name)
+        onRelinkAsked: (source, node) => relinkDialog.load().openFor(source, node)
+        onTrustReviewAsked: appHeader.currentGlobalView = Studio.AppHeader.Code
+        onWelcomeAsked: root.welcomeRequested(true, "")
+        // A saved project is pictured for the welcome screen.
+        onSaved: (file) => thumbnailer.capture(file)
+        onDocumentReplaced: (file) => {
+            root.documentReady(file)
+            root.documentReplaced(file)
+        }
+    }
+
+    Studio.ProjectThumbnailer {
+        id: thumbnailer
+        subject: root.pageNode ?? nodeManager.activeNode
+        unchanged: !nodeManager.dirty
+        keep: Studio.AppSettings.keepProjectPreviews
+        canGrab: root.shown && appHeader.currentGlobalView === Studio.AppHeader.Preview && !audioEditorView.suitsActiveNode && !root.covered
+    }
+
+    Studio.DialogLoader {
+        id: unsavedPrompt
+        host: root
+        sourceComponent: Studio.UnsavedChangesDialog {
+            objectName: "unsavedPrompt"
+            anchors.centerIn: parent
+            documentName: String(session.file) === "" ? "" : session.name
+            closing: session.pending === Studio.DocumentSession.Close
+            onSaveRequested: session.saveFirst()
+            onDiscardRequested: session.discard()
+            onRejected: session.cancel()
+        }
+    }
+
+    // Every document that takes the editor's starts a fresh editing session.
+    function documentReady(file) {
+        thumbnailer.cancel()
+        effectListView.resetSessionState()
+        if (filesPage.item) filesPage.item.resetSessionState()
+        appHeader.currentGlobalView = Studio.AppHeader.Preview
+        root.awaitingTime = String(file) !== ""
+        root.showTimeOnOpen()
+    }
+
+    // A project opened from its file shows the Timeline when it plays out over
+    // time and no time panel is up: the panels are the window's, not saved
+    // with it. Its media say how long they last as they arrive, until the
+    // first edit or panel picked.
+    property bool awaitingTime: false
+    function showTimeOnOpen() {
+        if (!root.awaitingTime || !root.timelineHasContent || viewFooter.timeShown) return
+        root.awaitingTime = false
+        viewFooter.requestBottom(Studio.ViewFooter.Timeline)
+    }
+    Connections {
+        target: root
+        enabled: root.awaitingTime
+        function onTimelineHasContentChanged() { root.showTimeOnOpen() }
+    }
+    Connections {
+        target: nodeManager
+        enabled: root.awaitingTime
+        function onUndoStateChanged() { root.awaitingTime = false }
+    }
+    Connections {
+        target: viewFooter
+        enabled: root.awaitingTime
+        function onBottomViewChanged() { root.awaitingTime = false }
+    }
+
+    // The Safe Mode notice goes once the Code view, which says the same, shows.
+    Connections {
+        target: appHeader
+        function onCurrentGlobalViewChanged() { if (appHeader.currentGlobalView === Studio.AppHeader.Code) session.dismissSafeModeNotice() }
+    }
+
+    Studio.DialogLoader {
+        id: recoveryPrompt
+        host: root
+        sourceComponent: Studio.RecoveryDialog {
+            id: recovery
+            objectName: "recoveryPrompt"
+            anchors.centerIn: parent
+            onRestoreRequested: session.restore(recovery.recoveryFile, recovery.documentFile)
+            onDiscardRequested: Studio.FileSaver.remove(recovery.recoveryFile)
+        }
+    }
+
+    // What the user does about a file MediaResolver noticed moved.
+    Studio.DialogLoader {
+        id: relinkDialog
+        host: root
+        sourceComponent: Studio.RelinkDialog {
+            objectName: "relinkDialog"
+            manager: nodeManager
+            anchors.centerIn: parent
+
+            onRelinked: (oldSource, newFile, nodeCount, fileCount) => {
+                Studio.AppNotifier.info(fileCount > 1 ? i18np("Relinked %1 file", "Relinked %1 files", fileCount)
+                    : nodeCount === 1 ? i18n("Relinked %1", Studio.MediaResolver.fileName(String(newFile)))
+                    : i18np("Relinked %1 clip to %2", "Relinked %1 clips to %2", nodeCount,
+                            Studio.MediaResolver.fileName(String(newFile))))
+            }
+        }
+    }
+
+    // Edit script, from the sidebar: the Code view with the caret in that script.
+    Connections {
+        target: nodeManager.logic
+        function onScriptEditRequested(node, kind, index, action) {
+            appHeader.currentGlobalView = Studio.AppHeader.Code
+            codeView.showScript(node, kind, index, action)
+        }
+    }
+
+    Studio.DialogLoader {
+        id: renderPrompt
+        host: root
+        sourceComponent: Studio.RendersRunningDialog {
+            objectName: "renderPrompt"
+            anchors.centerIn: parent
+            // Alone, only the renders queued from this document are its business.
+            owner: session.closeScope === Studio.DocumentSession.Document ? nodeManager : null
+            onStopRequested: session.stopRenders()
+            // Kept on, or the renders asked about all ended while it was up: the close is put down, or goes on.
+            onKeepRequested: session.cancel()
+            onRendersEnded: session.stopRenders()
+        }
+    }
+
+    // The panels a new document asked to start with; null keeps what the editor has.
+    function applyStartupViews(views) {
+        if (!views) return
+        root.awaitingTime = false
+        appHeader.currentGlobalView = views.global
+        viewFooter.leftView = views.left
+        viewFooter.rightOpen = views.right
+        viewFooter.requestBottom(views.bottom)
+    }
+
+    // Whichever view is showing the document: the preview, or the audio
+    // editor that replaces it for a node that only makes sound.
+    readonly property var currentMonitor:
+        audioEditorView.suitsActiveNode ? audioEditorView : playbackView
+    function seekCurrent(time) { root.currentMonitor.seekTo(time) }
+    function toggleCurrent() { root.currentMonitor.togglePlay() }
+
+    // Component name of the toolbar tool armed for draw-to-create in the
+    // Preview view, or empty.
+    property string activeTool: ""
+
+    // Asks a node made from the toolbar for the file it reads.
+    Studio.SourcePrompt { id: sourcePrompt; manager: nodeManager }
+
+    // Whether the document has scenes for the footer to offer a view of.
+    Studio.NodesOfType {
+        id: scenesNodes
+        manager: nodeManager
+        type: "Scenes"
+    }
+
+    Studio.NodeSuggestions {
+        id: nodeSuggestions
+        manager: nodeManager
+        audioRange: viewStack.showing(Studio.AppHeader.Preview) && audioEditorView.suitsActiveNode && audioEditorView.hasSelection
+    }
+
+    // Every node added from the header or the palette comes through here.
+    // `mode`: "chain" onto the selection, "new" as an element of its own,
+    // "nodes" and then shown in the graph, "combine" the selection into it.
+    // The palette offering what the lane picked in the timeline takes.
+    function addLaneEffect() {
+        addNodePalette.openFiltered(laneInspector.offers, (component) => {
+            nodeSuggestions.noteUsed(component)
+            laneInspector.add(component)
+        })
+    }
+
+    function addNode(component, mode) {
+        nodeSuggestions.noteUsed(component)
+        if (mode === "combine") { nodeManager.combineSelection(component); return }
+        if (mode === "new") nodeManager.selectNodes([])
+        // A node with a @create module is armed in the preview rather than
+        // dropped, toggling off if already armed.
+        if (mode !== "nodes" && Studio.EditorFiles.getEditorComponentUrl(component, "create") !== "") {
+            appHeader.currentGlobalView = Studio.AppHeader.Preview
+            root.activeTool = (root.activeTool === component) ? "" : component
+            return
+        }
+        root.activeTool = ""
+        if (audioEditorView.suitsActiveNode && mode === "chain") { audioEditorView.applyEffect(component); return }
+        // A lane picked in the timeline is what the sidebar shows, and what an effect goes on, as with its own Add effect.
+        if (mode === "chain" && laneInspector.visible && laneInspector.offers(component)) { laneInspector.add(component); return }
+        // A range goes on a picked picture as a drop on it puts it: measuring
+        // it, under a mask the next grade goes on.
+        // Off any page, that is what is on show, effects and all.
+        const picked = nodeManager.selectedNode
+        // Named as the toolbar and the settings name it: "Add RGB Curves", not its file's "RGBCurves".
+        const addText = i18n("Add %1", Studio.JSDocParser.getNodeName(component.replace(/ /g, "")))
+        const content = !picked || nodeManager.containerOf(picked) ? picked : nodeManager.activeNode
+        if (mode === "chain" && content && content.targets === undefined && Studio.JSDocParser.typeDerivesFrom(component, "RangeBase")
+            && nodeManager.selectionSatisfiesType(content, "Element2D")) {
+            nodeManager.journal.beginGesture(addText)
+            const mask = maskWiring.rangeOver(nodeManager, component, content, null)
+            nodeManager.journal.endGesture()
+            if (mask) nodeManager.selectedNode = mask
+            return
+        }
+        // Made and dressed as one step, which one Undo takes back whole.
+        nodeManager.journal.beginGesture(addText)
+        let node = nodeManager.addEffect(component)
+        Studio.NewShapeStyle.dress(nodeManager, node)
+        nodeManager.journal.endGesture()
+        sourcePrompt.promptFor(node, true)
+        if (mode === "nodes") {
+            appHeader.currentGlobalView = Studio.AppHeader.Nodes
+            Qt.callLater(nodeGraphView.reveal, node)
+        }
+    }
+
+    function applyPreset(preset, mode) {
+        root.activeTool = ""
+        if (preset.kind !== "nodes") {
+            nodeManager.clipboard.addEffectsOntoSelection(Studio.UserPresets.fragments(preset.file), i18n("Add %1", preset.label))
+            return
+        }
+        // A preset of nodes comes in as they were pasted, and is found in the Nodes view.
+        let node = nodeManager.clipboard.addNodes(Studio.UserPresets.nodesFragment(preset.file), i18n("Add %1", preset.label))
+        if (node && mode === "nodes") appHeader.currentGlobalView = Studio.AppHeader.Nodes
+        if (node && appHeader.currentGlobalView === Studio.AppHeader.Nodes) nodeGraphView.revealPlaced(node)
+    }
+
+    Studio.MaskWiring { id: maskWiring }
+
+    Studio.AddNodePalette {
+        id: addNodePalette
+        objectName: "addNodePalette"
+        parent: appHeader
+        // Under Add node, moved left as far as a narrow window needs.
+        x: Math.min(appHeader.addButton.x + appHeader.leftPadding, root.width - width - Kirigami.Units.largeSpacing)
+        y: appHeader.height + Kirigami.Units.smallSpacing
+        manager: nodeManager
+        suggestions: nodeSuggestions
+        // What addNode puts an effect on while a lane is picked.
+        laneName: laneInspector.visible && laneInspector.lane ? laneInspector.lane.name : ""
+        onChosen: (component, mode) => root.addNode(component, mode)
+        // The audio editor puts an effect on its range, which a preset's cannot follow.
+        presetsAllowed: !audioEditorView.suitsActiveNode
+        onPresetChosen: (preset, mode) => root.applyPreset(preset, mode)
+    }
+
+    // Every key the window answers to itself; Settings › Shortcuts lists them from Keymap.
+    Studio.WindowKeys {
+        manager: nodeManager
+        shown: root.shown
+        currentView: appHeader.currentGlobalView
+        monitor: root.currentMonitor
+        timePanelShown: bottomPane.open && viewFooter.timeShown
+        view: [nodeGraphView, root.currentMonitor, codeView][appHeader.currentGlobalView]
+        timeline: timelineView
+        paletteOpen: addNodePalette.opened
+        covered: root.covered
+        onNewRequested: root.welcomeRequested(false, "")
+        onOpenRequested: root.openRequested()
+        onSaveRequested: session.save()
+        onSaveAsRequested: session.saveAs()
+        onCloseRequested: root.closeRequested()
+        onNextDocumentRequested: root.nextDocumentRequested()
+        onPreviousDocumentRequested: root.previousDocumentRequested()
+        onSettingsRequested: root.settingsRequested("")
+        onHelpRequested: appHeader.toggleHelp()
+        // Through the window's onClosing, so unsaved changes and running renders are asked about first.
+        onQuitRequested: root.quitRequested()
+        // As the header's Add node: over Add effect's palette, it shows every node instead.
+        onAddNodeRequested: addNodePalette.opened && !addNodePalette.effectsOnly ? addNodePalette.close() : addNodePalette.openFor(false)
+        onAddEffectRequested: laneInspector.visible ? root.addLaneEffect() : addNodePalette.openFor(true)
+        onViewRequested: (index) => appHeader.currentGlobalView = index
+    }
+
+    // The footer's account of what the view shows: the graph's size in
+    // Nodes (its problems beside it), the page and frame rate in Preview.
+    readonly property var pageNode: Studio.SourceChain.from(nodeManager.activeNode).find(n => Studio.JSDocParser.getComponentName(n) === "Canvas") ?? null
+    readonly property string statusText: {
+        let parts = []
+        if (appHeader.currentGlobalView === Studio.AppHeader.Nodes) {
+            parts.push(i18np("%1 node", "%1 nodes", nodeGraphView.nodeCount))
+            return parts.join(" · ")
+        }
+        if (appHeader.currentGlobalView === Studio.AppHeader.Code) return ""
+        // A shape or a mask armed from the header says how it is made.
+        if (playbackView.toolHint !== "") return playbackView.toolHint
+        // Sound alone: the format it is mixed and exported in.
+        if (audioEditorView.suitsActiveNode) return i18nc("footer: the format sound is mixed in", "48 kHz · stereo")
+        // In whole pixels, as exported: a page sized by a dragged crop has decimals.
+        if (root.pageNode) parts.push(i18nc("canvas size", "%1×%2", String(Math.round(root.pageNode.width)), String(Math.round(root.pageNode.height))))
+        let fps = nodeManager.documentFps
+        if (root.pageNode && fps > 0) parts.push(i18nc("frame rate", "%1 fps", Studio.Timecode.rateText(fps)))
+        return parts.join(" · ")
+    }
+
+    // Where the floating chips at the top of the view shown end, which the
+    // window's notifications go under.
+    readonly property real chipsBottom: viewStack.currentIndex === Studio.AppHeader.Nodes ? nodeGraphView.chipRowBottom
+                                      : viewStack.currentIndex === Studio.AppHeader.Preview && playbackView.visible ? playbackView.chipRowBottom : 0
+
+    // Tab follows the page's children, where the footer lands first; put
+    // back last, it goes the way the eye reads: header, panels, footer.
+    Component.onCompleted: {
+        viewFooter.parent = null
+        viewFooter.parent = root
+        // The left panel open as the window last had it, as the panes' sizes are.
+        if (root.interactive) viewFooter.leftView = Number(panels.value("leftView", -1))
+    }
+    QtCore.Settings {
+        id: panels
+        category: "Panels"
+    }
+    // The one of the document on show: another tab's, or a template's in it, changed out of
+    // sight, is not what the window was left with; brought in front, it is.
+    function keepLeftView() { if (root.interactive && root.shown) panels.setValue("leftView", viewFooter.leftView) }
+    Connections {
+        target: viewFooter
+        function onLeftViewChanged() { root.keepLeftView() }
+    }
+
+    header: Studio.AppHeader {
+        id: appHeader
+        objectName: "appHeader"
+        manager: nodeManager
+        suggestions: nodeSuggestions
+        activeTool: root.activeTool
+        // Add node shows held down while the palette is its own, not Add effect's.
+        paletteOpen: addNodePalette.opened && !addNodePalette.effectsOnly
+        onNewRequested: root.welcomeRequested(false, "")
+        onOpenRequested: root.openRequested()
+        onSaveRequested: session.save()
+        onSaveAsRequested: session.saveAs()
+        onSaveAsTemplateRequested: saveTemplateDialog.load().open()
+        hasFile: session.file.toString() !== ""
+        files: filesPage.item
+        onVersionsRequested: versionsDialog.load().open()
+        onSettingsRequested: (category) => root.settingsRequested(category)
+        onWelcomePageRequested: (page) => root.welcomeRequested(false, page)
+        onAddNodeRequested: addNodePalette.toggle()
+        onSuggestionActivated: (component, combine) => root.addNode(component, combine ? "combine" : "chain")
+        onSuggestionDropped: (component) => nodeSuggestions.noteUsed(component)
+    }
+
+    footer: Studio.ViewFooter {
+        id: viewFooter
+        objectName: "viewFooter"
+        // A document made to play at a frame rate has its timeline from the
+        // start, where the first clip is dropped.
+        timelineAvailable: root.timelineHasContent || nodeManager.documentFps > 0
+        keyframesAvailable: keyframesView.sheet.hasRows
+        scenesAvailable: scenesNodes.first !== null
+        statusText: root.statusText
+        outputLive: outputStatus.live || outputStatus.recording
+        safeMode: nodeManager.safeMode
+        onSafeModeClicked: appHeader.currentGlobalView = Studio.AppHeader.Code
+        problemCount: appHeader.currentGlobalView === Studio.AppHeader.Nodes ? nodeGraphView.problemCount : 0
+        nextProblem: nodeGraphView.nextProblem ? nodeGraphView.nextProblem.title : ""
+        onProblemsClicked: nodeGraphView.showNextProblem()
+
+        Studio.ViewFooterStatus {
+            shown: nodeManager.interaction.running
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                Rectangle { width: 7; height: 7; radius: 3.5; color: Kirigami.Theme.positiveTextColor }
+                Label {
+                    text: i18nc("footer: the page is being tried", "Trying")
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.positiveTextColor
+                }
+            }
+        }
+        Studio.ViewFooterStatus {
+            shown: outputStatus.busy
+            Studio.OutputStatusBar { id: outputStatus }
+        }
+    }
+
+    FileDialog {
+        id: saveDialog
+        title: i18nc("@title:window", "Save Project")
+        fileMode: FileDialog.SaveFile
+        // No defaultSuffix: Qt's own dialog adds it after asking about the bare name,
+        // and saves over a project of that name unasked. The session adds ".qml"
+        // and asks itself (replaceAsked).
+        currentFolder: Studio.LastFolder.folder
+        nameFilters: [i18n("Plasma Studio projects (*.qml)")]
+
+        function ask(suggested) {
+            saveDialog.selectedFile = suggested
+            saveDialog.open()
+        }
+        onAccepted: session.saveTo(selectedFile)
+        onRejected: session.cancel()
+    }
+
+    // A name typed bare that, as a project file, is another project's.
+    Studio.DialogLoader {
+        id: replacePrompt
+        host: root
+        sourceComponent: Kirigami.PromptDialog {
+            id: prompt
+            objectName: "replacePrompt"
+            property url file
+            function ask(file) {
+                prompt.file = file
+                prompt.open()
+            }
+            title: i18nc("@title:window", "Replace “%1”?", Studio.MediaResolver.fileName(String(prompt.file)))
+            subtitle: i18n("Another project is saved under this name. Saving writes this one in its place; what it holds now is kept among its earlier versions.")
+            dialogType: Kirigami.PromptDialog.Warning
+            standardButtons: Kirigami.Dialog.NoButton
+            customFooterActions: [
+                Kirigami.Action {
+                    text: i18nc("@action:button", "Replace")
+                    icon.name: "document-save"
+                    onTriggered: {
+                        prompt.close()
+                        session.saveOver(prompt.file)
+                    }
+                },
+                Kirigami.Action {
+                    text: i18nc("@action:button", "Choose Another Name")
+                    icon.name: "document-save-as"
+                    onTriggered: {
+                        prompt.close()
+                        saveDialog.ask(prompt.file)
+                    }
+                }
+            ]
+            onRejected: session.cancel()
+        }
+    }
+
+    Studio.DialogLoader {
+        id: saveTemplateDialog
+        host: root
+        sourceComponent: Studio.SaveTemplateDialog {
+            manager: nodeManager
+        }
+    }
+
+    Studio.DialogLoader {
+        id: versionsDialog
+        host: root
+        sourceComponent: Studio.VersionsDialog {
+            manager: nodeManager
+            // Not `session`: in here that is the dialog's own.
+            session: root.session
+        }
+    }
+
+    // A sidebar page, built the first time it is shown and kept alive
+    // across switches.
+    component LazyPage: Loader {
+        required property int page
+        readonly property bool wanted: leftPane.open && leftStack.currentIndex === page
+        onWantedChanged: if (wanted) active = true
+        active: false
+    }
+
+    Component {
+        id: splitHandle
+        Studio.SplitHandle {}
+    }
+
+    readonly property bool timelineHasContent: nodeManager.timelineHasContent
+    // The same frame around all three views: the left panels and the
+    // effect list run the full height, the time panels sit under the view.
+    // The panels slide in and out from the footer's toggles.
+    SplitView {
+        id: mainSplit
+        anchors.fill: parent
+        orientation: Qt.Horizontal
+        handle: splitHandle
+        // The least the view in the middle keeps, across and down, however the panels are dragged.
+        readonly property real viewMinimumWidth: Kirigami.Units.gridUnit * 30
+        readonly property real viewMinimumHeight: Kirigami.Units.gridUnit * 12
+
+        // Left sidebar. Each page is built the first time it is shown,
+        // and the one last shown stays while the pane slides shut.
+        Studio.SlidingPane {
+            id: leftPane
+            objectName: "leftPane"
+            name: "left"
+            edge: Qt.LeftEdge
+            open: viewFooter.leftView >= 0
+            minimumSize: 150
+            defaultSize: Kirigami.Units.gridUnit * 14.5
+            // The node settings keep their room first; this side gives way.
+            maximumSize: mainSplit.width - mainSplit.viewMinimumWidth - rightPane.extent
+            SplitView.fillHeight: true
+
+            Studio.FadeStack {
+                id: leftStack
+                objectName: "leftSidebar"
+                anchors.fill: parent
+                currentIndex: Math.max(0, viewFooter.leftView)
+                Connections {
+                    target: viewFooter
+                    function onLeftViewChanged() { if (viewFooter.leftView >= 0) leftStack.currentIndex = viewFooter.leftView }
+                }
+
+                LazyPage {
+                    id: filesPage
+                    page: 0
+                    sourceComponent: Studio.FilesView { manager: nodeManager; lanes: timelineView.edits }
+                }
+                LazyPage {
+                    page: 1
+                    sourceComponent: Studio.ProjectBinView {
+                        manager: nodeManager
+                        lanes: timelineView.edits
+                        onShowInLanesRequested: viewFooter.requestBottom(Studio.ViewFooter.Timeline)
+                    }
+                }
+                LazyPage {
+                    page: 2
+                    sourceComponent: Studio.NodeTreeView { manager: nodeManager }
+                }
+            }
+        }
+
+        SplitView {
+            id: centerSplit
+            SplitView.fillWidth: true
+            SplitView.fillHeight: true
+            SplitView.minimumWidth: mainSplit.viewMinimumWidth
+            orientation: Qt.Vertical
+            handle: splitHandle
+
+            // The three views; the one switched to fades in over the
+            // last, from the side its button is on.
+            Studio.FadeStack {
+                id: viewStack
+                objectName: "viewStack"
+                SplitView.fillWidth: true
+                SplitView.fillHeight: true
+                currentIndex: appHeader.currentGlobalView
+                slide: Kirigami.Units.gridUnit
+                // The view a document put aside comes back to is no longer on show.
+                function shownAndShowing(index) { return root.shown && viewStack.showing(index) }
+                onCurrentIndexChanged: {
+                    if (currentIndex === Studio.AppHeader.Code) codeView.refreshFromScene()
+                    if (currentIndex !== Studio.AppHeader.Preview) root.activeTool = ""
+                    // The keys go where the eyes go, not to a view out of sight.
+                    root.focusView()
+                }
+
+                // Alive across view switches; a hidden card's stills stand down.
+                Studio.NodeGraphView {
+                    id: nodeGraphView
+                    objectName: "nodeGraphView"
+                    manager: nodeManager
+                    active: viewStack.shownAndShowing(Studio.AppHeader.Nodes)
+                    // A clip picked on the timeline is deleted whole, not its outermost effect.
+                    editSuppressed: timelineView.holdsKeys && timelineView.selectedClip !== null
+                    // A wire dropped on empty canvas, or a double-click there: what goes here?
+                    onNodeRequested: (request) => addNodePalette.openFiltered(
+                        (component) => !request.node || Studio.GraphTypes.componentFits(nodeManager, request, component),
+                        (component) => nodeGraphView.acceptComponent(component))
+                }
+
+                // The preview, or the audio editor for a node that
+                // makes sound and no picture. Only one is ever active:
+                // each owns an audio engine.
+                Item {
+                    Studio.PlaybackView {
+                        id: playbackView
+                        objectName: "playbackView"
+                        anchors.fill: parent
+                        manager: nodeManager
+                        activeTool: root.activeTool
+                        visible: !audioEditorView.suitsActiveNode
+                        active: viewStack.shownAndShowing(Studio.AppHeader.Preview) && !audioEditorView.suitsActiveNode
+                        // With a clip selected the timeline's own
+                        // Ctrl+D and Delete know more than these do.
+                        editSuppressed: timelineView.visible && timelineView.selectedClip !== null
+                        timelineHoldsKeys: timelineView.visible && timelineView.holdsKeys
+                        timeline: timelineView.visible ? timelineView.edits : null
+                        laneNode: timelineView.visible ? timelineView.selectedLaneNode : null
+                        // The time is shown once: in the timeline's or the dopesheet's header while one is open.
+                        // Scenes are a live show's switcher, with no time of their own to scrub: none there.
+                        panelShowsTime: bottomStack.visible && viewFooter.bottomView !== Studio.ViewFooter.Screens
+                        // Looping plays the clips selected in the timeline, while it is open.
+                        loopRange: timelineView.visible ? timelineView.loopRange : null
+                        onRequestClearTool: root.activeTool = ""
+                        onAddNodeRequested: addNodePalette.openFor(false)
+                        onShowNodesRequested: appHeader.currentGlobalView = Studio.AppHeader.Nodes
+                        onFileRequested: (node) => sourcePrompt.promptFor(node)
+                    }
+
+                    Studio.AudioEditorView {
+                        id: audioEditorView
+                        objectName: "audioEditorView"
+                        anchors.fill: parent
+                        manager: nodeManager
+                        visible: audioEditorView.suitsActiveNode
+                        active: viewStack.shownAndShowing(Studio.AppHeader.Preview) && audioEditorView.suitsActiveNode
+                        // The time is shown once: by a time panel when one is open.
+                        showTransport: !viewFooter.timeShown
+                    }
+                }
+
+                Studio.CodeView {
+                    id: codeView
+                    manager: nodeManager
+                    // Put aside first, then not active: a document put aside is not the code left.
+                    documentShown: root.shown
+                    active: codeView.documentShown && viewStack.showing(Studio.AppHeader.Code)
+                    // The file itself: its name as it is, .qml and all.
+                    documentName: String(session.file) === "" ? session.name : session.recents.nameOf(session.file)
+                    panelShowsTime: viewFooter.timeShown
+                    onSaveRequested: session.save()
+                    onReturnRequested: appHeader.currentGlobalView = Studio.AppHeader.Code
+                }
+            }
+
+            // The time panels, under the view; the one last shown stays
+            // while the pane slides shut.
+            Studio.SlidingPane {
+                id: bottomPane
+                objectName: "bottomPane"
+                // Each panel at its own height: the Scenes cards and mixer need less than the lanes.
+                name: "bottom-" + ["timeline", "keyframes", "scenes", "screens"][bottomStack.currentIndex]
+                edge: Qt.BottomEdge
+                open: viewFooter.bottomView >= 0
+                // Room for the ruler and a lane: dragged to nothing, it said it was open and showed nothing.
+                minimumSize: Kirigami.Units.gridUnit * 6
+                // In a short window it opens to at most two fifths of the height, and never takes the view's last rows.
+                defaultSize: Math.min([300, 320, 250, Math.max(290, screensPanel.implicitHeight)][bottomStack.currentIndex],
+                                      centerSplit.height > 0 ? Math.round(centerSplit.height * 0.4) : Infinity)
+                maximumSize: centerSplit.height - mainSplit.viewMinimumHeight
+                SplitView.fillWidth: true
+
+                Studio.FadeStack {
+                    id: bottomStack
+                    objectName: "bottomPanel"
+                    anchors.fill: parent
+                    currentIndex: Math.max(0, viewFooter.bottomView)
+                    Connections {
+                        target: viewFooter
+                        function onBottomViewChanged() { if (viewFooter.bottomView >= 0) bottomStack.currentIndex = viewFooter.bottomView }
+                    }
+                    // The timeline and the keyframes show the same stretch of time: switching keeps it.
+                    property int lastTimePanel: Studio.ViewFooter.Timeline
+                    onShownIndexChanged: {
+                        const axes = [timelineView.axis, keyframesView.axis]
+                        if (shownIndex !== Studio.ViewFooter.Timeline && shownIndex !== Studio.ViewFooter.Keyframes) return
+                        if (shownIndex !== lastTimePanel) axes[shownIndex].adopt(axes[lastTimePanel])
+                        lastTimePanel = shownIndex
+                    }
+
+                    Studio.TimelineView {
+                        id: timelineView
+                        objectName: "timelineView"
+                        manager: nodeManager
+                        // Delete and Ctrl+D belong to the graph in the Nodes view unless
+                        // the timeline was the last clicked.
+                        clipKeysActive: appHeader.currentGlobalView === Studio.AppHeader.Preview || timelineView.holdsKeys
+                        // The audio editor in front answers the same keys over the same clips.
+                        keysYield: audioEditorView.active
+                        keyframesShown: keyframesView.visible
+                        monitor: root.currentMonitor
+                        // A sound opened on its own plays on its page in the audio editor: one playhead for both.
+                        playedBy: audioEditorView.active ? audioEditorView.heardNode : null
+                        onSeekRequested: (time) => root.seekCurrent(time)
+                        onTogglePlayRequested: root.toggleCurrent()
+                    }
+
+                    Studio.KeyframesView {
+                        id: keyframesView
+                        objectName: "keyframesView"
+                        manager: nodeManager
+                        playing: root.currentMonitor.playing
+                        onSeekRequested: (time) => root.seekCurrent(time)
+                        onTogglePlayRequested: root.toggleCurrent()
+                    }
+
+                    Studio.ScenesPanel {
+                        objectName: "scenesPanel"
+                        manager: nodeManager
+                        returnYields: root.activeTool !== ""
+                    }
+
+                    Studio.ScreensPanel {
+                        id: screensPanel
+                        objectName: "screensPanel"
+                        manager: nodeManager
+                    }
+                }
+            }
+        }
+
+        Studio.SlidingPane {
+            id: rightPane
+            objectName: "rightPane"
+            name: "right"
+            edge: Qt.RightEdge
+            open: viewFooter.rightOpen
+            minimumSize: Kirigami.Units.gridUnit * 14
+            defaultSize: Kirigami.Units.gridUnit * 19
+            maximumSize: mainSplit.width - mainSplit.viewMinimumWidth - (leftPane.open ? leftPane.minimumSize : 0)
+            SplitView.fillHeight: true
+
+            Studio.EffectListView {
+                id: effectListView
+                objectName: "rightSidebar"
+                anchors.fill: parent
+                visible: !laneInspector.visible
+                manager: nodeManager
+                paletteAvailable: true
+                showConnections: appHeader.currentGlobalView === Studio.AppHeader.Nodes
+                canShowInNodes: appHeader.currentGlobalView !== Studio.AppHeader.Nodes
+                onShowInNodesRequested: (node) => {
+                    appHeader.currentGlobalView = Studio.AppHeader.Nodes
+                    nodeGraphView.showNode(node)
+                }
+                onAddEffectRequested: addNodePalette.openFor(effectListView.addKind === "effect")
+                codeModel: appHeader.currentGlobalView === Studio.AppHeader.Code ? codeView.codeModel : null
+                timeline: timelineView.edits
+            }
+
+            // A lane picked in the timeline, in the selection's place.
+            Studio.LaneInspector {
+                id: laneInspector
+                objectName: "laneInspector"
+                anchors.fill: parent
+                visible: timelineView.visible && timelineView.selectedLane >= 0
+                manager: nodeManager
+                timeline: timelineView
+                onAddEffectRequested: root.addLaneEffect()
+            }
+        }
+    }
+}

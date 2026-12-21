@@ -1,0 +1,38 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Hue Curves
+ * @description Changes the saturation and the hue of each hue with its own curve.
+ * @keywords hsl color mixer selective hue shift saturation per color
+ * @typedef {Effect} HueCurves
+ * @category Color Grading
+ * @icon adjusthsl
+ * @weight 89
+ * @param {pointcurve<hue,amount,0,1,Saturation,Hue>} curves - Curves
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Effect {
+    id: root
+    perPixel: true
+
+    // Against hue, from red round to red again: the saturation's factor (twice
+    // the curve) and the turn of the hue (half a turn either way of 0.5).
+    property string curves: "0,0.5, 1,0.5 | 0,0.5, 1,0.5"
+
+    readonly property var parsed: Studio.CurveMath.parseChannels(root.curves, 2)
+    Studio.CurveLut {
+        id: curveLut
+        channels: root.parsed
+        periodic: true
+    }
+
+    property variant lut: curveLut
+    readonly property real lutSize: curveLut.size
+    // Both curves flat at 0.5: the picture passes as it is.
+    readonly property bool neutral: root.parsed.every(c => c.every(p => p[1] === 0.5))
+
+    fragmentShader: "qrc:/shaders/huecurves.frag.qsb"
+}

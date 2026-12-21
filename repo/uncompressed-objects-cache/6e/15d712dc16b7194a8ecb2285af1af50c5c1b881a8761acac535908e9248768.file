@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// An element's behaviors - Moves, Bounces off, Stays inside - ready-made
+// motion and physics, each a row with the few settings it has. The + opens
+// the kinds there are, not yet on the element, beside the sidebar.
+LogicSection {
+    id: section
+
+    required property var manager
+    required property var node
+
+    readonly property alias rules: behaviors
+    readonly property alias rows: repeater
+
+    title: i18n("Behaviors")
+    icon: "transform-move"
+    count: behaviors.count
+    titleTip: i18n("Ready-made motion and physics")
+    addTip: section.canAdd ? i18n("Add a behavior") : i18n("All behaviors are already added")
+    // Every kind is on it already: nothing to add.
+    canAdd: behaviors.count >= 0 && behaviors.unused().length > 0
+    onAddRequested: flyout.show()
+    off: behaviors.count > 0 && !behaviors.anyEnabled
+    eyeTip: section.off ? i18n("Turn the behaviors back on") : i18n("Turn the behaviors off")
+    onEyeClicked: behaviors.setAllEnabled(section.off)
+    onMenuRequested: (anchor) => menuLoader.load().popup(anchor ?? section, 0, anchor ? anchor.height : 0)
+
+    Studio.LogicModel {
+        id: behaviors
+        manager: section.manager
+        node: section.node
+        type: "Behavior"
+    }
+    Studio.LogicChoices {
+        id: chipChoices
+        manager: section.manager
+        node: section.node
+    }
+
+    Studio.MenuLoader {
+        id: menuLoader
+        // Not laid out among the section's rows: the menu opens at the anchor it is given.
+        visible: false
+        sourceComponent: Menu {
+            id: menu
+            onClosed: section.menuShown = false
+            onAboutToShow: section.menuShown = true
+            MenuItem {
+                text: section.off ? i18n("Turn All On") : i18n("Turn All Off")
+                icon.name: section.off ? "view-visible" : "view-hidden"
+                enabled: behaviors.count > 0
+                onTriggered: behaviors.setAllEnabled(section.off)
+            }
+        }
+    }
+
+    Column {
+        id: column
+        Layout.fillWidth: true
+        Layout.leftMargin: Kirigami.Units.smallSpacing * 2.5
+        Layout.rightMargin: Kirigami.Units.smallSpacing * 2
+        Layout.topMargin: Kirigami.Units.smallSpacing * 1.5
+        Layout.bottomMargin: Kirigami.Units.smallSpacing * 2
+        visible: behaviors.count > 0
+        spacing: Kirigami.Units.smallSpacing * 1.5
+
+        Repeater {
+            id: repeater
+            model: behaviors
+            delegate: Studio.BehaviorRow {
+                id: behaviorRow
+                width: column.width
+                manager: section.manager
+                node: section.node
+                rules: behaviors
+                choices: chipChoices
+                lifted: reorder.dragIndex === index
+                canMoveUp: index > 0
+                canMoveDown: index < behaviors.count - 1
+                onDragStarted: reorder.begin(index)
+                onDragMoved: (dy) => reorder.drag(index, dy)
+                onDragEnded: reorder.end()
+                onDragCancelled: reorder.cancel()
+                onMoveRequested: (delta) => reorder.step(index, delta)
+                transform: Translate {
+                    y: reorder.dyOf(behaviorRow.index)
+                    Behavior on y {
+                        enabled: !reorder.settling && behaviorRow.index !== reorder.dragIndex
+                        NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+                    }
+                }
+            }
+        }
+    }
+
+    // Opens to the left of the sidebar, so the rules stay in view.
+    Studio.ChipPopup {
+        id: flyout
+        parent: section.addButton
+        title: i18n("Add behavior")
+        listWidth: Kirigami.Units.gridUnit * 15
+        function show() {
+            x = -section.addButton.mapToItem(section, 0, 0).x - width - Kirigami.Units.smallSpacing * 2
+            y = Math.round((section.addButton.height - height) / 2)
+            entries = behaviors.unused().map(b => ({ name: b.label, hint: b.hint ?? "", icon: b.icon ?? "", id: b.id }))
+            open()
+        }
+        onChosen: (entry) => { section.open(); behaviors.add(entry.id) }
+    }
+
+    RowReorder {
+        id: reorder
+        rows: repeater
+        gap: Kirigami.Units.smallSpacing * 1.5
+        onMoved: (from, to) => {
+            const held = repeater.itemAt(from).gripFocused
+            behaviors.move(from, to)
+            if (held) Qt.callLater(() => repeater.itemAt(to).focusGrip())
+        }
+    }
+}

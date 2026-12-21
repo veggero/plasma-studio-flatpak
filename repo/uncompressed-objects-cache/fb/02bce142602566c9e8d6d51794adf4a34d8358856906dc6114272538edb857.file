@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+
+// What a handle does, when the pointer rests on it. Fills the handle it is dropped into.
+Item {
+    id: hint
+
+    property string label: ""
+
+    anchors.fill: parent
+
+    HoverHandler { id: over }
+    ToolTip.text: hint.label
+    ToolTip.visible: over.hovered && hint.label !== ""
+    ToolTip.delay: 500
+}

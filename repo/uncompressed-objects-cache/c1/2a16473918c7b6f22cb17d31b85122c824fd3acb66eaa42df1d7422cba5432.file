@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// The pointer inside a 3D scene: a press picks what is under it and drags it
+// across the view, a press on nothing turns the view (Shift pans, as does the
+// middle button with Shift), and the wheel comes in on what it is over.
+MouseArea {
+    id: input
+
+    required property var tool
+
+    anchors.fill: parent
+    acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+    hoverEnabled: true
+    onExited: { input.tool.hoverAt = Qt.point(-1, -1); input.tool.hovered = null }
+    cursorShape: moving ? Qt.SizeAllCursor : panning ? Qt.ClosedHandCursor : turning ? Qt.CrossCursor : Qt.ArrowCursor
+
+    property bool moving: false
+    property bool turning: false
+    property bool panning: false
+    property point last: Qt.point(0, 0)
+    // Where this press landed, and whether it has travelled far enough to be a
+    // drag: a press on nothing that turns or pans the view is not a click, so
+    // it must leave the selection where it is.
+    property point pressedAt: Qt.point(0, 0)
+    property bool dragged: false
+    property bool clearOnClick: false
+    readonly property real clickSlack: 3
+
+    onPressed: mouse => {
+        input.tool.flushWheel()
+        last = Qt.point(mouse.x, mouse.y)
+        pressedAt = last
+        dragged = false
+        clearOnClick = false
+        if (mouse.button === Qt.MiddleButton) {
+            panning = (mouse.modifiers & Qt.ShiftModifier) !== 0
+            turning = !panning
+            input.tool.beginEdit(panning ? i18n("Pan the 3D View") : i18n("Turn the 3D View"))
+            if (turning) input.tool.beginOrbit()
+            return
+        }
+        let hit = input.tool.pickAt(mouse.x, mouse.y)
+        if (hit) input.tool.manager.clickSelect(hit, mouse.modifiers)
+        else clearOnClick = input.tool.selection !== null
+        panning = !hit && (mouse.modifiers & Qt.ShiftModifier) !== 0
+        if (panning) { input.tool.beginEdit(i18n("Pan the 3D View")); return }
+        if (hit) {
+            // Ctrl is adding to the selection, not starting a drag.
+            if ((mouse.modifiers & Qt.ControlModifier) !== 0) return
+            moving = input.tool.beginDragAt(mouse.x, mouse.y)
+            if (moving) {
+                input.tool.setInteracting(true)
+                input.tool.dragStarted()
+                input.tool.beginEdit(i18n("Move in 3D"))
+                return
+            }
+        }
+        turning = true
+        input.tool.beginEdit(i18n("Turn the 3D View"))
+        input.tool.beginOrbit()
+    }
+
+    onPositionChanged: mouse => {
+        let ax = mouse.x, ay = mouse.y
+        if (Math.hypot(ax - pressedAt.x, ay - pressedAt.y) > clickSlack) dragged = true
+        if (!moving && !turning && !panning) { input.tool.hoverAt = Qt.point(ax, ay); return }
+        if (moving) input.tool.scheduleDrag(() => input.tool.dragTo(ax, ay))
+        else {
+            let snap = (mouse.modifiers & Qt.ControlModifier) !== 0
+            input.tool.scheduleDrag(() => {
+                // Measure from the last applied frame, keeping coalesced moves.
+                let wx = last.x, wy = last.y
+                last = Qt.point(ax, ay)
+                if (panning) input.tool.panBy(wx, wy, ax, ay)
+                else input.tool.orbitBy(ax - wx, ay - wy, snap)
+            })
+        }
+    }
+
+    function finish() {
+        clearOnClick = false
+        dragged = false
+        if (!moving && !turning && !panning) return
+        input.tool.endEdit()
+        if (turning) input.tool.endOrbit()
+        if (moving) { input.tool.setInteracting(false); input.tool.endDrag(); input.tool.dragEnded() }
+        moving = turning = panning = false
+    }
+
+    onReleased: {
+        // A click on empty space clears the selection; a drag from there was a
+        // turn or a pan and leaves it alone.
+        if (clearOnClick && !dragged && input.tool.manager) input.tool.manager.selectedNode = null
+        input.finish()
+    }
+    onCanceled: input.finish()
+
+    // A MouseArea's own wheel: a WheelHandler on the default device never fires for a touchpad.
+    onWheel: wheel => {
+        let across = (wheel.modifiers & Qt.ControlModifier) !== 0
+        let down = (wheel.modifiers & Qt.ShiftModifier) !== 0
+        if (across || down) {
+            let step = wheel.angleDelta.y / 4
+            input.tool.beginWheel(i18n("Pan the 3D View"))
+            input.tool.panBy(wheel.x, wheel.y, wheel.x + (across ? step : 0), wheel.y + (down ? step : 0))
+            return
+        }
+        input.tool.beginWheel(i18n("Dolly the 3D View"))
+        input.tool.dollyBy(wheel.angleDelta.y / 120, wheel.x, wheel.y)
+    }
+}

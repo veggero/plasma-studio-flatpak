@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Fade In
+ * @description Fades the picture in from transparent, and a sound with no picture in from silence.
+ * @keywords dissolve black opacity
+ * @typedef {Effect} FadeIn
+ * @category Video Elements
+ * @icon media-playback-start
+ * @weight 49
+ * @param {number} fadeDuration - Duration
+ * @param {slider<0, 1>} fadeFrom - From
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    property real fadeDuration: 1000
+    // Where it starts, as the rest of a fade a split left on the clip before.
+    property real fadeFrom: 0
+    // From where the target starts, which a Delay under it moves along.
+    property real fade: root.target ? fadeFrom + (1 - fadeFrom) * Math.min(1, Math.max(0, (root.target.timestamp - root.target.t) / fadeDuration)) : 0
+
+    fragmentShader: "qrc:/shaders/opacity.frag.qsb"
+
+    // Over a sound alone, which has no picture to fade, the sound fades.
+    readonly property bool soundOnly: !!root.target && root.target.width <= 0 && root.target.height <= 0
+    audioPart: MiniAudioNode {
+        effectName: root.soundOnly && !root.bypassed ? "fadein" : "audiomixer"
+        targets: root.target && root.target.audioPart ? [root.target.audioPart] : []
+    }
+}

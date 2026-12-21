@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Extrude
+ * @description Gives a flat vector shape depth, as a solid in a 3D scene.
+ * @keywords depth solid bevel thickness
+ * @typedef {Object3D} Extrude3D
+ * @category 3D
+ * @icon draw-cuboid
+ * @weight 68
+ * @param {Path} target - Shape
+ * @param {number} depth - Depth
+ * @param {color} color - Color
+ * @param {slider<0.25,8>} smoothness - Smoothness
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Object3D {
+    id: root
+
+    property Item target
+    // Only the clock travels along this: the shape's outline is read, not its picture.
+    sources: root.target ? [root.target] : []
+
+    property real depth: 100
+    property color color: "#c8a04a"
+
+    // How finely the shape's curves are broken into straight edges.
+    property real smoothness: 1
+
+    // Built from the target's outline, centred on it and standing Y up.
+    property var solid: Studio.PathGeometry {
+        path: root.target && root.target.path ? root.target.path : ""
+        depth: root.depth
+        smoothness: root.smoothness
+    }
+
+    shapes: !root.target ? [] : [root.mesh({
+        geometry: root.solid,
+        extent: root.solid.extent,
+        color: root.color,
+        roughness: 0.4
+    })]
+}

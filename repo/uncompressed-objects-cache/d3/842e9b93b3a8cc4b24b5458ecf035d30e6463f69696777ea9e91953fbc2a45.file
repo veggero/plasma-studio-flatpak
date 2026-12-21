@@ -1,0 +1,206 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Where a node dragged into the preview lands: the point under the cursor in
+// the active element's own coordinates, pulled onto the same lines a drag
+// would have found. A dropped mask or range arrives assembled and wired.
+Studio.NodeDropArea {
+    id: drop
+
+    required property var node
+    required property PreviewCamera camera
+    required property CanvasSpace space
+    required property Item canvas
+    required property var snapGuides
+    property bool snapEnabled: true
+    property var snapTargets: null
+    property real snapDistance: dropSnap.thresholdPx
+
+    useDropCoordinates: false
+    // A preset of effects goes on the element under it, as an effect does.
+    presetOnto: (x, y) => drop.canvas.width ? drop.canvas.targetAt(x - drop.canvas.x, y - drop.canvas.y) : null
+
+    Studio.SnapResolver { id: dropSnap }
+    Studio.MaskWiring { id: wiring }
+
+    // While something is dragged over the view: where it would land, with
+    // the lines it is pulled onto. A node that knows its size shows its box;
+    // anything else the corner it would be placed by.
+    property bool hovering: false
+    property size ghostSize: Qt.size(0, 0)
+    property point ghostAt: Qt.point(0, 0)
+
+    function sizeOf(source) {
+        let n = source && source.payloadNode ? source.payloadNode : null
+        return n && n.width > 0 && n.height > 0 ? Qt.size(n.width, n.height) : Qt.size(0, 0)
+    }
+
+    // An effect over an element marks that element, which it would land on,
+    // rather than a place of its own.
+    property bool effectPayload: false
+    property bool overElement: false
+    // The element itself is lit, not the whole view.
+    glowEnabled: !overElement
+    function follow(dropX, dropY) {
+        if (!drop.node || !drop.canvas.width) return
+        let under = drop.effectPayload ? drop.canvas.targetAt(dropX - drop.canvas.x, dropY - drop.canvas.y) : null
+        drop.overElement = !!under
+        if (under) {
+            ghostSize = Qt.size(under.width, under.height)
+            ghostAt = Qt.point(under.x, under.y)
+            return
+        }
+        ghostSize = drop.payloadSize
+        let p = drop.elementPoint(dropX, dropY)
+        let e = Qt.rect(p.x + drop.node.x, p.y + drop.node.y, ghostSize.width, ghostSize.height)
+        let d = ghostSnap.snapMove(e, 0, 0)
+        ghostAt = Qt.point(e.x + d.x, e.y + d.y)
+    }
+
+    property size payloadSize: Qt.size(0, 0)
+    onEntered: (drag) => {
+        hovering = true
+        let source = drag.source
+        effectPayload = drop.onlyEffectFiles(drag) || !!source && (!!source.payloadPreset || drop.takesPicture(source.payloadComponent ? source.payloadComponent
+                                                      : source.payloadNode ? Studio.JSDocParser.getComponentName(source.payloadNode) : ""))
+        payloadSize = sizeOf(source)
+        ghostSnap.begin(drag.source && drag.source.payloadNode ? drag.source.payloadNode : null)
+        follow(drag.x, drag.y)
+    }
+    onPositionChanged: (drag) => follow(drag.x, drag.y)
+    onExited: { hovering = false; overElement = false; ghostSnap.end() }
+    onDropped: { hovering = false; overElement = false; ghostSnap.end() }
+
+    Studio.SnapOverlay {
+        id: ghostSnap
+        x: drop.canvas.x
+        y: drop.canvas.y
+        width: drop.canvas.width
+        height: drop.canvas.height
+        anchors.fill: undefined
+        space: drop.space
+        group: drop.node
+        snapping: drop.snapEnabled
+        targets: drop.snapTargets
+        thresholdPx: drop.snapDistance
+        guideLines: drop.snapGuides
+    }
+
+    Item {
+        readonly property point at: drop.space ? drop.space.toScreen(drop.ghostAt.x, drop.ghostAt.y) : Qt.point(0, 0)
+        x: drop.canvas.x + at.x
+        y: drop.canvas.y + at.y
+        width: drop.space ? drop.ghostSize.width * drop.space.scaleX : 0
+        height: drop.space ? drop.ghostSize.height * drop.space.scaleY : 0
+        opacity: drop.hovering && !drop.refusing ? 1 : 0
+        scale: drop.hovering ? 1 : 1.04
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+
+        Rectangle {
+            anchors.fill: parent
+            visible: parent.width > 0
+            color: Qt.alpha(Kirigami.Theme.highlightColor, 0.12)
+            border.color: Kirigami.Theme.highlightColor
+            border.width: 1.5
+        }
+
+        // The corner the node is placed by, for a node whose size is not known yet.
+        Repeater {
+            model: parent.width > 0 ? 0 : 2
+            delegate: Rectangle {
+                required property int index
+                color: Kirigami.Theme.highlightColor
+                x: index ? -1 : 0
+                y: index ? 0 : -1
+                width: index ? 2 : 22
+                height: index ? 22 : 2
+            }
+        }
+    }
+
+    // Zero-based, node-local coordinates, matching dropOntoCanvas.
+    function elementPoint(dropX, dropY) {
+        return Qt.point(drop.camera.panX + (dropX - drop.canvas.x) / drop.space.scaleX, drop.camera.panY + (dropY - drop.canvas.y) / drop.space.scaleY)
+    }
+
+    function snapped(p, w, h) {
+        let thr = drop.snapEnabled ? { x: drop.snapDistance / drop.space.scaleX, y: drop.snapDistance / drop.space.scaleY } : { x: 0, y: 0 }
+        let set = dropSnap.collect({ group: drop.node, guides: drop.snapGuides, targets: drop.snapTargets })
+        return dropSnap.resolveLocal(drop.node, p.x, p.y, w, h, thr, null, set)
+    }
+
+    onNodeReady: (node, dropX, dropY) => {
+        let comp = Studio.JSDocParser.getComponentName(node)
+        if (Studio.JSDocParser.typeDerivesFrom(comp, "MaskBase")) return drop.assembleMask(node, comp, drop.elementPoint(dropX, dropY))
+        if (Studio.JSDocParser.typeDerivesFrom(comp, "RangeBase")) return drop.assembleRange(node, comp, drop.elementPoint(dropX, dropY))
+        // An effect lands on what it is dropped on, on top of that element's own effects.
+        if (drop.takesPicture(comp)) {
+            // What a click there would pick: placed, and drawn at this instant.
+            let under = drop.canvas.targetAt(dropX - drop.canvas.x, dropY - drop.canvas.y)
+            if (under && under !== node) {
+                drop.manager.placeOrAppend(node, drop.manager.effectsTop(under, comp))
+                drop.manager.selectedNode = node
+                return
+            }
+        }
+        let p = drop.node && drop.canvas.width && drop.canvas.height ? drop.snapped(drop.elementPoint(dropX, dropY), node.width, node.height) : Qt.point(0, 0)
+        drop.manager.dropOntoCanvas(node, p.x, p.y)
+        let page = drop.manager.containerOf(node)
+        if (page) drop.manager.timeLikeAClip(node, page, page.timestamp || 0)
+        drop.manager.selectedNode = node
+    }
+
+    // Whether a `comp` node works on a picture given to it, rather than making one or reading one.
+    function takesPicture(comp) {
+        let port = comp !== "" && Studio.JSDocParser.getNodeInputs(comp).find(p => p.name === "target")
+        return !!port && !Studio.JSDocParser.isPinned(comp) && !Studio.JSDocParser.typeDerivesFrom(comp, "BaseGroup")
+    }
+
+    // A shape covering the element under the drop, placed and wired into one mask.
+    function assembleMask(dropped, comp, p) {
+        manager.deleteNode(dropped)
+        let g = drop.node && drop.node.targets !== undefined ? drop.node : null
+        let content = g ? wiring.contentUnder(g, p.x + g.x, p.y + g.y, manager) : null
+        let gx = content ? content.x - g.x : p.x - 200, gy = content ? content.y - g.y : p.y - 200
+        let gw = content ? content.width : 400, gh = content ? content.height : 400
+
+        let shapeComp = ({ "CircleMask": "Circle", "PathMask": "Path" })[comp] ?? "Rectangle"
+        let shape = manager.createNode(shapeComp, 100, 100)
+        if (!shape) return
+        if (shapeComp === "Path") manager.setNodeProperty(shape, "path", "M 0 0 H " + gw + " V " + gh + " H 0 Z")
+        else {
+            manager.setNodeProperty(shape, "placeWidth", gw)
+            manager.setNodeProperty(shape, "placeHeight", gh)
+        }
+        manager.dropOntoCanvas(shape, gx, gy)
+        let group = manager.activeNode
+        let placement = group ? manager.placementIn(shape, group) : null
+
+        let grad = comp === "GradientMask" ? wiring.fadeOver(manager, shape, placement) : null
+        if (grad) {
+            manager.setNodeProperty(grad, "startX", gw / 2)
+            manager.setNodeProperty(grad, "startY", 0)
+            manager.setNodeProperty(grad, "endX", gw / 2)
+            manager.setNodeProperty(grad, "endY", gh)
+        }
+        let mask = wiring.maskOver(manager, placement ?? grad ?? shape, content)
+        if (mask) manager.selectedNode = mask
+    }
+
+    // The range measures the element under the drop - the one on show when
+    // it is shown alone - and a mask shows it through the matte.
+    function assembleRange(dropped, comp, p) {
+        manager.deleteNode(dropped)
+        let g = drop.node && drop.node.targets !== undefined ? drop.node : null
+        let content = g ? wiring.contentUnder(g, p.x + g.x, p.y + g.y, manager) : drop.node
+        let mask = wiring.rangeOver(manager, comp, content, g)
+        if (mask) manager.selectedNode = mask
+    }
+}

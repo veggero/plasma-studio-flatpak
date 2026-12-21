@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// A SplitView's handle: a one-pixel line that takes the pointer a few pixels either side.
+Item {
+    id: handleItem
+    implicitWidth: 1
+    implicitHeight: 1
+
+    Rectangle {
+        anchors.fill: parent
+        color: handleItem.palette.mid
+    }
+
+    containmentMask: Item {
+        x: handleItem.width === 1 ? -4 : 0
+        y: handleItem.height === 1 ? -4 : 0
+        width: handleItem.width === 1 ? 9 : handleItem.width
+        height: handleItem.height === 1 ? 9 : handleItem.height
+    }
+}

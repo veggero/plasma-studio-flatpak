@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// One template on the welcome screen: its picture over its name and the
+// line saying what its first preset makes.
+WelcomeCard {
+    id: root
+
+    // A type from ProjectTypes.
+    required property var type
+    // What its first preset makes, or the size Settings asks of new videos.
+    readonly property string line: {
+        const w = Studio.AppSettings.newWidth, h = Studio.AppSettings.newHeight
+        if (!root.type.takesNewSize || w <= 0 || h <= 0) return root.type.line
+        for (let g = 0; g < root.type.groups.length; ++g) {
+            const presets = root.type.groups[g].presets
+            for (let i = 0; i < presets.length; ++i)
+                if (!presets[i].unit && !presets[i].fps && presets[i].w === w && presets[i].h === h) return presets[i].label
+        }
+        return i18nc("a video's width and height in pixels", "%1 × %2", String(w), String(h))
+    }
+
+    implicitWidth: Kirigami.Units.gridUnit * 8
+    // The narrowest the card can be without breaking a word of its name or line.
+    readonly property real narrowest: {
+        // Read here so that a change of font measures again.
+        void [nameMetrics.font, lineMetrics.font]
+        const widest = (metrics, text) => Math.max(0, ...text.split(/\s+/).map(w => metrics.advanceWidth(w)))
+        return Math.ceil(Math.max(widest(nameMetrics, root.type.label), widest(lineMetrics, root.line))) + 11 * 2 + 2
+    }
+    implicitHeight: art.height + texts.implicitHeight
+
+    Accessible.name: root.type.label
+    Accessible.description: root.line
+    // Not once its presets are open under it.
+    ToolTip.visible: root.hovered && !root.selected
+    ToolTip.text: root.type.blurb
+    ToolTip.delay: Kirigami.Units.toolTipDelay * 2
+
+    FontMetrics { id: nameMetrics; font: name.font }
+    FontMetrics { id: lineMetrics; font: lineLabel.font }
+
+    contentItem: Item {
+        Rectangle {
+            id: art
+            x: 1
+            y: 1
+            width: parent.width - 2
+            height: 111
+            topLeftRadius: Kirigami.Units.cornerRadius - 1
+            topRightRadius: Kirigami.Units.cornerRadius - 1
+            color: Kirigami.Theme.alternateBackgroundColor
+
+            TemplateArt {
+                anchors.fill: parent
+                anchors.topMargin: 4
+                anchors.bottomMargin: 4
+                kind: root.type.art
+            }
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: root.separatorColor
+            }
+        }
+
+        ColumnLayout {
+            id: texts
+            anchors.top: art.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 11
+            anchors.rightMargin: 11
+            spacing: 2
+
+            Label {
+                id: name
+                objectName: "templateName"
+                Layout.fillWidth: true
+                Layout.topMargin: 9
+                text: root.type.label
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+            Label {
+                id: lineLabel
+                Layout.fillWidth: true
+                Layout.bottomMargin: 11
+                text: root.line
+                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                color: Kirigami.Theme.disabledTextColor
+                wrapMode: Text.Wrap
+                lineHeight: 1.1
+                maximumLineCount: 3
+                elide: Text.ElideRight
+            }
+        }
+    }
+}

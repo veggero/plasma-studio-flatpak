@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The formulas of one settings row - one property, or the two or three a row
+// edits together - and the edits its "=" toggle and editors make. Every edit
+// is one undo step.
+QtObject {
+    id: root
+
+    required property var node
+    required property var manager
+    required property var keys
+
+    // Every property of the row now holds a formula.
+    signal started()
+
+    readonly property Studio.KeyFormulas facts: Studio.KeyFormulas {
+        manager: root.manager
+        node: root.node
+        keys: root.keys
+    }
+    // The formula of each key, "" where it holds a plain value.
+    readonly property var formulas: root.facts.formulas
+    readonly property bool any: root.formulas.some(f => f !== "")
+    // Why the row cannot be computed - "animated", "linked", "unsupported" - or "".
+    readonly property string block: root.facts.block
+
+    function formulaOf(key) { return root.formulas[root.keys.indexOf(key)] ?? "" }
+    function has(key) { return root.formulaOf(key) !== "" }
+
+    // Every property of the row computes the value it holds now.
+    function start() {
+        root.manager.journal.beginGesture(i18n("Compute with a Formula"))
+        for (const k of root.keys) root.manager.logic.computeProperty(root.node, k)
+        root.manager.journal.endGesture()
+        root.started()
+    }
+
+    function stop() {
+        root.manager.journal.beginGesture(i18n("Stop Computing"))
+        for (const k of root.keys) root.manager.logic.setExpression(root.node, k, "")
+        root.manager.journal.endGesture()
+    }
+
+    // An empty text is not a formula: the one stored stays until the field is left.
+    function write(key, text) { if (text.trim() !== "") root.manager.logic.setExpression(root.node, key, text) }
+}

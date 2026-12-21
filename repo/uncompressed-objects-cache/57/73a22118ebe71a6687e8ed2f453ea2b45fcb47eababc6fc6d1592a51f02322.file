@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Normal Map
+ * @description Shades a 3D surface with the bumps and dents a normal map holds.
+ * @keywords bump texture
+ * @typedef {Texture3D} NormalMap3D
+ * @category 3D
+ * @icon embosstool
+ * @group Surface Map
+ * @weight 26
+ */
+import Studio as Studio
+
+Studio.Texture3D {
+    channel: "normalMap"
+}

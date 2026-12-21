@@ -1,0 +1,45 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Mask Op
+ * @description Base for the mask combiners: renders one matte out of two mattes' rendered alpha, so feathered and gradient masks combine as they look, not as their outlines.
+ * @typedef {BaseGroup} MaskOp
+ * @param {Element2D} first - First
+ * @param {Element2D} second - Second
+ * @hide targets
+ */
+import QtQuick
+import Studio
+
+BaseGroup {
+    id: root
+
+    targets: [first, second]
+    property Item first
+    property Item second
+
+    // One of: 0 union, 1 intersection, 2 difference, 3 exclusion. Set by the
+    // concrete types.
+    property real op: 0
+
+    property var firstSource: TextureHelper {
+        id: firstHelper
+        rootItem: root
+        targetItem: root.first
+        hideSource: true
+    }
+
+    property var secondSource: TextureHelper {
+        id: secondHelper
+        rootItem: root
+        targetItem: root.second
+        hideSource: true
+    }
+
+    // What part of the node each texture holds, in its 0..1 space.
+    property vector4d firstRect: firstHelper.uvRect
+    property vector4d secondRect: secondHelper.uvRect
+
+    fragmentShader: "qrc:/shaders/maskop.frag.qsb"
+}

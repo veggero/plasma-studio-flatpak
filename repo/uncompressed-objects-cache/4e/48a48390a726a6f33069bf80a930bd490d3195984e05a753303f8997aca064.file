@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Play In to Out on a monitor: from the in mark, stopping at the out mark
+// (unless looping, when the monitor goes round them itself). Latched, since
+// the playhead arriving is what stops it. Pressed again, it stops; with no
+// range it plays or pauses as Space does. The preview and the audio editor
+// each keep one.
+QtObject {
+    id: range
+
+    // The view playing: seekTo, togglePlay, playing, playheadTime.
+    required property var monitor
+    // { from, to } in the monitor's clock, or null.
+    property var span: null
+    readonly property bool hasSpan: !!range.span && range.span.to > range.span.from + 0.5
+
+    property bool playing: false
+
+    function toggle() {
+        if (!range.hasSpan) {
+            range.playing = false
+            return range.monitor.togglePlay()
+        }
+        if (range.playing) {
+            range.playing = false
+            if (range.monitor.playing) range.monitor.togglePlay()
+            return
+        }
+        range.monitor.seekTo(range.span.from)
+        range.playing = true
+        if (!range.monitor.playing) range.monitor.togglePlay()
+    }
+
+    readonly property Connections watch: Connections {
+        target: range.monitor
+        function onPlayheadTimeChanged() {
+            if (!range.playing || Studio.PlaybackPrefs.loop || !range.monitor.playing || !range.hasSpan
+                || range.monitor.playheadTime < range.span.to - 1) return
+            range.playing = false
+            range.monitor.togglePlay()
+        }
+        // Paused, or played some other way: no longer this.
+        function onPlayingChanged() { if (!range.monitor.playing) range.playing = false }
+    }
+}

@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting dynamics
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A compressor at a glance: its transfer curve with the level going in right
+// now on it, its threshold, ratio, attack and release, and how far it is
+// turning the sound down. The property is the threshold; the others are the
+// element's `ratio`, `attack` and `release`.
+ColumnLayout {
+    id: root
+
+    property Item sourceItem
+    property string propKey
+    property var propertyType
+    property var manager
+    // Other nodes edited together with sourceItem.
+    property var peers: []
+
+    width: parent ? parent.width : 0
+    spacing: Kirigami.Units.smallSpacing * 1.5
+
+    function valueOf(key, fallback) { return root.sourceItem && root.sourceItem[key] !== undefined ? Number(root.sourceItem[key]) : fallback }
+    function mixed(key) { return Studio.SettingRows.mixed([root.sourceItem, ...root.peers].filter(n => !!n).map(n => n[key])) }
+    function write(key, value) {
+        if (root.manager) root.manager.setNodesProperty([root.sourceItem, ...root.peers], key, value)
+        else if (root.sourceItem) root.sourceItem[key] = value
+    }
+    // Delete in a field: not for an animated value, on any of the nodes, as
+    // in NumberSetting; one stray key would throw all its keys away.
+    function reset(key) {
+        const nodes = [root.sourceItem, ...root.peers].filter(n => !!n)
+        if (!nodes.some(n => root.manager.isAnimated(n, key))) root.manager.resetProperties(nodes, [key])
+    }
+    component FieldLabel: Label {
+        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+        color: Kirigami.Theme.disabledTextColor
+    }
+
+    readonly property real threshold: root.valueOf(root.propKey, -12)
+    readonly property real ratio: root.valueOf("ratio", 4)
+
+    // What the DSP reports while it plays, with a meter's ballistics.
+    property real inputDb: -144
+    property real reductionDb: 0
+    property bool live: false
+    Timer {
+        interval: 40
+        repeat: true
+        running: root.visible && !!root.sourceItem && !!root.sourceItem.audioPart
+        onTriggered: {
+            let r = root.sourceItem.audioPart.dynamicsReading()
+            root.live = r.live
+            if (!r.live) return
+            root.inputDb = r.input
+            let target = r.reduction
+            root.reductionDb = target < root.reductionDb ? target : root.reductionDb + (target - root.reductionDb) * 0.15
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.largeSpacing
+
+        TransferGraph {
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 6.2
+            Layout.preferredHeight: Layout.preferredWidth
+            Layout.alignment: Qt.AlignTop
+            threshold: root.threshold
+            ratio: root.ratio
+            inputDb: root.inputDb
+            live: root.live
+            manager: root.manager
+            onThresholdDragged: (db) => root.write(root.propKey, db)
+            onRatioDragged: (r) => root.write("ratio", r)
+        }
+
+        GridLayout {
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignVCenter
+            columns: 2
+            columnSpacing: Kirigami.Units.smallSpacing * 1.5
+            rowSpacing: Kirigami.Units.smallSpacing
+
+            FieldLabel { text: i18n("Threshold") }
+            DraggableValueBox {
+                Layout.fillWidth: true
+                manager: root.manager
+                value: root.threshold
+                mixed: root.mixed(root.propKey)
+                from: -60
+                to: 0
+                format: ({ decimals: 0, showSign: true, unit: i18nc("decibels", "dB") })
+                onValueEdited: (v) => root.write(root.propKey, Math.round(v))
+                resettable: !!root.manager
+                onResetRequested: root.reset(root.propKey)
+            }
+            FieldLabel { text: i18n("Ratio") }
+            DraggableValueBox {
+                Layout.fillWidth: true
+                manager: root.manager
+                value: root.ratio
+                mixed: root.mixed("ratio")
+                from: 1
+                to: 20
+                format: ({ logarithmic: true, unit: ": 1" })
+                onValueEdited: (v) => root.write("ratio", Math.round(v * 10) / 10)
+                resettable: !!root.manager
+                onResetRequested: root.reset("ratio")
+            }
+            FieldLabel { text: i18n("Attack") }
+            DraggableValueBox {
+                Layout.fillWidth: true
+                manager: root.manager
+                value: root.valueOf("attack", 10)
+                mixed: root.mixed("attack")
+                from: 0.1
+                to: 200
+                format: ({ logarithmic: true, decimals: value < 10 ? 1 : 0, unit: i18nc("milliseconds", "ms") })
+                onValueEdited: (v) => root.write("attack", v < 10 ? Math.round(v * 10) / 10 : Math.round(v))
+                resettable: !!root.manager
+                onResetRequested: root.reset("attack")
+            }
+            FieldLabel { text: i18n("Release") }
+            DraggableValueBox {
+                Layout.fillWidth: true
+                manager: root.manager
+                value: root.valueOf("release", 100)
+                mixed: root.mixed("release")
+                from: 10
+                to: 1000
+                format: ({ logarithmic: true, decimals: 0, unit: i18nc("milliseconds", "ms") })
+                onValueEdited: (v) => root.write("release", Math.round(v))
+                resettable: !!root.manager
+                onResetRequested: root.reset("release")
+            }
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing * 1.5
+
+        Label {
+            text: i18n("Gain reduction")
+            color: Kirigami.Theme.disabledTextColor
+        }
+        // Filled from the right, the way the gain is taken away; 15 dB is the whole bar.
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 6
+            radius: 3
+            color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.16)
+            Rectangle {
+                anchors.right: parent.right
+                height: parent.height
+                radius: 3
+                width: parent.width * Math.min(1, -root.reductionDb / 15)
+                color: Kirigami.Theme.neutralTextColor
+                opacity: root.live ? 1 : 0.5
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+            }
+        }
+        Label {
+            text: (root.reductionDb < -0.05 ? "−" + (-root.reductionDb).toFixed(1) : "0.0") + " " + i18nc("decibels", "dB")
+            font.family: Studio.SettingStyle.monoFamily
+            font.features: { "tnum": 1 }
+            ToolTip.visible: reductionHover.hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18n("Gain reduction")
+            HoverHandler { id: reductionHover }
+        }
+    }
+}

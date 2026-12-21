@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Union
+ * @description Merges shapes into one.
+ * @keywords boolean merge combine add
+ * @typedef {Path} PathUnion
+ * @category Vector Graphics
+ * @icon path-union
+ * @weight 10
+ * @group Combine
+ * @groupicon path-combine
+ * @param {list<Path>} targets - Shapes
+ * @hide path
+ * @hide fillColor
+ * @hide fillRule
+ */
+import QtQuick
+import Studio as Studio
+
+// A group in time and a path in space: the shapes are held as targets, and
+// the picture is the shape drawn from their combined path.
+Studio.BaseGroup {
+    id: root
+
+    // Each shape's outline, in `targets` order.
+    readonly property var paths: Array.from(root.targets).map(t => t?.path ?? "")
+
+    renderSource: shape
+    x: shape.x
+    y: shape.y
+    width: shape.width
+    height: shape.height
+
+    property alias path: shape.path
+    property alias strokeNode: shape.strokeNode
+    property alias gradientItem: shape.gradientItem
+
+    // One shape, not a group of two: a hit lands on the union itself.
+    function getTargetFromPoint(x, y) {
+        return (x >= 0 && y >= 0 && x < width && y < height) ? root : null
+    }
+
+    Studio.Path {
+        id: shape
+        strokeNode: root.targets[0]?.strokeNode ?? null
+        gradientItem: root.targets[0]?.gradientItem ?? null
+        path: Studio.SvgHelper.unionPaths(root.paths)
+    }
+}

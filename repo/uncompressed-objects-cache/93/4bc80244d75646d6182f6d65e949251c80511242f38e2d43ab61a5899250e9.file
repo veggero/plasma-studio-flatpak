@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render qualityLevel
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+
+// How much of the picture the encoder keeps, as four named levels and the
+// constant-quality value each stands for: drag, scroll or click to pick.
+OutputSetting {
+    id: root
+
+    readonly property var levels: ["Low", "Normal", "High", "Very high"]
+    readonly property var names: [i18n("Low"), i18n("Normal"), i18n("High"), i18n("Very high")]
+    readonly property int level: root.node ? Math.max(0, root.levels.indexOf(root.node.quality)) : 2
+    // ProRes and PNG have one quality of their own.
+    readonly property bool fixed: !!root.node && ["prores", "png"].includes(Studio.ExportFormats.codecFamily(root.node.videoCodec, root.node.outputDepth))
+
+    function pick(index) {
+        root.writeValues({ quality: root.levels[Math.max(0, Math.min(3, index))] })
+    }
+
+    Studio.OutputField {
+        text: root.summary.qualityLabel
+        fill: root.fixed ? -1 : (root.level + 1) / 4
+        editable: false
+        enabled: !root.fixed
+        onStepped: (steps) => root.pick(root.level + steps)
+        onClicked: levelMenuLoader.load().popup()
+
+        Studio.MenuLoader {
+            id: levelMenuLoader
+            sourceComponent: Menu {
+                id: levelMenu
+                Repeater {
+                    model: root.names
+                    delegate: MenuItem {
+                        required property int index
+                        required property string modelData
+                        text: modelData
+                        checkable: true
+                        checked: index === root.level
+                        onTriggered: root.pick(index)
+                    }
+                }
+            }
+        }
+    }
+}

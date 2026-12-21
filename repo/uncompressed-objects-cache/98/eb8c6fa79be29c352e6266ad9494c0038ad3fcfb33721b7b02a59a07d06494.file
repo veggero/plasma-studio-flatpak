@@ -1,0 +1,126 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// How the value moves across one stretch between two keys: the preset
+// curves as tiles, the current one lit. It stays open while you try them;
+// the handles on the graph shape a custom one.
+Popup {
+    id: popover
+
+    required property Studio.Dopesheet sheet
+    property int row: -1
+    property int segment: -1
+
+    readonly property var animation: sheet.rowAnimations[row] || null
+    readonly property var keyframes: animation ? animation.keyframes : []
+    readonly property var from: segment >= 0 && segment + 1 < keyframes.length ? keyframes[segment] : null
+    readonly property var to: from ? keyframes[segment + 1] : null
+    readonly property int current: from ? from.e : -1
+
+    function seconds(ms) { return Number((ms / 1000).toFixed(2)) }
+
+    // The stretch it was opened on, by its keys' times: once either key goes
+    // (deleted, dragged off, its row gone) there is nothing left to shape.
+    property real fromTime: NaN
+    property real toTime: NaN
+    readonly property bool stretchHeld: !!from && !!to && from.t === fromTime && to.t === toTime
+    // Asked once the change is through, so openAt moving it to another stretch does not close it on the way.
+    onStretchHeldChanged: if (!stretchHeld) Qt.callLater(() => { if (!popover.stretchHeld && popover.opened) popover.close() })
+
+    // Below `pos` (in the popover's parent) while it fits in the panel, clear of the
+    // footer; above it otherwise, where it may rise over the preview.
+    function openAt(row, segment, pos) {
+        const keys = sheet.rowAnimations[row] ? sheet.rowAnimations[row].keyframes : []
+        const held = segment >= 0 && segment + 1 < keys.length
+        popover.fromTime = held ? keys[segment].t : NaN
+        popover.toTime = held ? keys[segment + 1].t : NaN
+        popover.row = row
+        popover.segment = segment
+        const origin = parent.mapToItem(null, 0, 0)
+        const room = parent.height - 4
+        x = Math.max(4, Math.min(parent.width - width - 4, pos.x - 58))
+        y = pos.y + 8 + implicitHeight <= room ? pos.y + 8 : Math.max(4 - origin.y, pos.y - 26 - implicitHeight)
+        transformOrigin = y > pos.y ? Item.Top : Item.Bottom
+        open()
+    }
+
+    objectName: "easingPopover"
+    width: 268
+    padding: 10
+    modal: false
+    focus: true
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+
+    enter: Transition {
+        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration }
+        NumberAnimation { property: "scale"; from: 0.92; to: 1; duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+    }
+    exit: Transition {
+        NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration }
+        NumberAnimation { property: "scale"; to: 0.96; duration: Kirigami.Units.shortDuration }
+    }
+
+    background: Kirigami.ShadowedRectangle {
+        Kirigami.Theme.colorSet: Kirigami.Theme.View
+        Kirigami.Theme.inherit: false
+        color: Kirigami.Theme.backgroundColor
+        radius: 9
+        border.width: 1
+        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+        shadow.size: 18
+        shadow.yOffset: 6
+        shadow.color: Qt.rgba(0, 0, 0, 0.22)
+    }
+
+    contentItem: ColumnLayout {
+        Kirigami.Theme.colorSet: Kirigami.Theme.View
+        Kirigami.Theme.inherit: false
+        spacing: 8
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                text: i18nc("@title the curve a value follows between two keys", "Easing")
+                font.weight: Font.DemiBold
+                font.pointSize: 9.38
+            }
+            Item { Layout.fillWidth: true }
+            Label {
+                text: popover.from && popover.to
+                    ? i18nc("@info from one key's time to the next", "%1 s → %2 s",
+                            popover.seconds(popover.sheet.groupTimeOf(popover.row, popover.from.t)),
+                            popover.seconds(popover.sheet.groupTimeOf(popover.row, popover.to.t))) : ""
+                font.pointSize: 9.0
+                color: Kirigami.Theme.disabledTextColor
+            }
+        }
+
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 4
+            rowSpacing: 6
+            columnSpacing: 6
+
+            Repeater {
+                model: popover.sheet.easingPresets
+                EasingTile {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    sheet: popover.sheet
+                    type: modelData.type
+                    name: modelData.name
+                    current: popover.current === modelData.type
+                    onChosen: popover.sheet.setKeyframeEasing(popover.row, popover.segment, modelData.type)
+                }
+            }
+        }
+
+    }
+}

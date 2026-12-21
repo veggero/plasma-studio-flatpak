@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// How fast the monitor plays, as a flat combo box; the sound keeps its pitch.
+// The same speed J and L and the faster and slower keys set, shown as it changes.
+// Breeze draws its text and arrow; a face of our own would be painted over them.
+ComboBox {
+    id: root
+
+    readonly property var speeds: Studio.Shuttle.speeds
+
+    flat: true
+    model: root.speeds.map(s => Studio.Shuttle.label(s))
+    readonly property int storedIndex: Math.max(0, root.speeds.indexOf(Studio.Shuttle.speed))
+    currentIndex: root.storedIndex
+    onActivated: (index) => {
+        Studio.Shuttle.setSpeed(root.speeds[index])
+        // A pick breaks the binding; the box goes on showing the speed, whoever sets it.
+        root.currentIndex = Qt.binding(() => root.storedIndex)
+    }
+
+    Accessible.name: i18n("Playback speed")
+    ToolTip.visible: hovered && !popup.visible
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+    ToolTip.text: i18n("Playback speed (%1 slower, %2 faster)", Studio.Keymap.hint("play.slower"), Studio.Keymap.hint("play.faster"))
+}

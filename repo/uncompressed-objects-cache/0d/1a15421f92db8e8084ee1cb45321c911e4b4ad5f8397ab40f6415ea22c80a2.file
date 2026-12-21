@@ -1,0 +1,242 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The preview's rulers and the reference lines dragged out of them. Pulling
+// out of the top strip gives a horizontal guide; dragging a guide back onto
+// its strip removes it; a click on a strip hides the guides.
+Item {
+    id: overlay
+
+    property var space: null
+    // A GuideStore.
+    property var store: null
+    property bool showRulers: true
+    // The lines only, within the strips being up: they stay clickable to bring the lines back.
+    property bool showGuides: true
+    readonly property real rulerSize: topRuler.thickness
+    // The Canvas the guides belong to: the strips count in its unit at its resolution, though the guides stay in pixels.
+    readonly property var page: store ? store.page : null
+    readonly property var measure: page?.unit !== null && page?.dpi !== null ? Studio.SettingRows.lengthFormat(page, -1) : ({})
+    readonly property real unitsPerPixel: measure.scale || 1
+    property bool snapEnabled: true
+    property var snapTargets: null
+    property real snapDistance: guideResolver.thresholdPx
+    property var group: null
+
+    signal guideVisibilityRequested(bool show)
+
+    readonly property Studio.SnapResolver guideResolver: Studio.SnapResolver {}
+    // The candidate set for the drag in flight, or null.
+    property var snapSet: null
+    property int dragIndex: -1
+    property string dragOrientation: ""
+    // Whether releasing right now would delete the guide.
+    property bool dragRemoves: false
+    readonly property bool dragging: dragIndex >= 0
+    readonly property real clickSlop: 4
+    property point pressAt: Qt.point(0, 0)
+    property bool movedEnough: false
+    property bool dragFromRuler: false
+    // The pointer while dragging, or (-1, -1) before it has moved.
+    property point dragPoint: Qt.point(-1, -1)
+    readonly property int visibleGuideCount: guideRepeater.count
+    readonly property bool rulersShown: topRuler.visible
+
+    function guideItemAt(i) { return guideRepeater.itemAt(i) }
+
+    function guideAt(index) {
+        let list = store ? store.guides : []
+        return index >= 0 && index < list.length ? list[index] : null
+    }
+
+    // Never against the other guides: a guide dragged onto one would stick.
+    function beginSnap() {
+        snapSet = snapEnabled && group ? guideResolver.collect({ group: group, guides: [], targets: snapTargets }) : null
+    }
+
+    function snapUnit(orientation, v) {
+        if (!snapSet) return v
+        let vertical = orientation === "vertical"
+        let px = snapDistance
+        let thr = { x: space && space.scaleX ? px / space.scaleX : px, y: space && space.scaleY ? px / space.scaleY : px }
+        let r = guideResolver.resolveAgainst(vertical ? Qt.rect(v, 0, 0, 0) : Qt.rect(0, v, 0, 0), snapSet, thr, vertical ? ["left"] : ["top"])
+        return vertical ? r.x : r.y
+    }
+
+    function unitFor(orientation, sx, sy) {
+        if (!space) return 0
+        let e = space.toElement(sx, sy)
+        return orientation === "vertical" ? e.x : e.y
+    }
+
+    function overOwnRuler(orientation, sx, sy) {
+        return orientation === "vertical" ? sx < rulerSize : sy < rulerSize
+    }
+
+    function startNew(orientation, sx, sy) {
+        if (!store || dragging) return
+        store.beginEdit(i18n("Add Guide"))
+        dragOrientation = orientation
+        pressAt = Qt.point(sx, sy)
+        movedEnough = false
+        dragFromRuler = true
+        beginSnap()
+        dragIndex = store.add(orientation, snapUnit(orientation, unitFor(orientation, sx, sy)))
+        dragRemoves = overOwnRuler(orientation, sx, sy)
+    }
+
+    function startMove(index) {
+        let g = guideAt(index)
+        if (!store || dragging || !g) return
+        store.beginEdit(i18n("Move Guide"))
+        dragOrientation = g.orientation
+        dragIndex = index
+        dragRemoves = false
+        pressAt = Qt.point(0, 0)
+        movedEnough = true
+        dragFromRuler = false
+        beginSnap()
+    }
+
+    function dragTo(sx, sy) {
+        if (!dragging) return
+        if (!movedEnough && Math.hypot(sx - pressAt.x, sy - pressAt.y) > clickSlop) {
+            movedEnough = true
+            if (!showGuides) guideVisibilityRequested(true)
+        }
+        dragPoint = Qt.point(sx, sy)
+        store.move(dragIndex, snapUnit(dragOrientation, unitFor(dragOrientation, sx, sy)))
+        // The raw pointer, not the snapped line, decides the delete.
+        dragRemoves = overOwnRuler(dragOrientation, sx, sy)
+    }
+
+    function finish() {
+        if (!dragging) return
+        if (dragRemoves) store.remove(dragIndex)
+        let wasClick = dragFromRuler && !movedEnough
+        dragIndex = -1
+        dragOrientation = ""
+        dragRemoves = false
+        dragFromRuler = false
+        movedEnough = false
+        dragPoint = Qt.point(-1, -1)
+        snapSet = null
+        store.endEdit()
+        if (wasClick) guideVisibilityRequested(!showGuides)
+    }
+
+    // Modelled by count, each delegate reading its own entry.
+    Repeater {
+        id: guideRepeater
+        model: overlay.showRulers && overlay.showGuides && overlay.store ? overlay.store.guides.length : 0
+
+        delegate: Item {
+            id: guideItem
+            required property int index
+            readonly property var modelData: overlay.guideAt(index) || { orientation: "vertical", pos: 0 }
+            readonly property bool vertical: modelData.orientation === "vertical"
+            readonly property bool doomed: overlay.dragRemoves && overlay.dragIndex === index
+            readonly property bool active: grip.containsMouse || overlay.dragIndex === index
+            readonly property real screenPos: {
+                if (!overlay.space) return -1000
+                let p = overlay.space.toScreen(vertical ? modelData.pos : 0, vertical ? 0 : modelData.pos)
+                return Math.round(vertical ? p.x : p.y)
+            }
+
+            x: vertical ? screenPos : 0
+            y: vertical ? 0 : screenPos
+            width: vertical ? 1 : overlay.width
+            height: vertical ? overlay.height : 1
+
+            Rectangle {
+                anchors.fill: parent
+                color: Kirigami.Theme.highlightColor
+                opacity: guideItem.doomed ? 0.2 : guideItem.active ? 1 : 0.8
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            }
+
+            MouseArea {
+                id: grip
+                x: guideItem.vertical ? -4 : 0
+                y: guideItem.vertical ? 0 : -4
+                width: guideItem.vertical ? 9 : parent.width
+                height: guideItem.vertical ? parent.height : 9
+                hoverEnabled: true
+                cursorShape: guideItem.vertical ? Qt.SizeHorCursor : Qt.SizeVerCursor
+                onPressed: overlay.startMove(guideItem.index)
+                onPositionChanged: (mouse) => { if (pressed) { let p = mapToItem(overlay, mouse.x, mouse.y); overlay.dragTo(p.x, p.y) } }
+                onReleased: overlay.finish()
+                onCanceled: overlay.finish()
+            }
+        }
+    }
+
+    // Where the guide in flight lies, as the page writes it.
+    Studio.CanvasTip {
+        readonly property var guide: overlay.guideAt(overlay.dragIndex)
+        shown: overlay.dragging && overlay.movedEnough && !overlay.dragRemoves && overlay.dragPoint.x >= 0
+        text: guide && overlay.page?.unit !== null && overlay.page?.dpi !== null ? Studio.SettingRows.lengthText(overlay.page, guide.pos, -1) : ""
+        x: Math.round(Math.min(overlay.dragPoint.x + 14, overlay.width - width))
+        y: Math.round(Math.min(overlay.dragPoint.y + 18, overlay.height - height))
+    }
+
+    // The guides' positions per strip, in the strip's unit: a vertical guide crosses the top one.
+    function guideMarks(orientation) {
+        return overlay.showGuides && overlay.store ? overlay.store.guides.filter(g => g.orientation === orientation).map(g => g.pos * overlay.unitsPerPixel) : []
+    }
+
+    PreviewRuler {
+        id: topRuler
+        horizontal: true
+        visible: overlay.showRulers
+        anchors { left: parent.left; leftMargin: thickness; right: parent.right; top: parent.top }
+        pxPerUnit: overlay.space ? overlay.space.scaleX / overlay.unitsPerPixel : 1
+        originUnit: overlay.space ? overlay.space.viewRect.x * overlay.unitsPerPixel + thickness / pxPerUnit : 0
+        marks: overlay.guideMarks("vertical")
+    }
+
+    PreviewRuler {
+        id: leftRuler
+        horizontal: false
+        visible: overlay.showRulers
+        anchors { top: parent.top; topMargin: thickness; bottom: parent.bottom; left: parent.left }
+        pxPerUnit: overlay.space ? overlay.space.scaleY / overlay.unitsPerPixel : 1
+        originUnit: overlay.space ? overlay.space.viewRect.y * overlay.unitsPerPixel + thickness / pxPerUnit : 0
+        marks: overlay.guideMarks("horizontal")
+    }
+
+    // The square where the two strips meet, naming a print unit.
+    Rectangle {
+        visible: overlay.showRulers
+        width: topRuler.thickness
+        height: topRuler.thickness
+        color: topRuler.color
+        Text {
+            anchors.centerIn: parent
+            visible: overlay.measure.unit !== "px"
+            text: overlay.measure.unit
+            font { family: Kirigami.Theme.smallFont.family; pixelSize: 9 }
+            color: topRuler.labelColor
+        }
+        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: topRuler.edgeColor }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: topRuler.edgeColor }
+    }
+
+    component Pull: MouseArea {
+        property string orientation
+        enabled: overlay.showRulers
+        hoverEnabled: true
+        onPressed: (mouse) => { let p = mapToItem(overlay, mouse.x, mouse.y); overlay.startNew(orientation, p.x, p.y) }
+        onPositionChanged: (mouse) => { if (pressed) { let p = mapToItem(overlay, mouse.x, mouse.y); overlay.dragTo(p.x, p.y) } }
+        onReleased: overlay.finish()
+        onCanceled: overlay.finish()
+    }
+
+    Pull { anchors.fill: topRuler; orientation: "horizontal"; cursorShape: Qt.SizeVerCursor }
+    Pull { anchors.fill: leftRuler; orientation: "vertical"; cursorShape: Qt.SizeHorCursor }
+}

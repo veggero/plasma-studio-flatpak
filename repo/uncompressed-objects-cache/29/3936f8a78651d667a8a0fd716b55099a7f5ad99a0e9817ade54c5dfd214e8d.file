@@ -1,0 +1,259 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One row of the Node Tree: the fold arrow, the node's kind, its name with a
+// muted line of what it is, and - on the pointer, the selection, or when set -
+// the eye and the lock.
+Item {
+    id: row
+
+    required property var tree
+    required property int index
+    required property var node
+    required property var item
+    required property string name
+    required property string subtitle
+    required property string rowKind
+    required property int depth
+    required property bool hasChildren
+    required property bool expanded
+    required property bool hidden
+    required property bool hiddenAbove
+    required property bool locked
+    required property bool canHide
+    // The rules on the element, and under it while it is folded.
+    required property int rules
+    // A component whose kind a lane of one kind of thing wears.
+    property string badge
+
+    readonly property bool isMore: row.rowKind === "more"
+    readonly property bool isEffect: row.rowKind === "effect"
+    readonly property bool selected: !row.isMore && (row.isEffect ? effectPick.selected : row.tree.holdsSelection(row.node, row.item))
+    Studio.NodeSelection {
+        id: effectPick
+        manager: row.tree.manager
+        node: row.isEffect ? row.node : null
+    }
+    readonly property bool hovered: hover.hovered
+    readonly property bool faint: row.hidden || row.hiddenAbove || row.isMore
+    readonly property color ink: row.selected ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+    readonly property color mutedInk: row.selected ? Qt.alpha(Kirigami.Theme.highlightedTextColor, 0.85) : Kirigami.Theme.disabledTextColor
+    readonly property bool renaming: renameField.visible
+    // Where the row's content begins, indented to its depth.
+    readonly property real indentX: plate.contentInset + row.depth * 16
+    // Where the name begins: a double-click from there on renames.
+    readonly property real nameStart: row.indentX + 14 + 6 + 16 + 6
+    // Where the pointer would land a dragged row: "before", "after", "into" or "".
+    property string dropMark: ""
+
+    implicitHeight: 29
+
+    // What is wrong with it, said where the muted line would be.
+    readonly property Studio.NodeProblem problem: Studio.NodeProblem {
+        manager: row.tree.manager
+        node: row.isMore ? null : row.isEffect ? row.node : row.item
+        // Folded, an element answers for the effects it hides too.
+        chain: !row.isMore && !row.isEffect && !row.expanded ? Studio.SourceChain.from(row.node) : []
+    }
+
+    function beginRename() {
+        if (row.isMore || !row.node) return
+        renameField.text = row.name
+        renameField.visible = true
+        renameField.forceActiveFocus()
+        renameField.selectAll()
+    }
+
+    // The name is the element's own, not that of a wrapper around it.
+    function endRename(commit) {
+        if (!renameField.visible) return
+        renameField.visible = false
+        // Left as it was shown - a lane's Group goes by the lane's name - it is not renamed to that.
+        if (commit && renameField.text.trim() !== row.name) row.tree.manager.renameNode(row.item, renameField.text)
+    }
+
+    HoverHandler { id: hover }
+
+    Studio.ListHighlight {
+        id: plate
+        selected: row.selected
+        hovered: row.hovered
+        // The row the keyboard is on, while the tree is worked from the keyboard.
+        focused: row.index === row.tree.cursorRow && row.tree.showsFocus
+        dropTarget: row.dropMark === "into"
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: row.indentX
+        anchors.rightMargin: plate.contentInset
+        spacing: 6
+
+        // Turns a quarter as the row folds open.
+        Item {
+            Layout.preferredWidth: 14
+            Layout.fillHeight: true
+            Kirigami.Icon {
+                anchors.centerIn: parent
+                width: 12
+                height: 12
+                visible: row.hasChildren
+                source: "arrow-right"
+                color: twistyArea.containsMouse ? row.ink : row.mutedInk
+                isMask: true
+                rotation: row.expanded ? 90 : 0
+                Behavior on rotation { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+            }
+            MouseArea {
+                id: twistyArea
+                anchors.fill: parent
+                anchors.margins: -3
+                enabled: row.hasChildren
+                hoverEnabled: true
+                onClicked: row.tree.toggle(row.index)
+            }
+        }
+
+        Studio.KindBadge {
+            visible: !row.isMore
+            node: row.badge !== "" ? row.badge : row.item
+            implicitWidth: 16
+            iconScale: 0.75
+            opacity: row.faint && !row.selected ? 0.55 : 1
+        }
+        Rectangle {
+            visible: row.isMore
+            implicitWidth: 16
+            implicitHeight: 16
+            radius: 4
+            color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.45)
+            Kirigami.Icon { anchors.centerIn: parent; width: 12; height: 12; source: "overflow-menu"; color: "white"; isMask: true }
+        }
+
+        // The name and, smaller, what it is.
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 4
+                visible: !row.renaming
+                Label {
+                    id: nameLabel
+                    objectName: "rowName"
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: row.name
+                    color: row.faint && !row.selected ? Kirigami.Theme.disabledTextColor : row.ink
+                    elide: Text.ElideRight
+                    width: Math.min(implicitWidth, parent.parent.width)
+                }
+                Label {
+                    anchors.baseline: nameLabel.baseline
+                    text: row.problem.hasProblem ? row.problem.brief : row.subtitle
+                    visible: text !== ""
+                    color: row.problem.hasProblem && !row.selected ? Kirigami.Theme.negativeTextColor : row.mutedInk
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.83
+                    elide: Text.ElideRight
+                    width: Math.max(0, Math.min(implicitWidth, parent.parent.width - nameLabel.width - 4))
+                }
+            }
+
+            TextField {
+                id: renameField
+                objectName: "renameField"
+                visible: false
+                focus: visible
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                topPadding: 1
+                bottomPadding: 1
+                onEditingFinished: row.endRename(true)
+                onActiveFocusChanged: if (!activeFocus) row.endRename(true)
+                // Return ends the edit here, rather than going on to the tree to open the row.
+                Keys.onReturnPressed: { row.endRename(true); row.tree.forceActiveFocus() }
+                Keys.onEnterPressed: { row.endRename(true); row.tree.forceActiveFocus() }
+                Keys.onEscapePressed: { row.endRename(false); row.tree.forceActiveFocus() }
+            }
+        }
+
+        // The lightning bolt and how many rules: its own, and what a folded row holds.
+        Studio.RuleBadge {
+            objectName: "rowRules"
+            visible: row.rules > 0
+            count: row.rules
+            color: row.selected ? row.ink : Kirigami.Theme.negativeTextColor
+            HoverHandler { id: rulesHover }
+            ToolTip.text: row.expanded || !row.hasChildren ? i18np("%1 interaction", "%1 interactions", row.rules)
+                                                           : i18np("%1 interaction inside", "%1 interactions inside", row.rules)
+            ToolTip.visible: rulesHover.hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+
+        // Always there while something is wrong; a missing file is relinked from it.
+        Studio.TreeToggle {
+            objectName: "rowProblem"
+            visible: row.problem.hasProblem
+            shown: true
+            iconName: "dialog-warning"
+            color: row.selected ? row.ink : Kirigami.Theme.negativeTextColor
+            hoverColor: row.selected ? row.ink : Kirigami.Theme.negativeTextColor
+            toolTip: row.problem.missing ? row.problem.detail + " " + i18n("Click to relink it.")
+                                         : row.problem.title + " " + row.problem.detail
+            cursorShape: row.problem.missing ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onToggled: row.problem.relink()
+        }
+
+        // The eye shows on the pointer and the selection, and stays while it is shut.
+        Studio.TreeToggle {
+            visible: row.canHide && !row.isEffect && shown
+            shown: row.hovered || row.selected || row.hidden
+            iconName: row.hidden ? "view-hidden" : "view-visible"
+            color: row.mutedInk
+            hoverColor: row.selected ? row.ink : Kirigami.Theme.highlightColor
+            toolTip: row.hidden ? i18n("Show") : i18n("Hide")
+            onToggled: row.tree.setHidden(row.node, !row.hidden)
+        }
+        Studio.TreeToggle {
+            visible: !row.isMore && !row.isEffect && shown
+            shown: row.hovered || row.locked
+            iconName: row.locked ? "object-locked" : "object-unlocked"
+            color: row.locked && !row.selected ? Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.45) : row.mutedInk
+            hoverColor: row.selected ? row.ink : Kirigami.Theme.highlightColor
+            toolTip: row.locked ? i18n("Unlock") : i18n("Lock")
+            onToggled: row.tree.manager.setLocked(row.node, !row.locked)
+        }
+    }
+
+    // A line where the row would land, indented to the depth it would land at.
+    Rectangle {
+        objectName: "dropLine"
+        visible: row.dropMark === "before" || row.dropMark === "after"
+        x: row.indentX + 14
+        width: parent.width - x - plate.horizontalInset
+        height: 2
+        radius: 1
+        y: row.dropMark === "after" ? row.height - 2 : -1
+        z: 5
+        color: Kirigami.Theme.highlightColor
+        Rectangle {
+            anchors.verticalCenter: parent.verticalCenter
+            x: -width
+            width: 7
+            height: 7
+            radius: 3.5
+            color: Kirigami.Theme.backgroundColor
+            border.width: 2
+            border.color: Kirigami.Theme.highlightColor
+        }
+    }
+}

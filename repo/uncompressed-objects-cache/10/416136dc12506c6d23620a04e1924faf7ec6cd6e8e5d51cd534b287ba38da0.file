@@ -1,0 +1,91 @@
+/**
+ * @create Text
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Placement tool for Text: a click drops point text there, or edits a text
+// already under it; a dragged area places it with the width as wrap width.
+Studio.EditorTool {
+    id: tool
+
+    // What the footer says about how the tool is used.
+    readonly property string hint: i18n("Click to type, or drag a width · Esc to stop")
+    // (px, py) and `w` in this overlay's pixels; w is 0 for a plain click.
+    function place(px, py, w) {
+        let ex = px, ey = py, ew = w
+        if (node) {
+            let p = space.toElement(px, py)
+            ex = p.x - node.x
+            ey = p.y - node.y
+            ew = w / space.scaleX
+        }
+        beginEdit(i18n("Add Text"))
+        let newNode = manager.createNode(toolComponent, 100, 100)
+        if (!newNode) { cancelEdit(); return }
+        Studio.NewShapeStyle.dress(manager, newNode)
+        if (ew > 0) setProp(newNode, "wrapWidth", Math.max(1, whole(ew)))
+        manager.dropOntoCanvas(newNode, whole(ex), whole(ey))
+        tool.timeOnPage(newNode)
+        endEdit()
+        selectCreated(newNode)
+        tool.requestEdit(newNode)
+        tool.finished()
+    }
+
+    function click(px, py) {
+        let existing = editableUnder(px, py)
+        if (!existing) { place(px, py, 0); return }
+        tool.requestEdit(existing)
+        tool.finished()
+    }
+
+    MouseArea {
+        id: drawArea
+        anchors.fill: parent
+        enabled: tool.active
+        cursorShape: Qt.IBeamCursor
+        preventStealing: true
+        property real startX: 0
+        property real startY: 0
+        property bool drawing: false
+
+        onPressed: (mouse) => {
+            startX = mouse.x
+            startY = mouse.y
+            drawRect.x = mouse.x
+            drawRect.y = mouse.y
+            drawRect.width = 0
+            drawRect.height = 0
+            drawing = true
+        }
+        onPositionChanged: (mouse) => {
+            if (!drawing) return
+            drawRect.x = Math.min(startX, mouse.x)
+            drawRect.y = Math.min(startY, mouse.y)
+            drawRect.width = Math.abs(mouse.x - startX)
+            drawRect.height = Math.abs(mouse.y - startY)
+        }
+        onReleased: (mouse) => {
+            if (!drawing) return
+            drawing = false
+            if (drawRect.width >= 4) tool.place(drawRect.x, drawRect.y, drawRect.width)
+            else tool.click(startX, startY)
+            drawRect.width = 0
+            drawRect.height = 0
+        }
+
+        Rectangle {
+            id: drawRect
+            visible: drawArea.drawing
+            color: Qt.alpha(palette.highlight, 0.25)
+            border.color: palette.highlight
+            border.width: 1
+        }
+    }
+}

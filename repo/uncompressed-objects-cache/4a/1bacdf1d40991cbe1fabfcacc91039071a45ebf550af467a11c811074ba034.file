@@ -1,0 +1,75 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Mask
+ * @description Cuts the background to the overlay's shape.
+ * @keywords cutout matte alpha shape stencil
+ * @typedef {BaseGroup} Mask
+ * @category Position and Geometry
+ * @icon path-clip-edit
+ * @weight 19
+ * @param {Element2D} background - Background
+ * @param {Element2D} overlay - Overlay
+ * @hide targets
+ */
+import QtQuick
+import Studio
+
+BaseGroup {
+    id: root
+
+    targets: [background, overlay]
+    property Item background
+    property Item overlay
+
+    x: root.background?.x ?? 0
+    y: root.background?.y ?? 0
+    width: root.background?.width ?? 0
+    height: root.background?.height ?? 0
+
+    // Held as properties rather than children, like Effect's: the helpers
+    // feed the shader below and must not paint their own picture as well.
+    // Each covers its whole element, which is the 0..1 mask.frag samples.
+    property var backgroundSource: TextureHelper {
+        id: bgSource
+        rootItem: root
+        targetItem: root.background
+        x: 0
+        y: 0
+        width: root.width
+        height: root.height
+    }
+
+    property var overlaySource: TextureHelper {
+        id: fgSource
+        rootItem: root
+        targetItem: root.overlay
+        x: root.overlay ? root.overlay.x - root.x : 0
+        y: root.overlay ? root.overlay.y - root.y : 0
+        width: root.overlay ? root.overlay.width : 0
+        height: root.overlay ? root.overlay.height : 0
+    }
+
+    ShaderEffect {
+        x: 0
+        y: 0
+        width: root.width
+        height: root.height
+
+        property variant bg: bgSource
+        property variant fg: fgSource
+
+        property real bgVisible: root.elementIsPlaying(root.background)
+        property real fgVisible: root.elementIsPlaying(root.overlay)
+
+        property vector2d bgSize: root.background ? Qt.vector2d(root.background.width, root.background.height) : Qt.vector2d(0, 0)
+        property vector2d fgOffset: root.overlay ? Qt.vector2d(root.overlay.x - root.x, root.overlay.y - root.y) : Qt.vector2d(0, 0)
+        property vector2d fgSize: root.overlay ? Qt.vector2d(root.overlay.width, root.overlay.height) : Qt.vector2d(0, 0)
+
+        property vector2d rootSize: bgSize
+        property vector2d bgOffset: Qt.vector2d(0, 0)
+
+        fragmentShader: "qrc:/shaders/mask.frag.qsb"
+    }
+}

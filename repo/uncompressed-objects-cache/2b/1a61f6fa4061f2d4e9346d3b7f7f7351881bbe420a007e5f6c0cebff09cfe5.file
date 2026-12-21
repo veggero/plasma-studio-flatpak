@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render preset
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// The Export node's presets as chips: one fills every row below in a single
+// step. The chip stays lit while the rows still say what it set; editing any
+// of them makes the node's own, custom settings.
+OutputSetting {
+    id: root
+    showLabel: false
+
+    readonly property string matched: root.summary.presetKey
+
+    function apply(preset) {
+        root.writeValues(preset.values, i18n("Apply the %1 Preset", preset.label))
+    }
+
+    Flow {
+        Layout.fillWidth: true
+        Layout.topMargin: 2
+        Layout.bottomMargin: Kirigami.Units.smallSpacing
+        spacing: 5
+
+        Repeater {
+            model: Studio.ExportFormats.presets
+            delegate: AbstractButton {
+                id: chip
+                required property var modelData
+                readonly property bool current: root.matched === modelData.key
+                hoverEnabled: true
+                activeFocusOnTab: true
+                implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.4)
+                leftPadding: Kirigami.Units.smallSpacing * 2.5
+                rightPadding: leftPadding
+                text: modelData.label
+                onClicked: root.apply(modelData)
+
+                ToolTip.text: modelData.tip || i18n("Use the %1 preset", modelData.label)
+                ToolTip.visible: chip.hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                contentItem: RowLayout {
+                    spacing: 5
+                    Kirigami.Icon {
+                        source: chip.modelData.icon
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small * 0.75
+                        Layout.preferredHeight: Layout.preferredWidth
+                    }
+                    Label {
+                        text: chip.text
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.92
+                    }
+                }
+                background: Rectangle {
+                    radius: height / 2
+                    Kirigami.Theme.colorSet: Kirigami.Theme.Button
+                    Kirigami.Theme.inherit: false
+                    color: chip.current ? Qt.alpha(Kirigami.Theme.highlightColor, 0.16)
+                         : chip.pressed ? Qt.alpha(Kirigami.Theme.highlightColor, 0.28)
+                         : chip.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : Kirigami.Theme.backgroundColor
+                    border.width: 1
+                    border.color: chip.current || chip.visualFocus ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, 0.16)
+                    Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                    Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Join
+ * @description Takes the picture from one input and the sound from another.
+ * @keywords picture sound combine merge
+ * @typedef {InheritElement} Join
+ * @param {Element2D} picture - Picture
+ * @param {Element2D} target - Sound
+ */
+import QtQuick
+import Studio
+
+// Two wires into one input: the graph folds it, drawing its picture and its
+// sound as two wires. The sound is the target, so a chain walked down its
+// targets passes the sound's effects; the picture is held beside it.
+InheritElement {
+    id: root
+
+    property Item picture
+
+    renderSource: picture?.outputSource ?? null
+    x: picture ? picture.x : 0
+    y: picture ? picture.y : 0
+    width: picture ? picture.width : 0
+    height: picture ? picture.height : 0
+    pictureReady: !picture || picture.pictureReady
+    bitDepth: picture ? picture.bitDepth : 8
+    frameRate: picture?.frameRate ?? 0
+    blendMode: picture && picture.blendMode !== undefined ? picture.blendMode : "normal"
+    blendOpacity: picture && picture.blendOpacity !== undefined ? picture.blendOpacity : 1.0
+
+    // As long as either lasts.
+    readonly property real _soundStart: target ? mapTimeFromElement(target.t, target) : Infinity
+    readonly property real _pictureStart: picture ? mapTimeFromElement(picture.t, picture) : Infinity
+    readonly property real _soundEnd: target ? mapTimeFromElement(target.t + target.duration, target) : -Infinity
+    readonly property real _pictureEnd: picture ? mapTimeFromElement(picture.t + picture.duration, picture) : -Infinity
+    t: isFinite(Math.min(_soundStart, _pictureStart)) ? Math.min(_soundStart, _pictureStart) : 0
+    contentDuration: isFinite(Math.max(_soundEnd, _pictureEnd)) ? Math.max(_soundEnd, _pictureEnd) - t : 0
+    lasting: (target ? target.lasting : false) || (picture ? picture.lasting : false) || (!target && !picture)
+
+    // Said under the Sound row: the sound linked there is the only one, the
+    // picture's own left out, as an export's Sound is.
+    readonly property var settingNotes: ({
+        target: !root.target ? i18n("Nothing is heard. Link a sound here.")
+              : root.picture && root.picture !== root.target && root.picture.audioPart
+                ? i18n("%1 is the only sound, in place of %2's own.", root.target.name, root.picture.name) : ""
+    })
+
+    // The picture runs on this node's clock, as the target does.
+    function pushPicture() {
+        if (!root.picture || root.picture === root.target) return
+        root.picture.playing = root.playing
+        root.picture.speed = root.speed
+        root.picture.betweenFrames = root.betweenFrames
+        updateTimestampOf(root.picture)
+    }
+    onTimestampChanged: pushPicture()
+    onPlayingChanged: pushPicture()
+    onSpeedChanged: pushPicture()
+    onBetweenFramesChanged: pushPicture()
+    onPictureChanged: pushPicture()
+
+    function getTargetFromPoint(x, y) {
+        return picture ? picture.getTargetFromPoint(x + root.x - picture.x, y + root.y - picture.y) : null
+    }
+
+    TextureHelper {
+        rootItem: root
+        targetItem: root.picture
+    }
+}

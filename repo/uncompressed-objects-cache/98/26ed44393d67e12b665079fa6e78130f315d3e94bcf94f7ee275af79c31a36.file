@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// A thin ring round the element a click would pick, while the pointer is
+// over it, as design tools show one; what is selected has its handles instead.
+Item {
+    id: outline
+
+    required property var manager
+    // The PreviewCanvas, whose hit test says what is under the pointer.
+    required property Item canvas
+    required property CanvasSpace space
+    // The active node: the page the elements are placed in.
+    property Item node: null
+    // How the group in scope is placed in the picture (EditorHost.scopeXform).
+    property matrix4x4 scopeXform: Qt.matrix4x4()
+    // The pointer, in canvas coordinates, and whether a ring may show at all.
+    property point pointer: Qt.point(0, 0)
+    property bool shown: false
+
+    readonly property Item target: outline.shown && outline.node ? outline.canvas.targetAt(outline.pointer.x, outline.pointer.y) : null
+    readonly property bool picked: !!outline.target && outline.manager.selectedNodes.some(n => Studio.SourceChain.contains(outline.target, n))
+    // The last one, held while the ring fades.
+    property Item shownTarget: null
+    onTargetChanged: if (outline.target) outline.shownTarget = outline.target
+
+    // The element's four corners on screen: a turned or slanted placement's own
+    // box, its sides turned with it as the handles draw it once picked; anything
+    // else, the upright box it fills.
+    readonly property var corners: {
+        const el = outline.shownTarget
+        if (!el) return []
+        const m = el.matrix
+        const inner = el.target
+        const turned = m !== undefined && !!inner && (Math.abs(m.m12) > 1e-6 || Math.abs(m.m21) > 1e-6)
+        const box = turned ? [[0, 0], [inner.width, 0], [inner.width, inner.height], [0, inner.height]]
+                           : [[el.x, el.y], [el.x + el.width, el.y], [el.x + el.width, el.y + el.height], [el.x, el.y + el.height]]
+        return box.map(([x, y]) => {
+            let p = Qt.point(x, y)
+            if (turned) {
+                const v = m.times(Qt.vector4d(x, y, 0, 1))
+                p = Qt.point(v.x / v.w + inner.x, v.y / v.w + inner.y)
+            }
+            const s = outline.scopeXform.times(Qt.vector4d(p.x, p.y, 0, 1))
+            return outline.space.toScreen(s.x / s.w, s.y / s.w)
+        })
+    }
+
+    Shape {
+        objectName: "hoverOutlineRing"
+        anchors.fill: parent
+        opacity: outline.target && !outline.picked ? 1 : 0
+        visible: opacity > 0 && outline.corners.length === 4
+        preferredRendererType: Shape.CurveRenderer
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+        ShapePath {
+            strokeWidth: 1.5
+            strokeColor: Kirigami.Theme.highlightColor
+            fillColor: "transparent"
+            joinStyle: ShapePath.MiterJoin
+            PathPolyline { path: outline.corners.length === 4 ? outline.corners.concat([outline.corners[0]]) : [] }
+        }
+    }
+}

@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// A render asked for once whatever was changing has stopped: kick it when the
+// key changes, and it fires once movement has stopped and rendering is allowed.
+Timer {
+    id: settle
+
+    required property bool mayRender
+    signal settled()
+
+    function kick() { settle.restart() }
+
+    interval: 350
+    onTriggered: if (settle.mayRender) settle.settled()
+    onMayRenderChanged: if (settle.mayRender) settle.restart()
+}

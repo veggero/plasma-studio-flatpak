@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import Studio as Studio
+import StudioEditor as Studio
+
+// The horizontal scroll bar of a time axis, driven both ways by hand: from the
+// axis while idle, driving it while dragged. What it lies under leaves it
+// its `room`.
+Studio.GutterScrollBar {
+    id: bar
+
+    required property var axis
+
+    orientation: Qt.Horizontal
+    // Half a pixel of slack: contentWidth rounds a hair above the view at fit zoom.
+    policy: bar.axis.maxScrollX > 0.5 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+    size: bar.axis.contentWidth > 0 ? bar.axis.viewWidth / bar.axis.contentWidth : 1
+    position: bar.axis.contentWidth > 0 ? bar.axis.scrollX / bar.axis.contentWidth : 0
+    onPositionChanged: {
+        if (!pressed) return
+        bar.axis.scrollX = position * bar.axis.contentWidth
+        bar.axis.clampScroll()
+    }
+}

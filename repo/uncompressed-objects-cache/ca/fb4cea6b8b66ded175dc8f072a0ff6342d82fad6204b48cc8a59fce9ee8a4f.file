@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Dialogs
+import Studio as Studio
+import StudioEditor as Studio
+
+// The File of an Export Image that has none yet, asked for in its File row's
+// own choice of formats, before what needs one: saving its image, or other
+// photos beside it.
+FileDialog {
+    id: root
+
+    required property var manager
+    // The name a still of no one photo is offered, without its extension; "" for none.
+    property string projectName: ""
+    property var exporter: null
+    // What is done with the Export once its File is set.
+    property var then: null
+    readonly property var filters: exporter ? (Studio.JSDocParser.propertyType(exporter, "exportPath")?.nameFilters ?? []) : []
+
+    // Offered a name: the photo's, or the project's as a PNG; in that name's format.
+    function openFor(node, title, then) {
+        root.exporter = node
+        root.then = then
+        root.title = title
+        const name = node.suggestedFile || (root.projectName ? root.projectName + ".png" : "")
+        root.selectedFile = name !== "" ? Studio.LastFolder.folder.toString().replace(/\/?$/, "/") + encodeURIComponent(name) : ""
+        root.selectedNameFilter.index = Math.max(0, root.filters.findIndex(f => f.includes("*." + name.split(".").pop())))
+        root.open()
+    }
+
+    fileMode: FileDialog.SaveFile
+    currentFolder: Studio.LastFolder.folder
+    nameFilters: root.filters
+    onAccepted: {
+        const file = Studio.LastFolder.chosen(root.selectedFile)
+        Studio.LastFolder.remember(file)
+        root.manager.setNodeProperty(root.exporter, "exportPath", Studio.NodeStyle.withExtension(file, root.filters[root.selectedNameFilter.index]))
+        root.then?.(root.exporter)
+    }
+}

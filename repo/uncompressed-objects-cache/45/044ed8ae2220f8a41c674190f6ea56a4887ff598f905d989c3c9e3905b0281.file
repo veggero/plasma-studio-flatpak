@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// Maps between a group element's coordinates (absolute within the group,
+// including its own x/y) and the pixels of the item displaying it.
+QtObject {
+    required property Item view
+    required property var node
+    // The part of `node`'s space that `view` shows edge to edge.
+    property rect viewRect: node ? Qt.rect(node.x, node.y, node.width, node.height) : Qt.rect(0, 0, 0, 0)
+
+    readonly property real scaleX: viewRect.width && view.width ? view.width / viewRect.width : 1
+    readonly property real scaleY: viewRect.height && view.height ? view.height / viewRect.height : 1
+
+    function toScreen(ex, ey) { return Qt.point((ex - viewRect.x) * scaleX, (ey - viewRect.y) * scaleY) }
+    function toElement(sx, sy) { return Qt.point(viewRect.x + sx / scaleX, viewRect.y + sy / scaleY) }
+}

@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting WhiteBalance pickNeutral
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// White Balance's eyedropper: something that should be gray, picked in the
+// preview, sets the temperature and tint that make it gray, in one undo step.
+SettingRow {
+    id: root
+    showLabel: false
+
+    readonly property var node: root.sourceItem
+    readonly property bool picking: !!root.node && Studio.ColorSampling.node === root.node
+
+    function set(key, value) {
+        if (root.manager) root.manager.setNodeProperty(root.node, key, value)
+        else root.node[key] = value
+    }
+    function pick() { Studio.ColorSampling.begin(root.node, root) }
+    Connections {
+        target: Studio.ColorSampling
+        function onPicked(requester, c) {
+            const light = Studio.GradeMath.lightOf(c)
+            if (requester !== root || light.temperature === undefined || !root.node) return
+            if (root.manager) root.manager.setEach([root.node], [{ temperature: light.temperature, tint: light.tint }], i18nc("@action:undo", "Pick White Balance"))
+            else {
+                root.set("temperature", light.temperature)
+                root.set("tint", light.tint)
+            }
+        }
+    }
+
+    Button {
+        objectName: "pickNeutralButton"
+        Layout.fillWidth: true
+        icon.name: "color-picker"
+        text: i18nc("@action:button white balance", "Pick a Gray")
+        checkable: true
+        checked: root.picking
+        onClicked: {
+            root.picking ? Studio.ColorSampling.cancel() : root.pick()
+            checked = Qt.binding(() => root.picking)
+        }
+        ToolTip.text: i18nc("@info:tooltip", "Click something gray in the preview")
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+}

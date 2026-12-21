@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// One point on the curve: a ring in the curve's colour, filled while
+// selected, and the drag that moves it. Escape puts a drag back.
+Item {
+    id: handle
+
+    required property int index
+    required property var point
+    required property bool current
+    property color color: Kirigami.Theme.textColor
+    property var manager
+    // Screen position to a snapped curve value.
+    required property var placeX
+    required property var placeY
+
+    signal moved(int index, real x, real y)
+    signal picked(int index)
+    signal draggingChanged(bool dragging)
+
+    width: Kirigami.Units.gridUnit
+    height: width
+
+    Rectangle {
+        anchors.centerIn: parent
+        width: handle.current || drag.containsMouse ? 10 : 8
+        height: width
+        radius: width / 2
+        color: handle.current ? handle.color : Kirigami.Theme.backgroundColor
+        border.width: 1.8
+        border.color: handle.color
+        Behavior on width { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    MouseArea {
+        id: drag
+        anchors.fill: parent
+        cursorShape: Qt.SizeAllCursor
+        hoverEnabled: true
+        preventStealing: true
+        property bool gestureOpen: false
+
+        function finish(cancelled) {
+            handle.draggingChanged(false)
+            if (!gestureOpen) return
+            gestureOpen = false
+            cancelled ? handle.manager.journal.cancelGesture() : handle.manager.journal.endGesture()
+        }
+
+        onPressed: {
+            handle.picked(handle.index)
+            handle.forceActiveFocus()
+            handle.draggingChanged(true)
+            if (!handle.manager) return
+            handle.manager.journal.beginGesture(i18n("Move Curve Point"))
+            gestureOpen = true
+        }
+        onPositionChanged: (mouse) => {
+            if (!pressed || (handle.manager && !gestureOpen)) return
+            let x = handle.placeX(handle.x + mouse.x)
+            handle.moved(handle.index, x, handle.placeY(handle.y + mouse.y, x))
+        }
+        onReleased: finish(false)
+        onCanceled: finish(true)
+    }
+    // Escape cancels a drag, and otherwise lets the picked point go.
+    Keys.onEscapePressed: drag.gestureOpen ? drag.finish(true) : handle.picked(-1)
+    Component.onDestruction: if (drag.gestureOpen) drag.finish(false)
+    Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape && (drag.gestureOpen || handle.current)
+}

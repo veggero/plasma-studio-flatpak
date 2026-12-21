@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Linked Copy
+ * @description Plays a group again, at its own time and place: whatever is changed in the group changes in every copy, but for the Group Settings a copy gives values of its own.
+ * @keywords instance reuse repeat duplicate clone nested sequence compound
+ * @typedef {Element2D} LinkedCopy
+ * @category Position and Geometry
+ * @icon edit-copy
+ * @weight 21
+ * @param {Element2D} source - Group
+ */
+import QtQuick
+import Studio
+
+// The source is only read, never drawn or played from here: the document
+// keeps a copy of all it is made of (`innerTarget`, which no view sees), and
+// this plays that copy, so each copy can be at another time than the source.
+Element2D {
+    id: root
+
+    property Item source
+    // Set by the document, kept in step with the source as it is edited.
+    property Item innerTarget: null
+    // Why there is no copy to play, "" when there is one or no source yet.
+    property string copyProblem: ""
+    timeRole: TimedElement.Wrapper
+
+    renderSource: innerTarget?.outputSource ?? null
+    outputSource: renderSource
+    pictureOn: innerTarget?.pictureOn ?? true
+
+    audioPart: MiniAudioNode {
+        effectName: "audiomixer"
+        targets: root.innerTarget && root.innerTarget.audioPart ? [root.innerTarget.audioPart] : []
+    }
+
+    x: innerTarget ? innerTarget.x : 0
+    width: innerTarget ? innerTarget.width : 0
+    y: innerTarget ? innerTarget.y : 0
+    height: innerTarget ? innerTarget.height : 0
+    t: innerTarget ? innerTarget.t : 0
+    contentDuration: innerTarget ? innerTarget.duration : 0
+    lasting: innerTarget ? innerTarget.lasting : true
+    pictureReady: !innerTarget || innerTarget.pictureReady
+    bitDepth: innerTarget ? innerTarget.bitDepth : 8
+    readonly property real frameRate: innerTarget?.frameRate ?? 0
+
+    targetPlaying: root.playing
+    targetSpeed: root.speed
+    targetBetweenFrames: root.betweenFrames
+    onInnerTargetChanged: pushTargetState()
+    Component.onCompleted: pushTargetState()
+
+    // Nothing in it is picked from the preview: a click picks the copy.
+    function getTargetFromPoint(x, y) { return innerTarget ? root : null }
+
+    TextureHelper {
+        rootItem: root
+        targetItem: root.innerTarget
+    }
+}

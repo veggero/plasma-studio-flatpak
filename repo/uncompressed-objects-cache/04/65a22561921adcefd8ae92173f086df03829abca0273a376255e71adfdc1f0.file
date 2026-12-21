@@ -1,0 +1,135 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The keyframe state of one settings row, at its right edge: a faint outline
+// when nothing is animated, the keyframe colour's outline when animated with
+// no key under the playhead, filled when there is one. A click keys the row
+// at the playhead (the first click animates it) or takes that key away; the
+// right-click menu has the rest.
+AbstractButton {
+    id: root
+
+    required property RowKeys rowKeys
+
+    implicitWidth: Studio.SettingStyle.keyColumnWidth
+    implicitHeight: Studio.SettingStyle.keyColumnWidth
+    hoverEnabled: true
+    activeFocusOnTab: true
+    objectName: "keyframeDiamond_" + root.rowKeys.keys.join("_")
+    // With the playhead off the clip there is no "here" to key.
+    enabled: root.rowKeys.onShow
+    opacity: enabled ? 1 : 0.4
+
+    onClicked: root.rowKeys.keyHere ? root.rowKeys.removeKey() : root.rowKeys.addKey()
+
+    background: Rectangle {
+        radius: height / 2
+        color: root.pressed ? Qt.alpha(Kirigami.Theme.highlightColor, 0.3)
+             : root.hovered || root.visualFocus ? Qt.alpha(Kirigami.Theme.highlightColor, 0.14) : "transparent"
+        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    contentItem: Item {
+        Shape {
+            id: diamond
+            anchors.centerIn: parent
+            width: Math.round(Kirigami.Units.gridUnit * 0.56)
+            height: width
+            preferredRendererType: Shape.CurveRenderer
+            readonly property color tint: root.rowKeys.animated ? Studio.SettingStyle.keyColor : Studio.SettingStyle.faint(Kirigami.Theme)
+            scale: root.pressed ? 0.85 : 1
+            Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            ShapePath {
+                strokeWidth: 1.3
+                strokeColor: diamond.tint
+                fillColor: root.rowKeys.keyHere ? diamond.tint : "transparent"
+                joinStyle: ShapePath.MiterJoin
+                startX: diamond.width / 2; startY: 0.5
+                PathLine { x: diamond.width - 0.5; y: diamond.height / 2 }
+                PathLine { x: diamond.width / 2; y: diamond.height - 0.5 }
+                PathLine { x: 0.5; y: diamond.height / 2 }
+                PathLine { x: diamond.width / 2; y: 0.5 }
+            }
+        }
+    }
+
+    ToolTip.text: !root.rowKeys.onShow ? i18nc("@info:tooltip the playhead is not on the clip the keyframes are on", "Playhead off this clip")
+                : root.rowKeys.keyHere ? i18n("Remove the keyframe at the playhead")
+                : i18n("Add a keyframe at the playhead")
+    ToolTip.visible: root.hovered && !(menu.item && menu.item.visible)
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: {
+            menu.active = true
+            menu.item.popup()
+        }
+    }
+
+    // Made on the first right-click: a menu in every row was most of what a
+    // settings panel cost to build.
+    Loader {
+        id: menu
+        active: false
+        sourceComponent: Menu {
+            id: rowMenu
+            // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+            Component.onCompleted: contentItem.keyNavigationEnabled = false
+            MenuItem {
+                text: root.rowKeys.keyHere ? i18n("Remove Keyframe Here") : i18n("Add Keyframe Here")
+                icon.name: root.rowKeys.keyHere ? "keyframe-remove" : "keyframe-add"
+                onTriggered: root.rowKeys.keyHere ? root.rowKeys.removeKey() : root.rowKeys.addKey()
+            }
+            MenuItem {
+                text: i18n("Previous Keyframe")
+                icon.name: "go-previous"
+                enabled: root.rowKeys.times.some(t => t < root.rowKeys.time - root.rowKeys.tolerance)
+                onTriggered: root.rowKeys.seekPrevious()
+            }
+            MenuItem {
+                text: i18n("Next Keyframe")
+                icon.name: "go-next"
+                enabled: root.rowKeys.times.some(t => t > root.rowKeys.time + root.rowKeys.tolerance)
+                onTriggered: root.rowKeys.seekNext()
+            }
+            MenuSeparator {}
+            Studio.LoopMenu {
+                id: loopMenu
+                manager: root.rowKeys.manager
+                nodes: root.rowKeys.nodes
+                keys: root.rowKeys.keys
+                animation: root.rowKeys.lead
+            }
+            Studio.SubMenuEntry { menu: rowMenu; subMenu: loopMenu; shown: root.rowKeys.animated }
+            Studio.WiggleMenu {
+                id: wiggleMenu
+                manager: root.rowKeys.manager
+                nodes: root.rowKeys.nodes
+                keys: root.rowKeys.keys
+                animation: root.rowKeys.lead
+            }
+            // Also on a row not animated yet, keyed at the playhead as it turns on; not off its clip.
+            Studio.SubMenuEntry { menu: rowMenu; subMenu: wiggleMenu; shown: wiggleMenu.available && (root.rowKeys.animated || root.rowKeys.onShow) }
+            MenuItem {
+                text: i18n("Stop Animating")
+                icon.name: "edit-clear"
+                enabled: root.rowKeys.animated
+                onTriggered: root.rowKeys.stopAnimating()
+            }
+            MenuItem {
+                text: i18n("Restore Previous Keyframes")
+                icon.name: "edit-undo"
+                enabled: root.rowKeys.canRestore
+                onTriggered: root.rowKeys.restoreKeys()
+            }
+        }
+    }
+}

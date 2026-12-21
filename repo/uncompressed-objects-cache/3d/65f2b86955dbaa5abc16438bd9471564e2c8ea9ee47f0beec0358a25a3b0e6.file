@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// Third-party nodes: whether they load at all, and each one on or off.
+SettingsPage {
+    id: root
+
+    readonly property var disabled: Studio.AppSettings.disabledPlugins.split("\n").filter(f => f !== "")
+
+    function setEnabled(file, on) {
+        let rest = root.disabled.filter(f => f !== file)
+        if (!on) rest.push(file)
+        Studio.AppSettings.disabledPlugins = rest.join("\n")
+    }
+
+    title: i18n("Node plugins")
+    defaultsOf: "plugins"
+
+    SettingsSection {
+        title: i18n("Loading")
+
+        SettingsRow {
+            text: i18n("Load node plugins")
+            activatable: true
+            onClicked: loadSwitch.toggle()
+            Switch {
+                id: loadSwitch
+                checked: Studio.AppSettings.pluginsEnabled
+                onCheckedChanged: Studio.AppSettings.pluginsEnabled = checked
+            }
+        }
+        SettingsRow {
+            text: i18n("Your plugin folder")
+            description: Studio.NodePlugins.folders[0] ?? ""
+            Button {
+                text: i18n("Change…")
+                icon.name: "document-open-folder"
+                onClicked: {
+                    folderDialog.currentFolder = Studio.NodePlugins.chooserFolderUrl()
+                    folderDialog.open()
+                }
+            }
+            Button {
+                visible: Studio.NodePlugins.customFolder
+                text: i18n("Default")
+                onClicked: Studio.NodePlugins.setUserFolder("")
+                ToolTip.visible: hovered
+                ToolTip.text: Studio.NodePlugins.defaultUserFolder()
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            Button {
+                text: i18n("Open")
+                icon.name: "system-file-manager-symbolic"
+                onClicked: Qt.openUrlExternally(Studio.NodePlugins.userFolderUrl(true))
+                ToolTip.visible: hovered
+                ToolTip.text: i18n("Show in the file manager")
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            Button {
+                text: i18n("Refresh")
+                icon.name: "view-refresh"
+                onClicked: Studio.NodePlugins.rescan()
+            }
+        }
+    }
+
+    // Says it picks a folder in its title and on its button: some choosers
+    // (GTK's, as on XFCE) list the files too, dimmed, under an Open button.
+    FolderDialog {
+        id: folderDialog
+        objectName: "pluginFolderDialog"
+        title: i18nc("@title:window", "Choose Your Plugin Folder")
+        acceptLabel: i18nc("@action:button in a folder chooser", "Use This Folder")
+        onAccepted: Studio.NodePlugins.setUserFolder(selectedFolder)
+    }
+
+    SettingsSection {
+        title: i18n("Installed")
+
+        SettingsRow {
+            visible: Studio.NodePlugins.installed.length === 0
+            text: i18n("No node plugins installed")
+        }
+        Repeater {
+            model: Studio.NodePlugins.installed
+            SettingsRow {
+                id: pluginRow
+                required property var modelData
+                readonly property bool on: !root.disabled.includes(modelData.file)
+                text: modelData.name
+                // Why a plugin switched on is not offered, else what it does.
+                description: modelData.problem ? modelData.problem : modelData.description ? modelData.description : modelData.file
+                enabled: Studio.AppSettings.pluginsEnabled
+                activatable: true
+                onClicked: root.setEnabled(modelData.file, !pluginRow.on)
+                Switch {
+                    checked: pluginRow.on
+                    onToggled: root.setEnabled(pluginRow.modelData.file, checked)
+                }
+            }
+        }
+    }
+}

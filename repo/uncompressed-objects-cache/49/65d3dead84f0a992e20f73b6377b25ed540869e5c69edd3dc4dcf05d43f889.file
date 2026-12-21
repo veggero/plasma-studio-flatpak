@@ -1,0 +1,128 @@
+/**
+ * @edit MaskBase
+ * @select MaskBase
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A mask's own edit: how far its edge softens, as a dashed ring around the
+// shape with a handle on it, and the shape's middle. The shape's size is its
+// Placeable's handles; what the mask leaves out is the view's mask overlay.
+// Opens as soon as a masked element is selected - its box would mean nothing.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var mask: editTarget
+    readonly property var shape: mask && mask.target ? mask.target : null
+    readonly property bool round: {
+        let links = shape ? Studio.SourceChain.from(shape) : []
+        return links.length > 0 && Studio.JSDocParser.getComponentName(links[links.length - 1]) === "Circle"
+    }
+    visible: active && mask !== null && shape !== null
+
+    // The shape's box on screen: its middle, and its two half-axes.
+    readonly property point centre: shape ? editToScreen(shape.x + shape.width / 2, shape.y + shape.height / 2) : Qt.point(0, 0)
+    readonly property real halfW: shape ? Math.abs(editToScreen(shape.x + shape.width, shape.y).x - editToScreen(shape.x, shape.y).x) / 2 : 0
+    readonly property real halfH: shape ? Math.abs(editToScreen(shape.x, shape.y + shape.height).y - editToScreen(shape.x, shape.y).y) / 2 : 0
+    // Screen pixels per page pixel along x, for the feather's width on screen.
+    readonly property real unit: shape ? Math.abs(editToScreen(shape.x + 100, shape.y).x - editToScreen(shape.x, shape.y).x) / 100 : 1
+    readonly property real ring: (mask ? mask.feather : 0) * unit
+
+    // The diagonal the feather handle rides, and where the shape's edge meets it.
+    readonly property point dir: Qt.point(Math.SQRT1_2, -Math.SQRT1_2)
+    readonly property point edgePoint: round ? Qt.point(centre.x + halfW * Math.SQRT1_2, centre.y - halfH * Math.SQRT1_2)
+                                             : Qt.point(centre.x + halfW, centre.y - halfH)
+    readonly property point featherPoint: round ? Qt.point(centre.x + (halfW + ring) * Math.SQRT1_2, centre.y - (halfH + ring) * Math.SQRT1_2)
+                                                : Qt.point(edgePoint.x + ring * Math.SQRT1_2, edgePoint.y - ring * Math.SQRT1_2)
+
+    function featherAt(p) {
+        let along = (p.x - edgePoint.x) * dir.x + (p.y - edgePoint.y) * dir.y
+        return Math.max(0, Math.min(500, Math.round(along / Math.max(1e-6, unit))))
+    }
+
+    // The ring the softening reaches out to.
+    Studio.OverlayShape {
+        id: ringShape
+        visible: tool.ring > 0.5
+        opacity: 0.85
+        readonly property string ringPath: {
+            let c = tool.centre, a = tool.halfW + tool.ring, b = tool.halfH + tool.ring
+            if (tool.round) {
+                let out = ""
+                for (let i = 0; i <= 72; ++i) {
+                    let t = i / 72 * 2 * Math.PI
+                    out += (i ? " L " : "M ") + (c.x + a * Math.cos(t)) + " " + (c.y + b * Math.sin(t))
+                }
+                return out + " Z"
+            }
+            let r = tool.ring, x0 = c.x - a, x1 = c.x + a, y0 = c.y - b, y1 = c.y + b
+            return "M " + (x0 + r) + " " + y0 + " L " + (x1 - r) + " " + y0 + " A " + r + " " + r + " 0 0 1 " + x1 + " " + (y0 + r)
+                 + " L " + x1 + " " + (y1 - r) + " A " + r + " " + r + " 0 0 1 " + (x1 - r) + " " + y1
+                 + " L " + (x0 + r) + " " + y1 + " A " + r + " " + r + " 0 0 1 " + x0 + " " + (y1 - r)
+                 + " L " + x0 + " " + (y0 + r) + " A " + r + " " + r + " 0 0 1 " + (x0 + r) + " " + y0 + " Z"
+        }
+        ShapePath {
+            strokeColor: "white"
+            strokeWidth: 1
+            strokeStyle: ShapePath.DashLine
+            dashPattern: [4, 4]
+            fillColor: "transparent"
+            PathSvg { path: ringShape.ringPath }
+        }
+    }
+
+    // The shape's middle.
+    Rectangle {
+        width: 6
+        height: 6
+        radius: 3
+        x: tool.centre.x - 3
+        y: tool.centre.y - 3
+        color: "white"
+        border.color: Qt.rgba(0, 0, 0, 0.25)
+        border.width: 0.5
+    }
+
+    DragHandle {
+        id: featherHandle
+        objectName: "featherHandle"
+        tool: tool
+        pos: tool.featherPoint
+        editText: i18n("Feather")
+        readonly property bool busy: hover.hovered || dragging
+        property bool dragging: false
+        began: () => { featherHandle.dragging = true }
+        ended: () => { featherHandle.dragging = false }
+        dragged: p => tool.setProp(tool.mask, "feather", tool.featherAt(p))
+
+        HoverHandler { id: hover; cursorShape: Qt.SizeBDiagCursor }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 9
+            height: 9
+            radius: 4.5
+            color: Kirigami.Theme.highlightColor
+            border.color: "white"
+            border.width: 1.5
+            scale: featherHandle.busy ? 1.3 : 1
+            Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+        }
+    }
+
+    Studio.CanvasTip {
+        objectName: "featherTip"
+        text: tool.mask && tool.page?.unit !== null && tool.page?.dpi !== null
+              ? i18nc("@info the softness of a mask's edge", "Feather · %1", Studio.SettingRows.lengthText(tool.page, tool.mask.feather)) : ""
+        shown: featherHandle.busy
+        x: Math.round(tool.featherPoint.x + 10)
+        y: Math.round(tool.featherPoint.y - height - 8)
+    }
+}

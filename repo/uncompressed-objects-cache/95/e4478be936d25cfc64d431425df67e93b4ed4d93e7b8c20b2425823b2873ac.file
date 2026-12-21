@@ -1,0 +1,234 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting AutoSubtitles modelChoice
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Which Whisper model Auto Subtitles runs, and under it where things stand:
+// the speech engine to set up, the model to fetch, its download with what is
+// left and a Cancel, or what the model is good for once it is here, with Delete.
+SettingRow {
+    id: root
+    showLabel: false
+
+    readonly property var node: root.sourceItem
+    readonly property var whisper: Studio.WhisperHelper
+    readonly property string model: root.node ? root.node.model : ""
+    readonly property var models: root.whisper.availableModels()
+    readonly property bool installed: root.whisper.installedModels.length >= 0 && root.whisper.isInstalled(root.model)
+    readonly property bool fetching: root.whisper.installingModel === root.model && root.model !== ""
+    readonly property var facts: root.whisper.installedModels.length >= 0 ? root.whisper.modelFacts(root.model) : ({})
+
+    // The buttons under the note: set Whisper up, fetch the model, delete it, manage them all.
+    readonly property bool offersSetUp: root.whisper.canSetUp
+    readonly property bool offersDownload: root.whisper.available && !root.installed && root.whisper.installingModel === ""
+    readonly property bool offersDelete: root.installed && !root.fetching && !root.whisper.settingUp
+    readonly property bool offersManage: !root.fetching && !root.whisper.settingUp && Studio.WindowContext.opensSettings
+
+    // Why fetching this model failed last, until it is picked anew or fetched again; nothing when
+    // another model failed, or for this one once it is here.
+    readonly property string error: root.whisper.installErrorModel === root.model && !root.installed ? root.whisper.installError : ""
+
+    function title(m) { return i18nc("@item a speech recognition model", "Whisper %1", m) }
+    function size(bytes) { return Qt.locale().formattedDataSize(bytes, bytes >= 1e9 ? 1 : 0, Locale.DataSizeSIFormat) }
+
+    // A model not here yet is fetched once the dialog is answered; picked otherwise, it is used at once.
+    // Either way nothing is transcribed until asked, and an old failure is let go of.
+    function pick(m) {
+        if (!root.node || m === root.model) return
+        root.whisper.clearInstallError()
+        if (root.whisper.available && !root.whisper.isInstalled(m) && root.whisper.installingModel === "") {
+            fetchDialog.model = m
+            fetchDialog.facts = root.whisper.modelFacts(m)
+            return fetchDialog.open()
+        }
+        root.manager.setNodesProperty(root.nodes, "model", m)
+    }
+
+    Studio.ConfirmDialog {
+        id: fetchDialog
+        objectName: "whisperFetchDialog"
+        property string model
+        property var facts: ({})
+        readonly property bool found: !!fetchDialog.facts.found
+        dialogType: Kirigami.PromptDialog.Information
+        title: fetchDialog.found ? i18nc("@title:window", "Use %1?", root.title(fetchDialog.model))
+                                 : i18nc("@title:window", "Download %1?", root.title(fetchDialog.model))
+        subtitle: fetchDialog.found ? i18n("Found in %1", fetchDialog.facts.found)
+                : fetchDialog.facts.download > 0 ? i18nc("@info a model's download size", "%1 download", root.size(fetchDialog.facts.download))
+                : i18nc("@info a model whose files are all here", "Downloaded already, still to be prepared for this computer")
+        confirmText: fetchDialog.found ? i18nc("@action:button", "Use")
+                   : fetchDialog.facts.download > 0 ? i18nc("@action:button", "Download")
+                   : i18nc("@action:button make a model whose files are all here ready to use", "Prepare")
+        confirmIcon: fetchDialog.found ? "dialog-ok" : "download"
+        onConfirmed: {
+            root.manager.setNodesProperty(root.nodes, "model", fetchDialog.model)
+            root.whisper.installModel(fetchDialog.model)
+        }
+    }
+
+    Studio.ConfirmDialog {
+        id: deleteDialog
+        objectName: "whisperDeleteDialog"
+        property string model
+        title: i18nc("@title:window", "Delete %1?", root.title(deleteDialog.model))
+        subtitle: i18n("Frees %1", root.size(root.facts.onDisk ?? 0))
+        confirmText: i18nc("@action:button", "Delete")
+        confirmIcon: "edit-delete"
+        onConfirmed: root.whisper.removeModel(deleteDialog.model)
+    }
+
+    SettingLabel {
+        text: root.visibleName
+        Layout.alignment: Qt.AlignTop
+        Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+        verticalAlignment: Text.AlignVCenter
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        Studio.OutputCombo {
+            objectName: "whisperModel"
+            iconName: "tools-wizard"
+            model: root.whisper.installedModels.length < 0 ? [] : root.models.map(m => root.title(m) + (root.whisper.isInstalled(m) ? ""
+                : root.whisper.modelFacts(m).found ? " · " + i18nc("@item a model found elsewhere on this computer", "found")
+                : root.whisper.modelFacts(m).download > 0 ? " · " + i18nc("@item a model's download size", "%1 download", root.size(root.whisper.modelFacts(m).download))
+                : " · " + i18nc("@item a model whose files are all here, still to be made ready", "to prepare")))
+            currentIndex: root.models.indexOf(root.model)
+            richText: root.title(root.model)
+            onActivated: (index) => {
+                root.pick(root.models[index])
+                currentIndex = Qt.binding(() => root.models.indexOf(root.model))
+            }
+        }
+
+        // What the model is good for, or what is missing before it can run, across the whole column.
+        RowLayout {
+            Layout.fillWidth: true
+            visible: !root.fetching && !root.whisper.settingUp
+            spacing: Kirigami.Units.smallSpacing
+            Kirigami.Icon {
+                Layout.alignment: Qt.AlignTop
+                Layout.topMargin: 2
+                Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                Layout.preferredHeight: Layout.preferredWidth
+                source: !root.whisper.available || root.error !== "" ? "dialog-warning-symbolic"
+                      : root.installed ? "emblem-ok-symbolic" : "download"
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                isMask: true
+            }
+            Label {
+                objectName: "whisperModelNote"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font: Kirigami.Theme.smallFont
+                color: root.error !== "" ? Kirigami.Theme.negativeTextColor : Studio.SettingStyle.muted(Kirigami.Theme)
+                text: !root.whisper.available ? root.whisper.environmentStatus
+                    : root.error !== "" ? root.error
+                    : root.installed ? i18n("%1. Uses about %2 of memory.", root.facts.note, root.size(root.facts.memory))
+                    : root.facts.note ?? ""
+            }
+        }
+
+        // Under it, what can be done about it: set the engine up, fetch the model or delete it, and manage them all.
+        // Shown from what the buttons would show, not from their `visible`, which reads false
+        // while the row itself is hidden and would keep it hidden for good.
+        Flow {
+            Layout.fillWidth: true
+            visible: root.offersSetUp || root.offersDownload || root.offersDelete || root.offersManage
+            spacing: Kirigami.Units.smallSpacing
+            Button {
+                id: setUp
+                objectName: "whisperSetUp"
+                visible: root.offersSetUp
+                text: i18nc("@action:button install the speech engine", "Set Up Whisper")
+                icon.name: "run-install"
+                onClicked: root.whisper.setUp()
+            }
+            Button {
+                id: download
+                objectName: "whisperDownload"
+                visible: root.offersDownload
+                // The model is named in the menu above; the button stays short enough for the column. What a
+                // download cut short left is not fetched again: only the rest, or nothing but preparing it.
+                text: root.facts.found ? i18nc("@action:button make the model from a copy found on this computer", "Use Found Copy")
+                    : root.facts.download > 0 ? i18nc("@action:button fetch the model, its size", "Download (%1)", root.size(root.facts.download))
+                    : i18nc("@action:button make a model whose files are all here ready to use", "Prepare")
+                icon.name: "download"
+                onClicked: root.whisper.installModel(root.model)
+            }
+            ToolButton {
+                id: remove
+                objectName: "whisperDelete"
+                visible: root.offersDelete
+                enabled: root.whisper.jobModel !== root.model
+                icon.name: "edit-delete"
+                display: AbstractButton.IconOnly
+                text: i18nc("@action:button", "Delete %1", root.title(root.model))
+                onClicked: {
+                    deleteDialog.model = root.model
+                    deleteDialog.open()
+                }
+                ToolTip.text: text
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            ToolButton {
+                id: manage
+                objectName: "whisperManage"
+                visible: root.offersManage
+                icon.name: "configure"
+                display: AbstractButton.IconOnly
+                text: i18nc("@action:button", "Manage Models")
+                onClicked: Studio.WindowContext.showSettings("cache")
+                ToolTip.text: text
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+
+        // The engine being set up, or the model on its way.
+        RowLayout {
+            Layout.fillWidth: true
+            visible: root.fetching || root.whisper.settingUp
+            spacing: Kirigami.Units.smallSpacing
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 0
+                ProgressBar {
+                    Layout.fillWidth: true
+                    from: 0
+                    to: 1
+                    value: Math.max(0, root.whisper.installProgress)
+                    indeterminate: root.whisper.settingUp || root.whisper.installProgress <= 0
+                }
+                Label {
+                    objectName: "whisperProgress"
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    font: Kirigami.Theme.smallFont
+                    color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    text: root.whisper.settingUp ? root.whisper.environmentStatus : root.whisper.installDetail
+                }
+            }
+            Button {
+                visible: root.fetching
+                Layout.alignment: Qt.AlignTop
+                text: i18n("Cancel")
+                icon.name: "dialog-cancel"
+                onClicked: root.whisper.cancelInstall()
+            }
+        }
+    }
+
+    Item { Layout.preferredWidth: Studio.SettingStyle.keyColumnWidth }
+}

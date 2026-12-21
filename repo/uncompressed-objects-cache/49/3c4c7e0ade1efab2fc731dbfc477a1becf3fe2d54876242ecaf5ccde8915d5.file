@@ -1,0 +1,82 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render rate
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// How the encoder spends its bits: the quality level's constant quality, or a
+// bit rate held constant or kept as an average; and how often a keyframe comes.
+OutputSetting {
+    id: root
+
+    readonly property var modes: [i18n("Constant quality"), i18n("Constant bit rate"), i18n("Variable bit rate")]
+    readonly property real bitrate: root.node ? root.node.bitrate : 0
+    readonly property real keyframes: root.node ? root.node.keyframeInterval : 0
+    readonly property int mode: root.bitrate <= 0 ? 0 : root.node.variableBitrate ? 2 : 1
+    readonly property var bitrates: [1000, 2500, 5000, 8000, 12000, 16000, 20000, 30000, 40000, 60000, 80000, 120000]
+    readonly property string rateText: Math.round(root.bitrate).toLocaleString(Qt.locale(), "f", 0)
+
+    function pickMode(index) {
+        if (index === 0) return root.writeValues({ bitrate: 0, variableBitrate: false })
+        const rate = root.bitrate > 0 ? root.bitrate : Studio.ExportFormats.suggestedBitrate(root.node)
+        root.writeValues({ bitrate: rate, variableBitrate: index === 2 })
+    }
+    function stepBitrate(steps) {
+        let i = root.bitrates.findIndex(b => b >= root.bitrate)
+        if (i < 0) i = root.bitrates.length - 1
+        root.writeValues({ bitrate: root.bitrates[Math.max(0, Math.min(root.bitrates.length - 1, i + steps))] })
+    }
+
+    Studio.OutputPanelCombo {
+        objectName: "exportRate"
+        richText: root.summary.rateLabel
+        // "Variable · 8,000 kb/s" gives up the keyframes, never its number.
+        shorterTexts: {
+            const parts = root.summary.rateLabel.split(" · ")
+            return parts.length > 2 ? [parts.slice(0, 2).join(" · ")] : []
+        }
+        panel: GridLayout {
+            columns: 2
+            columnSpacing: Kirigami.Units.largeSpacing
+            rowSpacing: Kirigami.Units.smallSpacing
+
+            Label { text: i18n("Rate"); Layout.alignment: Qt.AlignRight }
+            ComboBox {
+                objectName: "rateMode"
+                Layout.fillWidth: true
+                model: root.modes
+                currentIndex: root.mode
+                onActivated: (index) => root.pickMode(index)
+            }
+            Label { text: i18n("Bit rate"); Layout.alignment: Qt.AlignRight; visible: root.mode > 0 }
+            Studio.OutputField {
+                objectName: "rateBitrate"
+                Accessible.name: i18n("Bit rate")
+                visible: root.mode > 0
+                text: root.rateText
+                unit: i18nc("kilobits a second", "kb/s")
+                onStepped: (steps) => root.stepBitrate(steps)
+                onEntered: (text) => { const v = parseInt(text.replace(/[^0-9]/g, "")); if (v >= 100 && v <= 500000) root.writeValues({ bitrate: v }) }
+            }
+            Label { text: i18n("Keyframes"); Layout.alignment: Qt.AlignRight }
+            Studio.OutputField {
+                objectName: "rateKeyframes"
+                Accessible.name: i18n("Keyframes")
+                text: root.keyframes > 0 ? root.keyframes.toLocaleString(Qt.locale(), "f", root.keyframes % 1 ? 1 : 0) : i18nc("keyframes as the encoder places them", "Automatic")
+                unit: root.keyframes > 0 ? i18nc("seconds", "s") : ""
+                onStepped: (steps) => root.writeValues({ keyframeInterval: Math.max(0, Math.min(10, root.keyframes + steps * 0.5)) })
+                onEntered: (text) => { const v = parseFloat(text.replace(",", ".")); if (v >= 0 && v <= 10) root.writeValues({ keyframeInterval: isNaN(v) ? 0 : v }) }
+                ToolTip.text: i18n("Seconds between keyframes, 0 for the encoder's own")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+    }
+}

@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Record place
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+
+// The folder a node writes into, "~/Videos/Recordings", picked with the folder dialog.
+OutputSetting {
+    id: root
+
+    // The node property that holds it.
+    property string folderKey: "folder"
+    readonly property string folder: root.node ? String(root.node[root.folderKey] ?? "") : ""
+
+    Studio.OutputCombo {
+        id: combo
+        model: []
+        iconName: "folder"
+        richText: Studio.ExportFormats.displayPath(root.folder)
+        // The combo's look, the folder dialog's choice.
+        Connections {
+            target: combo.popup
+            function onAboutToShow() {
+                combo.popup.close()
+                folderDialog.open()
+            }
+        }
+    }
+
+    FolderDialog {
+        id: folderDialog
+        currentFolder: "file://" + Studio.ExportFormats.localPath(root.folder)
+        onAccepted: root.writeValues({ [root.folderKey]: Studio.ExportFormats.displayPath(selectedFolder.toString()) })
+    }
+}

@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigamiaddons.formcard as FormCard
+
+// One setting in a form card: its name and what it does on the left, the
+// control on the right, and a rule under it unless it is the card's last.
+FormCard.AbstractFormDelegate {
+    id: root
+
+    property string description: ""
+    // Other words the Settings window's search finds it by.
+    property string keywords: ""
+    // The control, placed on the right.
+    default property alias trailing: trailingSlot.data
+    // What the row has to say about its setting, under it and as wide.
+    property alias below: belowSlot.data
+    property bool belowShown: false
+    // A row that does something when clicked: hovered like a list item.
+    property bool activatable: false
+    property int minimumRowHeight: 52
+    // Named by the Settings window's search: tinted, so the eye finds it on the page.
+    readonly property string query: Studio.WindowContext.search.trim().toLowerCase()
+    readonly property bool matched: root.query.length >= 2
+        && (root.text + " " + root.description + " " + root.keywords).toLowerCase().includes(root.query)
+
+    // The last row showing in its card, which lays its rows out in child order.
+    readonly property bool isLast: {
+        let siblings = root.parent ? root.parent.visibleChildren : []
+        for (let i = siblings.length - 1; i >= 0; --i)
+            if (siblings[i].activatable !== undefined) return siblings[i] === root
+        return false
+    }
+
+    horizontalPadding: 16
+    verticalPadding: 11
+    implicitHeight: Math.max(root.minimumRowHeight, contentItem.implicitHeight + topPadding + bottomPadding)
+    hoverEnabled: root.activatable
+    focusPolicy: root.activatable ? Qt.StrongFocus : Qt.NoFocus
+    background: FormCard.FormDelegateBackground { control: root; visible: root.activatable }
+    // Known to its page, which scrolls to the first row a search names.
+    Component.onCompleted: {
+        for (let p = root.parent; p; p = p.parent)
+            if (p.searchRows !== undefined) { p.searchRows.push(root); break }
+    }
+
+    contentItem: ColumnLayout {
+        spacing: Kirigami.Units.smallSpacing
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 14
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Label {
+                    Layout.fillWidth: true
+                    text: root.text
+                    // A narrow window wraps the name rather than cutting it.
+                    wrapMode: Text.Wrap
+                    font.weight: Font.Medium
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: root.description !== ""
+                    text: root.description
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+                    color: Kirigami.Theme.disabledTextColor
+                    wrapMode: Text.Wrap
+                }
+            }
+            RowLayout {
+                id: trailingSlot
+                Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
+                spacing: Kirigami.Units.smallSpacing
+            }
+        }
+        ColumnLayout {
+            id: belowSlot
+            Layout.fillWidth: true
+            visible: root.belowShown
+            spacing: Kirigami.Units.smallSpacing
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        z: -1
+        color: Qt.alpha(Kirigami.Theme.highlightColor, 0.12)
+        opacity: root.matched ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        Rectangle {
+            width: 3
+            height: parent.height
+            color: Kirigami.Theme.highlightColor
+        }
+    }
+
+    Rectangle {
+        visible: !root.isLast
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 1
+        color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.10)
+    }
+}

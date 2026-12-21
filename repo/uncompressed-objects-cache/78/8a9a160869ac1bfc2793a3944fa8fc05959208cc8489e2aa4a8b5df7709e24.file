@@ -1,0 +1,60 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// The marquee a drag on empty canvas draws, and the selection it makes: every
+// direct child of the scope it encloses whole that a click could pick, so not
+// a hidden or a locked one. Points are preview pixels.
+QtObject {
+    id: band
+
+    property var group: null
+    property var space: null
+    property var manager: null
+    // How the group in scope is placed in the picture (EditorHost.scopeXform).
+    property matrix4x4 scopeXform: Qt.matrix4x4()
+    property bool active: false
+    property point origin: Qt.point(0, 0)
+    property point current: Qt.point(0, 0)
+    // The release that finishes a band drag raises a click too; that click must not undo the selection.
+    property bool justFinished: false
+
+    readonly property rect screenRect: Qt.rect(Math.min(origin.x, current.x), Math.min(origin.y, current.y), Math.abs(current.x - origin.x), Math.abs(current.y - origin.y))
+
+    function contains(area, el) {
+        return area.x <= el.x && area.x + area.width >= el.x + el.width && area.y <= el.y && area.y + area.height >= el.y + el.height
+    }
+
+    // A screen point in the group's own coordinates.
+    function toGroup(sx, sy) {
+        const e = band.space.toElement(sx, sy), l = band.scopeXform.inverted().times(Qt.vector4d(e.x, e.y, 0, 1))
+        return Qt.point(l.x / l.w, l.y / l.w)
+    }
+
+    // Whether a click could pick `t` in `g`: drawn at this instant, not hidden, not locked.
+    function pickable(g, t) {
+        if (g.elementIsPlaying !== undefined && !g.elementIsPlaying(t)) return false
+        if (g.shows !== undefined && !g.shows(t)) return false
+        return !band.manager || !band.manager.isLocked(t)
+    }
+
+    // Every element of the scope a click could pick, as a band around all of them would.
+    function selectAll() {
+        const g = band.group
+        if (!g || g.targets === undefined || !band.manager) return
+        band.manager.selectNodes(Studio.SourceChain.pickable(g).filter(t => t && band.pickable(g, t)), false)
+    }
+
+    // `add` keeps what was selected and puts the band's hits on top.
+    function finish(add) {
+        const g = band.group
+        if (!g || g.targets === undefined || !band.space) return
+        const tl = band.toGroup(screenRect.x, screenRect.y)
+        const br = band.toGroup(screenRect.x + screenRect.width, screenRect.y + screenRect.height)
+        const area = Qt.rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y)
+        const matches = Studio.SourceChain.pickable(g).filter(t => t && band.pickable(g, t) && band.contains(area, t))
+        band.manager.selectNodes(matches, add)
+    }
+}

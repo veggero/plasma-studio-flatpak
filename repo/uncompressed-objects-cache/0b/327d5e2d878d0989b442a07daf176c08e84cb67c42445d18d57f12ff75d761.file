@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Chromatic Aberration
+ * @description Splits red and blue apart toward the edges, like a cheap lens.
+ * @keywords fringe rgb split lens
+ * @typedef {Effect} ChromaticAberration
+ * @category Graphical Effects
+ * @icon lensautofix
+ * @weight 10
+ * @param {slider<-1,1>} amount - Amount
+ * @param {slider<0,1>} centerX - Center X
+ * @param {slider<0,1>} centerY - Center Y
+ */
+import QtQuick
+import Studio
+
+Effect {
+    property real amount: 0.2
+    property real centerX: 0.5
+    property real centerY: 0.5
+
+    property vector2d center: Qt.vector2d(centerX, centerY)
+
+    sourcePadding: Math.abs(amount) * 0.02 * Math.max(width, height) + 1
+    fragmentShader: "qrc:/shaders/chromaticaberration.frag.qsb"
+}

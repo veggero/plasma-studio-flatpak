@@ -1,0 +1,61 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+
+// "Save changes to this document?" before the window closes or another
+// document replaces it: save, discard or cancel, in KDE's order, save leading.
+Kirigami.PromptDialog {
+    id: root
+
+    // Empty for a document that has never been saved.
+    property string documentName: ""
+    // True before the window closes, false before another document replaces this one.
+    property bool closing: true
+
+    signal saveRequested()
+    signal discardRequested()
+
+    function chooseSave() { root.close(); root.saveRequested() }
+    function chooseDiscard() { root.close(); root.discardRequested() }
+    // Backing out, as Escape does.
+    function chooseCancel() { root.reject() }
+
+    readonly property bool named: root.documentName !== ""
+
+    title: root.named ? i18n("Save changes to “%1”?", root.documentName) : i18n("Save this project?")
+    subtitle: root.named ? i18n("Unsaved changes will be lost.") : i18n("This project has never been saved.")
+    dialogType: Kirigami.PromptDialog.Warning
+    preferredWidth: Kirigami.Units.gridUnit * 26
+    maximumWidth: preferredWidth
+    standardButtons: Kirigami.Dialog.NoButton
+
+    customFooterActions: [
+        Kirigami.Action {
+            id: saveAction
+            text: root.named ? i18n("Save") : i18n("Save As…")
+            icon.name: root.named ? "document-save" : "document-save-as"
+            onTriggered: root.chooseSave()
+        },
+        Kirigami.Action {
+            text: i18n("Discard")
+            icon.name: "edit-delete"
+            onTriggered: root.chooseDiscard()
+        },
+        Kirigami.Action {
+            text: i18n("Cancel")
+            icon.name: "dialog-cancel"
+            onTriggered: root.chooseCancel()
+        }
+    ]
+
+    // Deferred: the footer's buttons are built from the actions after completion.
+    function highlightSave() {
+        let save = root.customFooterButton(saveAction)
+        if (save) save.highlighted = true
+    }
+    Component.onCompleted: Qt.callLater(root.highlightSave)
+    onAboutToShow: root.highlightSave()
+}

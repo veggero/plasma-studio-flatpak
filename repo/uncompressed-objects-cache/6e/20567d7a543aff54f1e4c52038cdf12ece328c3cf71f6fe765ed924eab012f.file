@@ -1,0 +1,118 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A modifier the manager put between a clip and its group - its trim, its
+// start time, its placement - drawn as a pill on the wire rather than as a
+// card of its own. A click selects it for the sidebar; a double-click, or the
+// menu, turns it back into a card.
+Kirigami.ShadowedRectangle {
+    id: chip
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphChips chips
+    required property Studio.GraphCamera camera
+    required property Studio.GraphLook look
+    // What takes the keys once the chip is clicked.
+    required property Item keysTo
+    required property int nodeId
+    required property real cx
+    required property real cy
+    required property string flow
+
+    readonly property var node: chip.manager.nodeById(chip.nodeId)
+    readonly property string component: chip.node ? Studio.JSDocParser.getComponentName(chip.node) : ""
+    readonly property bool selected: chip.picked.selected
+    readonly property Studio.NodeSelection picked: Studio.NodeSelection { manager: chip.manager; node: chip.node }
+
+    function seconds(ms) { return i18nc("a duration in seconds", "%1 s", chip.look.formatNumber((ms || 0) / 1000)) }
+    readonly property string summary: {
+        if (!chip.node) return ""
+        if (chip.component === "Clip") return chip.seconds(chip.node.duration)
+        if (chip.component === "Delay") return "+" + chip.seconds(chip.node.dT)
+        return i18nc("the placement of an element in its group", "Placed")
+    }
+    readonly property string icon: chip.component === "Clip" ? "edit-cut" : chip.component === "Delay" ? "chronometer" : "transform-move"
+
+    function open() { chip.chips.open(chip.node, true, Qt.point(chip.cx, chip.cy)) }
+
+    // It rides the wire in canvas units, but keeps near its own size zoomed in.
+    readonly property real zoomScale: Math.max(0.6, Math.min(1, chip.camera.zoom))
+    x: chip.cx - width / 2
+    y: chip.cy - height / 2
+    scale: (hover.hovered ? 1.06 : 1) * chip.zoomScale / chip.camera.zoom
+    // Its icon is rasterized for the scale it ends up drawn at, hovered or not.
+    readonly property real rasterZoom: chip.camera.rasterStep(chip.zoomScale * 1.06)
+    Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+    implicitWidth: row.implicitWidth + 12
+    implicitHeight: 20
+    radius: 10
+    color: chip.selected ? Qt.alpha(Kirigami.Theme.highlightColor, 0.18) : chip.look.cardColor
+    border.width: chip.selected ? 1.5 : 1
+    border.color: chip.selected ? Kirigami.Theme.highlightColor : Studio.NodeStyle.wireColor(chip.flow)
+    shadow.size: 6
+    shadow.yOffset: 1
+    shadow.color: Qt.rgba(0, 0, 0, 0.12)
+
+    RowLayout {
+        id: row
+        anchors.centerIn: parent
+        spacing: 4
+        Studio.ZoomIcon {
+            source: chip.icon
+            Layout.preferredWidth: 12
+            Layout.preferredHeight: 12
+            color: Kirigami.Theme.disabledTextColor
+            zoom: chip.rasterZoom
+        }
+        Studio.GraphLabel {
+            text: chip.summary
+            font: Kirigami.Theme.smallFont
+            color: Kirigami.Theme.textColor
+        }
+    }
+
+    HoverHandler {
+        id: hover
+        cursorShape: Qt.PointingHandCursor
+    }
+    TapHandler {
+        id: tap
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onTapped: (eventPoint, button) => {
+            chip.keysTo.forceActiveFocus()
+            if (button === Qt.RightButton) chipMenuLoader.load().popup()
+            else if (tap.point.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) chip.manager.toggleSelectedNode(chip.node)
+            else chip.manager.selectedNode = chip.node
+        }
+        onDoubleTapped: chip.open()
+    }
+
+    Controls.ToolTip.visible: hover.hovered
+    Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+    Controls.ToolTip.text: chip.node ? i18n("%1. Double-click to show it as a card.", Studio.NodeStyle.nameOf(chip.node)) : ""
+
+    Studio.MenuLoader {
+        id: chipMenuLoader
+        sourceComponent: Controls.Menu {
+            id: chipMenu
+            Controls.MenuItem {
+                text: i18n("Show as Card")
+                icon.name: "view-visible"
+                onTriggered: chip.open()
+            }
+            Controls.MenuItem {
+                text: i18n("Delete")
+                icon.name: "edit-delete"
+                onTriggered: chip.manager.deleteNode(chip.node)
+            }
+        }
+    }
+}

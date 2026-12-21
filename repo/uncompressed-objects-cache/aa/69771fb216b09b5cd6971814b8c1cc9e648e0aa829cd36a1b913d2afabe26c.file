@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// An easing drawn as its curve, overshoot and all, fitted into the item. The
+// curve is fitted to the item, not to the Shape drawing it: a Shape takes
+// its size from what it draws, which would feed the curve back into itself.
+Item {
+    id: root
+
+    // The Easing.Type drawn.
+    property int easing: Easing.Linear
+    property color lineColor: Kirigami.Theme.textColor
+    property real lineWidth: 1.6
+
+    readonly property var samples: {
+        let out = []
+        for (let i = 0; i <= 32; ++i) out.push(Studio.Interpolate.ease(root.easing, i / 32))
+        return out
+    }
+    readonly property real low: Math.min(0, ...root.samples)
+    readonly property real high: Math.max(1, ...root.samples)
+
+    Shape {
+        anchors.fill: parent
+        preferredRendererType: Shape.CurveRenderer
+
+        ShapePath {
+            strokeWidth: root.lineWidth
+            strokeColor: root.lineColor
+            fillColor: "transparent"
+            PathPolyline {
+                path: root.samples.map((v, i) => Qt.point(2 + i / 32 * (root.width - 4),
+                    root.height - 2 - (v - root.low) / (root.high - root.low) * (root.height - 4)))
+            }
+        }
+    }
+}

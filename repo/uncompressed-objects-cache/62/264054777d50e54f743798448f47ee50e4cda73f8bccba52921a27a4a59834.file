@@ -1,0 +1,123 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A smooth random drift over a number's keys, for a handheld camera, a
+// flicker or anything that should not look still: the Wiggle menu of a
+// settings row and of a Keyframes row. On a row not yet animated, turning it
+// on keys the row at the playhead first. Each pick is one undo step.
+Menu {
+    id: menu
+
+    required property var manager
+    // What a pick applies to: properties `keys` of every one of `nodes`.
+    property var nodes: []
+    property var keys: []
+    // The animation whose wiggle the menu shows, null on a row not animated.
+    property var animation: null
+
+    readonly property real amount: menu.animation ? menu.animation.wiggle : 0
+    readonly property real speed: menu.animation && menu.animation.wiggle !== 0 ? menu.animation.wiggleSpeed : 2
+    // Whether any of the properties can wiggle: numbers, not a clock's pace.
+    readonly property bool available: menu.nodes.some(n => menu.keys.some(k => menu.manager.canWiggle(n, k)))
+    readonly property string firstKey: menu.keys.length ? menu.keys[0] : ""
+
+    function pick(amount, speed, newPattern) { menu.manager.setKeysWiggle(menu.nodes, menu.keys, amount, speed, !!newPattern) }
+    function suggestion() { return menu.nodes.length ? menu.manager.wiggleSuggestion(menu.nodes[0], menu.firstKey) : 10 }
+
+    title: i18nc("@title:menu a smooth random drift over an animated value", "Wiggle")
+    icon.name: "randomize"
+
+    onAboutToShow: {
+        off.checked = menu.amount === 0
+        on.checked = menu.amount !== 0
+    }
+
+    readonly property ButtonGroup states: ButtonGroup {}
+
+    MenuItem {
+        id: off
+        objectName: "wiggleOff"
+        text: i18nc("@item:inmenu no wiggle", "Off")
+        checkable: true
+        ButtonGroup.group: menu.states
+        onTriggered: menu.pick(0, menu.speed)
+    }
+    MenuItem {
+        id: on
+        objectName: "wiggleOn"
+        text: i18nc("@item:inmenu wiggle the value", "Wiggle")
+        checkable: true
+        ButtonGroup.group: menu.states
+        ToolTip.text: i18n("Strays smoothly and at random around the keys")
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        onTriggered: if (menu.amount === 0) menu.pick(menu.suggestion(), menu.speed)
+    }
+    MenuSeparator {}
+
+    component FieldRow: Item {
+        id: fieldRow
+        property alias label: label.text
+        default property alias field: holder.data
+        implicitWidth: Kirigami.Units.gridUnit * 14
+        implicitHeight: Math.max(label.implicitHeight, Kirigami.Units.gridUnit * 1.6) + Kirigami.Units.smallSpacing * 2
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Kirigami.Units.largeSpacing
+            anchors.rightMargin: Kirigami.Units.largeSpacing
+            spacing: Kirigami.Units.largeSpacing
+            Label { id: label; Layout.fillWidth: true }
+            Item {
+                id: holder
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 6
+                Layout.fillHeight: true
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                Layout.bottomMargin: Kirigami.Units.smallSpacing
+            }
+        }
+    }
+
+    // How far either way, in the property's own units.
+    FieldRow {
+        label: i18nc("@label how far a wiggle strays from the keys", "Amount")
+        enabled: menu.available
+        Studio.DraggableValueBox {
+            objectName: "wiggleAmount"
+            anchors.fill: parent
+            manager: menu.manager
+            from: 0
+            format: menu.nodes.length ? Studio.SettingRows.numberFormat(menu.nodes[0], menu.firstKey) : ({})
+            value: menu.amount
+            onValueEdited: (v) => menu.pick(v, menu.speed)
+        }
+    }
+    // About how many times a second it turns.
+    FieldRow {
+        label: i18nc("@label how quickly a wiggle turns", "Speed")
+        enabled: menu.available && menu.amount !== 0
+        Studio.DraggableValueBox {
+            objectName: "wiggleSpeed"
+            anchors.fill: parent
+            manager: menu.manager
+            from: 0.05
+            to: 30
+            format: ({ unit: "/s", decimals: 2 })
+            value: menu.speed
+            onValueEdited: (v) => menu.pick(menu.amount, v)
+        }
+    }
+    MenuItem {
+        objectName: "wiggleNewPattern"
+        text: i18nc("@item:inmenu wiggle along another random path", "New Pattern")
+        icon.name: "view-refresh"
+        enabled: menu.amount !== 0
+        onTriggered: menu.pick(menu.amount, menu.speed, true)
+    }
+}

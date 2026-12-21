@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The "before" half of a before/after split: the node the comparison starts
+// from, drawn where the chain above it places it, and cut off at the divider.
+// `selection` is the chain top it is placed through, `editTarget` the node; a
+// raw photo with `asShot` is developed again with its default settings, its
+// lens corrected as the photo's is, so both halves line up.
+Studio.EditorTool {
+    id: before
+
+    // Where the divider is, as a fraction across `screenRect`.
+    property real split: 0.5
+    property bool shown: true
+    property bool asShot: false
+
+    // The node's box corners on screen.
+    readonly property point p0: editTarget ? editToScreen(editTarget.x, editTarget.y) : Qt.point(0, 0)
+    readonly property point p1: editTarget ? editToScreen(editTarget.x + editTarget.width, editTarget.y) : Qt.point(0, 0)
+    readonly property point p2: editTarget ? editToScreen(editTarget.x, editTarget.y + editTarget.height) : Qt.point(0, 0)
+    readonly property point p3: Qt.point(p1.x + p2.x - p0.x, p1.y + p2.y - p0.y)
+    // Their bounds, which the divider and its labels run across.
+    readonly property rect screenRect: {
+        let xs = [p0.x, p1.x, p2.x, p3.x], ys = [p0.y, p1.y, p2.y, p3.y]
+        let x = Math.min(...xs), y = Math.min(...ys)
+        return Qt.rect(x, y, Math.max(...xs) - x, Math.max(...ys) - y)
+    }
+    readonly property real dividerX: screenRect.x + screenRect.width * split
+
+    opacity: shown && editTarget ? 1 : 0
+    visible: opacity > 0
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+    Item {
+        id: cut
+        clip: true
+        x: before.screenRect.x
+        y: before.screenRect.y
+        width: Math.max(0, before.dividerX - before.screenRect.x)
+        height: before.screenRect.height
+
+        ShaderEffectSource {
+            id: picture
+            readonly property real w: before.editTarget ? Math.max(1, before.editTarget.width) : 1
+            readonly property real h: before.editTarget ? Math.max(1, before.editTarget.height) : 1
+            x: -cut.x
+            y: -cut.y
+            width: w
+            height: h
+            transformOrigin: Item.TopLeft
+            visible: !before.asShot
+            sourceItem: before.asShot ? null : before.editTarget
+            hideSource: false
+            live: true
+            smooth: true
+            textureSize: Qt.size(Math.min(4096, Math.max(1, Math.ceil(before.screenRect.width * Screen.devicePixelRatio))),
+                                 Math.min(4096, Math.max(1, Math.ceil(before.screenRect.height * Screen.devicePixelRatio))))
+            // The node's own box onto its place on screen.
+            transform: Matrix4x4 {
+                id: placement
+                matrix: Qt.matrix4x4((before.p1.x - before.p0.x) / picture.w, (before.p2.x - before.p0.x) / picture.h, 0, before.p0.x,
+                                     (before.p1.y - before.p0.y) / picture.w, (before.p2.y - before.p0.y) / picture.h, 0, before.p0.y,
+                                     0, 0, 1, 0,
+                                     0, 0, 0, 1)
+            }
+        }
+
+        // Opens the file only while it is shown.
+        Studio.RawImageHelper {
+            objectName: "asShotPicture"
+            x: -cut.x
+            y: -cut.y
+            width: picture.w
+            height: picture.h
+            transformOrigin: Item.TopLeft
+            transform: Matrix4x4 { matrix: placement.matrix }
+            visible: before.asShot
+            smooth: true
+            source: before.asShot && before.shown && before.editTarget ? before.editTarget.resolvedSource : ""
+            lensCorrection: before.editTarget?.lensCorrection ?? "Off"
+            samplingSize: picture.textureSize
+        }
+    }
+}

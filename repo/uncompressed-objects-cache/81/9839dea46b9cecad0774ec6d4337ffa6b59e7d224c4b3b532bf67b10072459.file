@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// What is selected, as a thin outline that follows it while the page is tried:
+// the handles are off then, but the sidebar still shows this element.
+Rectangle {
+    id: outline
+
+    required property var interaction
+    required property CanvasSpace space
+    // The page, and the element selected on it.
+    required property var page
+    property var node: null
+
+    // Page pixels, read again every frame: the page is moving.
+    property rect box: Qt.rect(0, 0, 0, 0)
+    function measure() { outline.box = outline.node ? outline.interaction.pageBox(outline.node) : Qt.rect(0, 0, 0, 0) }
+    onNodeChanged: outline.measure()
+    FrameAnimation {
+        running: !!outline.node
+        onTriggered: outline.measure()
+    }
+    readonly property point origin: outline.page ? outline.space.toScreen(outline.page.x + outline.box.x, outline.page.y + outline.box.y) : Qt.point(0, 0)
+
+    visible: outline.box.width > 0 && outline.box.height > 0
+    x: outline.origin.x
+    y: outline.origin.y
+    width: outline.box.width * outline.space.scaleX
+    height: outline.box.height * outline.space.scaleY
+    color: "transparent"
+    border.width: 1
+    border.color: Kirigami.Theme.highlightColor
+}

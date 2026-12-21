@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// An element's name, renamed where it is read: the row carrying one hands its
+// double-click to beginRename() when `hovered` says the pointer is on the name.
+// A name cut short keeps its start and end, a file's suffix among them, and
+// shows whole on hover.
+Kirigami.Heading {
+    id: root
+
+    required property var manager
+    required property var node
+    // On the name itself, not the empty space beside a short one.
+    readonly property bool hovered: hover.hovered && hover.point.position.x <= root.contentWidth
+    readonly property bool editing: field.visible
+    // A line under the whole name in its tooltip: the file a source's name stands for.
+    property string detail: ""
+
+    level: 5
+    text: Studio.NodeStyle.nameOf(root.node) || i18n("Node")
+    elide: Text.ElideMiddle
+    color: field.visible ? "transparent" : Kirigami.Theme.textColor
+    Accessible.role: Accessible.EditableText
+    ToolTip.text: root.detail === "" ? root.text : root.text + "\n" + root.detail
+    ToolTip.visible: root.truncated && hover.hovered && !root.editing
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+
+    function cancelRename() { field.visible = false }
+
+    function beginRename() {
+        if (!root.node) return
+        field.text = root.text
+        field.visible = true
+        field.forceActiveFocus()
+        field.selectAll()
+    }
+
+    function commit() {
+        field.visible = false
+        // Left as it was shown - a lane's Group goes by the lane's name - it is not renamed to that.
+        if (field.text.trim() !== root.text) root.manager.renameNode(root.node, field.text)
+    }
+
+    HoverHandler { id: hover }
+
+    TextField {
+        id: field
+        objectName: "renameField"
+        visible: false
+        // Hidden, it gives up the keyboard rather than swallowing keys unseen.
+        focus: visible
+        renderType: root.renderType
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        topPadding: 0
+        bottomPadding: 0
+        onEditingFinished: if (field.visible) root.commit()
+        // Losing focus is the same answer as Return.
+        onActiveFocusChanged: if (!activeFocus && field.visible) root.commit()
+        Keys.onEscapePressed: root.cancelRename()
+    }
+}

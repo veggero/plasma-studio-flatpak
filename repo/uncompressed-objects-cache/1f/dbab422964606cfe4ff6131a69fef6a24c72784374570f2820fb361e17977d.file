@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Sun Light
+ * @description Parallel light from far away, like the sun.
+ * @keywords directional sunlight lamp
+ * @typedef {Light3D} DirectionalLight3D
+ * @category 3D
+ * @icon weather-clear
+ * @group Light
+ * @groupicon flashlight-on
+ * @weight 63
+ */
+import Studio as Studio
+
+Studio.Light3D {
+    kind: "Directional"
+}

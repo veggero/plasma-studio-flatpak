@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The right-click menu on an element's row: the colour it wears in the time views.
+Menu {
+    id: menu
+
+    required property Studio.Dopesheet sheet
+    property int row: -1
+    readonly property color current: row >= 0 && sheet.rows[row] ? sheet.rows[row].color : "transparent"
+
+    function openFor(row, pos) {
+        menu.row = row
+        popup(pos.x, pos.y)
+    }
+
+    MenuItem {
+        text: i18nc("@title:menu", "Color Tag")
+        enabled: false
+    }
+
+    Grid {
+        columns: 4
+        spacing: Kirigami.Units.smallSpacing
+        leftPadding: Kirigami.Units.largeSpacing
+        rightPadding: Kirigami.Units.largeSpacing
+        bottomPadding: Kirigami.Units.smallSpacing
+
+        Repeater {
+            model: menu.sheet.palette
+            AbstractButton {
+                id: swatch
+                required property string modelData
+                width: Kirigami.Units.gridUnit * 1.4
+                height: width
+                hoverEnabled: true
+                onClicked: { menu.sheet.setElementColor(menu.row, modelData); menu.close() }
+                background: Rectangle {
+                    radius: 4
+                    color: swatch.modelData
+                    border.width: Qt.colorEqual(menu.current, swatch.modelData) ? 2 : swatch.hovered ? 1 : 0
+                    border.color: Kirigami.Theme.textColor
+                    scale: swatch.pressed ? 0.9 : 1
+                    Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                }
+            }
+        }
+    }
+
+    MenuSeparator {}
+    MenuItem {
+        text: i18n("Automatic Color")
+        icon.name: "edit-reset"
+        onTriggered: menu.sheet.setElementColor(menu.row, "")
+    }
+}

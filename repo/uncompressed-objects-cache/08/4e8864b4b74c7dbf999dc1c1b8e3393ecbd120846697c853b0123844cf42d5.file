@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Noise Gate
+ * @description Silences the sound whenever it falls below a threshold.
+ * @keywords gate expander
+ * @typedef {AudioEffect} AudioNoiseGate
+ * @category Audio Effects
+ * @icon audio-volume-muted
+ * @weight 48
+ * @group Dynamics
+ * @param {slider<-80, 0>} threshold - Threshold
+ * @param {slider<0.1, 100>} attack - Attack
+ * @param {slider<0, 500>} hold - Hold
+ * @param {slider<10, 1000>} release - Release
+ */
+import Studio
+
+AudioEffect {
+    effectName: "noisegate"
+
+    property real threshold: -40
+    property real attack: 5
+    property real hold: 50
+    property real release: 100
+}

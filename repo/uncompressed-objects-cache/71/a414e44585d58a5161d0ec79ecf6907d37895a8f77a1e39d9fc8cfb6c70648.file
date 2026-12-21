@@ -1,0 +1,461 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The composition as a tree: each element with its kind, its name and what it
+// is, the effects on it folded under it. Rows drag to restack and regroup,
+// the eye hides an element where it is used, the lock keeps the canvas and
+// the timeline off it.
+FocusScope {
+    id: root
+    objectName: "nodeTreeView"
+
+    required property var manager
+    readonly property alias rows: treeModel
+    // The row menu, once it has been opened (made then).
+    readonly property var contextMenu: rowMenuLoader.item
+    // The row a Shift-click or Shift-arrow extends the selection from.
+    property int anchorRow: -1
+    // The row the keyboard is on: the last one clicked or stepped to.
+    property int cursorRow: -1
+    // Read here, not in the click handler: a singleton built mid-gesture misses the press.
+    readonly property int liveModifiers: Studio.ModifierWatcher.modifiers
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    // Whether an element row stands for the selection: its top is selected, or
+    // a link of its chain is (a placement, a folded effect) that has no row of its own.
+    function holdsSelection(top, item) {
+        let chosen = root.manager.selectedNodes
+        if (treeModel.count < 0 || !top || !chosen.length) return false
+        for (const n of Studio.SourceChain.from(top)) {
+            if (chosen.includes(n) && (n === top || treeModel.rowOf(n) < 0)) return true
+            if (n === item) break
+        }
+        return false
+    }
+    function toggle(row) { treeModel.toggleExpanded(row) }
+    function setHidden(node, hidden) { root.manager.setNodeProperty(node, "hidden", hidden) }
+
+    // A click, as the modifiers say: alone, added to, or a run from the anchor.
+    function clickRow(row, modifiers) {
+        root.forceActiveFocus()
+        let node = treeModel.nodeAt(row)
+        if (!node) { treeModel.showAll(row); return }
+        if ((modifiers & Qt.ShiftModifier) && root.anchorRow >= 0) {
+            root.manager.selectNodes(treeModel.nodesBetween(root.anchorRow, row), !!(modifiers & Qt.ControlModifier))
+        } else {
+            root.manager.clickSelect(node, modifiers)
+            root.anchorRow = row
+        }
+        root.cursorRow = row
+    }
+
+    function step(delta, extend) {
+        if (treeModel.count === 0) return
+        let from = root.cursorRow >= 0 ? root.cursorRow : treeModel.rowOf(root.manager.selectedNode)
+        let to = Math.max(0, Math.min(treeModel.count - 1, from < 0 ? 0 : from + delta))
+        root.clickRow(to, extend ? Qt.ShiftModifier : 0)
+        listView.positionViewAtIndex(to, ListView.Contain)
+    }
+
+    function renameRow(row) {
+        listView.positionViewAtIndex(row, ListView.Contain)
+        let item = listView.itemAtIndex(row)
+        if (item) item.row.beginRename()
+    }
+
+    // "into" for the middle of a row that holds children, "before"/"after" for
+    // its edges, "" for a drop nothing would come of.
+    function dropSide(draggedNode, targetNode, y, height) {
+        if (!draggedNode || !targetNode || draggedNode === targetNode) return ""
+        if (root.manager.groupPortKeyOf(targetNode) !== "" && y > height * 0.25 && y < height * 0.75)
+            return root.manager.canMoveInto(draggedNode, targetNode) ? "into" : ""
+        let container = root.manager.containerOf(targetNode)
+        if (!root.manager.canMoveInto(draggedNode, container)) return ""
+        return y < height / 2 ? "before" : "after"
+    }
+
+    // Rows list the topmost first, so landing above a row paints after it.
+    // Beside a top-level row there is no list to land in, so the row leaves its group.
+    function dropOnRow(draggedNode, targetNode, y, height) {
+        let side = root.dropSide(draggedNode, targetNode, y, height)
+        if (side === "") return
+        if (side === "into") { root.manager.moveIntoContainer(draggedNode, targetNode, -1); return }
+        let container = root.manager.containerOf(targetNode)
+        let index = container ? root.manager.containerIndexOf(targetNode) + (side === "before" ? 1 : 0) : -1
+        root.manager.moveIntoContainer(draggedNode, container, index)
+    }
+
+    // What a key does while the tree has focus, or null when it is not the
+    // tree's; the keys it claims win over the window's shortcuts.
+    function keyAction(event) {
+        let shift = event.modifiers & Qt.ShiftModifier
+        let plain = (event.modifiers & ~(Qt.ShiftModifier | Qt.KeypadModifier)) === 0
+        let row = root.cursorRow
+        let item = row >= 0 ? listView.itemAtIndex(row) : null
+        let is = (id) => Studio.Keymap.matches(event, id)
+        if (is("list.selectAll")) return () => root.manager.selectNodes(treeModel.allNodes(), false)
+        if (is("menu")) return () => { const menu = rowMenuLoader.load(); menu.row = row; menu.popup(item ?? listView, 0, item ? item.height : 0) }
+        if (!plain) return null
+        switch (event.key) {
+        case Qt.Key_Up: return () => root.step(-1, shift)
+        case Qt.Key_Down: return () => root.step(1, shift)
+        case Qt.Key_Left:
+            if (item && item.row.expanded) return () => treeModel.setExpanded(row, false)
+            // Up to the row this one sits in.
+            return row < 0 ? null : () => {
+                let depth = item ? item.row.depth : 0
+                for (let i = row - 1; i >= 0; --i) {
+                    let it = listView.itemAtIndex(i)
+                    if (it && it.row.depth < depth) { root.clickRow(i, 0); break }
+                }
+            }
+        case Qt.Key_Right:
+            return item && item.row.hasChildren && !item.row.expanded ? () => treeModel.setExpanded(row, true) : () => root.step(1, false)
+        }
+        if (is("list.rename")) return row >= 0 ? () => root.renameRow(row) : null
+        if (is("list.activate"))
+            return root.manager.selectedNode ? () => { root.manager.activeNode = root.manager.selectedNode } : null
+        if (is("list.clear")) return root.manager.selectedNode ? () => { root.manager.selectedNode = null } : null
+        return null
+    }
+    Keys.onShortcutOverride: (event) => event.accepted = root.keyAction(event) !== null
+
+    // Worked from the keyboard, the current row wears the focus mark.
+    readonly property bool showsFocus: root.activeFocus && Studio.ModifierWatcher.keyboardNavigating
+    Keys.onPressed: (event) => {
+        let action = root.keyAction(event)
+        if (!action) return
+        action()
+        event.accepted = true
+    }
+
+    Studio.NodeTreeModel {
+        id: treeModel
+        manager: root.manager
+        filter: filterField.text
+    }
+
+    // The row the selection moved to from elsewhere comes into view, unfolding what hid it.
+    Connections {
+        target: root.manager
+        function onSelectedNodeChanged() {
+            let node = root.manager.selectedNode
+            let row = treeModel.rowOf(node)
+            if (row < 0) row = treeModel.reveal(node)
+            if (row < 0) return
+            root.cursorRow = row
+            listView.positionViewAtIndex(row, ListView.Contain)
+        }
+    }
+
+    readonly property Studio.EditActions editActions: Studio.EditActions {
+        manager: root.manager
+        declaresShortcuts: false
+        onPasteRequested: root.manager.clipboard.paste()
+    }
+
+    Studio.MenuLoader {
+        id: rowMenuLoader
+        sourceComponent: Menu {
+            id: rowMenu
+            // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+            Component.onCompleted: contentItem.keyNavigationEnabled = false
+            property int row: -1
+            readonly property var node: treeModel.nodeAt(rowMenu.row)
+            readonly property var rowItem: listView.itemAtIndex(rowMenu.row)
+            // Empty space has no row: only the edit actions are offered.
+            MenuItem {
+                visible: !!rowMenu.node
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18n("Rename…")
+                icon.name: "edit-rename"
+                onTriggered: root.renameRow(rowMenu.row)
+            }
+            MenuItem {
+                visible: !!rowMenu.rowItem && rowMenu.rowItem.row.canHide
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: rowMenu.rowItem && rowMenu.rowItem.row.hidden ? i18n("Show") : i18n("Hide")
+                icon.name: rowMenu.rowItem && rowMenu.rowItem.row.hidden ? "view-visible" : "view-hidden"
+                onTriggered: root.setHidden(rowMenu.node, !rowMenu.rowItem.row.hidden)
+            }
+            MenuItem {
+                visible: !!rowMenu.node
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: rowMenu.node && root.manager.isLockedItself(rowMenu.node) ? i18n("Unlock") : i18n("Lock")
+                icon.name: rowMenu.node && root.manager.isLockedItself(rowMenu.node) ? "object-unlocked" : "object-locked"
+                onTriggered: root.manager.setLocked(rowMenu.node, !root.manager.isLockedItself(rowMenu.node))
+            }
+            MenuSeparator {
+                visible: !!rowMenu.node
+                height: visible ? implicitHeight : 0
+            }
+            MenuItem { action: root.editActions.cutAction }
+            MenuItem { action: root.editActions.copyAction }
+            MenuItem { action: root.editActions.copySvgAction }
+            MenuItem { action: root.editActions.pasteAction }
+            MenuItem { action: root.editActions.duplicateAction }
+            MenuSeparator {}
+            MenuItem { action: root.editActions.raiseAction }
+            MenuItem { action: root.editActions.lowerAction }
+            MenuItem { action: root.editActions.ungroupAction }
+            MenuSeparator {}
+            MenuItem { action: root.editActions.deleteAction }
+        }
+    }
+
+    Studio.MenuLoader {
+        id: panelMenuLoader
+        sourceComponent: Menu {
+            id: panelMenu
+            MenuItem { text: i18n("Expand All"); icon.name: "expand"; onTriggered: treeModel.setAllExpanded(true) }
+            MenuItem { text: i18n("Collapse All"); icon.name: "collapse"; onTriggered: treeModel.setAllExpanded(false) }
+        }
+    }
+
+    // One plate for the panel, aimed by whichever row started the drag.
+    Studio.NodeDragChip {
+        id: dragChip
+        parent: root.Overlay.overlay
+        visible: false
+        z: 1000
+    }
+
+    Rectangle { anchors.fill: parent; color: Kirigami.Theme.backgroundColor }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        Studio.PanelHeader {
+            title: i18n("Node Tree")
+            ToolButton {
+                icon.name: "overflow-menu"
+                display: AbstractButton.IconOnly
+                text: i18n("More")
+                down: (!!panelMenuLoader.item && panelMenuLoader.item.visible)
+                onClicked: panelMenuLoader.load().popup(this, 0, height)
+            }
+        }
+
+        Kirigami.SearchField {
+            id: filterField
+            objectName: "treeFilter"
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing * 2
+            Layout.bottomMargin: Kirigami.Units.smallSpacing / 2
+            placeholderText: i18n("Filter nodes")
+            Keys.onDownPressed: { root.forceActiveFocus(); root.step(1, false) }
+        }
+
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            // Behind the rows: a drop here takes the row out of every group. Declared first so a row's own area gets first refusal.
+            DropArea {
+                id: outerDrop
+                anchors.fill: parent
+                keys: ["treeRow"]
+                onDropped: (drop) => root.manager.moveIntoContainer(drop.source ? drop.source.dragNode : null, null, -1)
+
+                Rectangle {
+                    objectName: "outerDropFrame"
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    radius: Kirigami.Units.cornerRadius
+                    visible: outerDrop.containsDrag
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Kirigami.Theme.highlightColor
+                }
+            }
+
+            Kirigami.PlaceholderMessage {
+                objectName: "treeEmpty"
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.largeSpacing * 4
+                visible: treeModel.count === 0
+                icon.name: filterField.text !== "" ? "edit-find" : "view-list-tree"
+                text: filterField.text !== "" ? i18n("Nothing matches “%1”", filterField.text) : i18n("No nodes")
+            }
+
+            ListView {
+                id: listView
+                objectName: "treeList"
+                anchors.fill: parent
+                // With the rows' own inset, the highlight keeps smallSpacing * 1.5 from the
+                // edges, and clear of the scroll bar.
+                anchors.margins: Kirigami.Units.smallSpacing / 2
+                anchors.rightMargin: Kirigami.Units.smallSpacing / 2 + scrollRoom
+                // The scroll bar's width while it shows; a step behind, as the bar sizes itself by the view.
+                property real scrollRoom: 0
+                Binding on scrollRoom { value: treeScroll.visible ? treeScroll.width : 0; delayed: true }
+                model: treeModel
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                activeFocusOnTab: true
+                // The tree's own keys move its cursor, not the list's.
+                keyNavigationEnabled: false
+                Accessible.role: Accessible.Tree
+                Accessible.name: i18n("Node tree")
+
+                Studio.FocusFrame {
+                    shown: root.showsFocus && root.cursorRow < 0
+                    inset: 2
+                }
+
+                Kirigami.WheelHandler { target: listView }
+                ScrollBar.vertical: ScrollBar {
+                    id: treeScroll
+                    parent: listView.parent
+                    anchors.top: listView.top
+                    anchors.bottom: listView.bottom
+                    anchors.right: parent.right
+                }
+
+                // On empty space: a click picks nothing, a right-click still offers paste.
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onTapped: (point, button) => {
+                        root.forceActiveFocus()
+                        if (button === Qt.RightButton) { const menu = rowMenuLoader.load(); menu.row = -1; menu.popup() }
+                        else root.manager.selectedNode = null
+                    }
+                }
+
+                add: Transition {
+                    NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                    NumberAnimation { property: "x"; from: -Kirigami.Units.smallSpacing * 2; to: 0; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                }
+                remove: Transition {
+                    NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration }
+                }
+                move: Transition {
+                    NumberAnimation { property: "y"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                }
+                displaced: Transition {
+                    NumberAnimation { property: "y"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                    NumberAnimation { property: "opacity"; to: 1; duration: Kirigami.Units.shortDuration }
+                }
+
+                delegate: Item {
+                    id: cell
+                    required property int index
+                    required property var model
+                    readonly property alias row: treeRow
+
+                    width: ListView.view.width
+                    height: treeRow.implicitHeight
+                    // Its drop line crosses into the next row, so it paints over it.
+                    z: treeRow.dropMark !== "" ? 2 : 0
+
+                    MouseArea {
+                        id: pointer
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        drag.target: pressedButtons & Qt.LeftButton && !treeRow.isMore && !treeRow.renaming ? proxy : null
+                        drag.axis: Drag.YAxis
+                        // The proxy keeps up with the pointer, not a threshold behind it.
+                        drag.smoothed: false
+                        onPressed: (mouse) => {
+                            if (mouse.button === Qt.RightButton) return
+                            // So a drop area reads drag.y as how far down its own row the pointer is.
+                            proxy.Drag.hotSpot = Qt.point(mouse.x, mouse.y)
+                            // A press on a picked row leaves the selection for the drag; the click settles it.
+                            if (!treeRow.selected || (root.liveModifiers & (Qt.ShiftModifier | Qt.ControlModifier)))
+                                root.clickRow(cell.index, root.liveModifiers)
+                        }
+                        onClicked: (mouse) => {
+                            if (mouse.button === Qt.RightButton) {
+                                root.manager.contextSelect(treeRow.node)
+                                const menu = rowMenuLoader.load()
+                                menu.row = cell.index
+                                menu.popup()
+                                return
+                            }
+                            if (treeRow.selected && !(mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)))
+                                root.clickRow(cell.index, 0)
+                        }
+                        onDoubleClicked: (mouse) => {
+                            if (mouse.button !== Qt.LeftButton) return
+                            if (mouse.x > treeRow.nameStart) treeRow.beginRename()
+                        }
+                        onReleased: {
+                            if (!pointer.drag.active) return
+                            proxy.Drag.drop()
+                            proxy.x = 0
+                            proxy.y = 0
+                        }
+                    }
+
+                    // What the drop areas see; the chip in the overlay is what the eye sees.
+                    Item {
+                        id: proxy
+                        width: cell.width
+                        height: cell.height
+                        readonly property var dragNode: treeRow.node
+                        Drag.active: pointer.drag.active
+                        Drag.keys: ["treeRow"]
+                        Drag.source: proxy
+                        onYChanged: if (Drag.active) {
+                            let p = proxy.mapToItem(dragChip.parent, Kirigami.Units.largeSpacing * 2, 0)
+                            dragChip.x = p.x
+                            dragChip.y = p.y
+                        }
+                        Drag.onActiveChanged: {
+                            dragChip.component = Studio.JSDocParser.getComponentName(treeRow.item)
+                            dragChip.text = treeRow.name
+                            dragChip.visible = Drag.active
+                        }
+                    }
+
+                    DropArea {
+                        id: dropArea
+                        anchors.fill: parent
+                        keys: ["treeRow"]
+                        onDropped: (drop) => root.dropOnRow(drop.source ? drop.source.dragNode : null, treeRow.node, drop.y, cell.height)
+                    }
+
+                    Studio.NodeTreeRow {
+                        id: treeRow
+                        anchors.fill: parent
+                        tree: root
+                        index: cell.index
+                        node: cell.model.node
+                        item: cell.model.item
+                        name: cell.model.name
+                        subtitle: cell.model.subtitle
+                        rowKind: cell.model.rowKind
+                        depth: cell.model.depth
+                        hasChildren: cell.model.hasChildren
+                        expanded: cell.model.expanded
+                        hidden: cell.model.hidden
+                        hiddenAbove: cell.model.hiddenAbove
+                        locked: cell.model.locked
+                        canHide: cell.model.canHide
+                        rules: cell.model.rules
+                        badge: cell.model.badge
+                        // Lifted out of the list while it travels.
+                        opacity: pointer.drag.active ? 0.4 : 1
+                        dropMark: dropArea.containsDrag
+                            ? root.dropSide(dropArea.drag.source ? dropArea.drag.source.dragNode : null, treeRow.node, dropArea.drag.y, cell.height) : ""
+                    }
+                }
+            }
+        }
+    }
+}

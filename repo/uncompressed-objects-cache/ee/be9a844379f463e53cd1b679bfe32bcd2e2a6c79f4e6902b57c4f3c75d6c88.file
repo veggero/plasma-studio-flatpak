@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a section's ⋮ offers for its node: rename, duplicate, reset, copy its
+// settings onto another of its type, save it as a preset, find its card in
+// the Nodes view, move up or down the chain, bypass, delete. The list says
+// what is possible where.
+Menu {
+    id: menu
+    // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+    Component.onCompleted: contentItem.keyNavigationEnabled = false
+
+    property var manager
+    property var node: null
+    // Other nodes the section edits together with `node`.
+    property var peers: []
+    readonly property var nodes: [menu.node, ...menu.peers]
+    // An effect, whose settings another of its type can take.
+    property bool hasSettings: false
+    property bool canRename: true
+    property bool canDuplicate: true
+    property bool canMoveUp: false
+    property bool canMoveDown: false
+    property bool bypassable: false
+    property bool canDelete: true
+    // Whether the Nodes view is elsewhere, so its card can be gone to.
+    property bool canShowInNodes: false
+    signal renameRequested()
+    signal moveRequested(int delta)
+    signal showInNodesRequested()
+    signal savePresetRequested()
+
+    readonly property string name: Studio.NodeStyle.nameOf(menu.node)
+
+    MenuItem {
+        text: i18n("Rename…")
+        icon.name: "edit-rename"
+        enabled: menu.canRename
+        onTriggered: menu.renameRequested()
+    }
+    MenuItem {
+        text: i18n("Duplicate")
+        icon.name: "edit-duplicate"
+        enabled: menu.canDuplicate
+        onTriggered: menu.manager.duplicateInChain(menu.node)
+    }
+    MenuItem {
+        text: i18n("Reset Settings")
+        icon.name: "edit-reset"
+        onTriggered: menu.manager.resetNodes(menu.nodes)
+    }
+    MenuItem {
+        text: i18n("Copy Settings")
+        icon.name: "edit-copy"
+        visible: menu.hasSettings
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        onTriggered: menu.manager.clipboard.copySettings(menu.node)
+    }
+    MenuItem {
+        text: i18n("Paste Settings")
+        icon.name: "edit-paste"
+        visible: menu.hasSettings
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        enabled: !!menu.node && menu.manager.clipboard.copiedSettingsType === Studio.JSDocParser.getComponentName(menu.node)
+        onTriggered: menu.manager.clipboard.pasteSettings(menu.nodes)
+    }
+    MenuItem {
+        text: i18n("Save as Preset…")
+        icon.name: "bookmark-new"
+        visible: menu.hasSettings
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        onTriggered: menu.savePresetRequested()
+    }
+    MenuItem {
+        text: i18n("Show in Nodes")
+        icon.name: "node"
+        visible: menu.canShowInNodes
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        onTriggered: menu.showInNodesRequested()
+    }
+    MenuSeparator {}
+    MenuItem {
+        text: i18n("Move Up")
+        icon.name: "go-up"
+        enabled: menu.canMoveUp
+        onTriggered: menu.moveRequested(-1)
+    }
+    MenuItem {
+        text: i18n("Move Down")
+        icon.name: "go-down"
+        enabled: menu.canMoveDown
+        onTriggered: menu.moveRequested(1)
+    }
+    MenuSeparator {}
+    MenuItem {
+        text: menu.node && menu.node.bypassed ? i18n("Turn Back On") : i18n("Bypass")
+        icon.name: menu.node && menu.node.bypassed ? "view-visible" : "view-hidden"
+        enabled: menu.bypassable
+        onTriggered: menu.manager.setNodesProperty(menu.nodes, "bypassed", !menu.node.bypassed)
+    }
+    MenuItem {
+        text: i18n("Delete %1", Studio.NodeStyle.menuText(menu.name))
+        icon.name: "edit-delete"
+        enabled: menu.canDelete
+        onTriggered: menu.deleteAll()
+    }
+
+    // Shared by several elements selected, it goes from all of them at once.
+    function deleteAll() {
+        if (menu.peers.length === 0) { menu.manager.removeFromChain(menu.node); return }
+        menu.manager.journal.beginGesture(i18n("Delete %1", menu.name))
+        for (const n of menu.nodes) menu.manager.removeFromChain(n)
+        menu.manager.journal.endGesture()
+    }
+}

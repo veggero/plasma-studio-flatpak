@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Transform
+ * @description Moves, turns, slants and resizes the element.
+ * @keywords move position scale rotate pip
+ * @typedef {MatrixTransform} Transform
+ * @category Position and Geometry
+ * @icon transform-browse
+ * @weight 100
+ * @param {number} translationX - Position X
+ * @param {number} translationY - Position Y
+ * @param {number} rotation - Rotation
+ * @param {number} shearX - Shear X
+ * @param {number} shearY - Shear Y
+ * @param {number} scaleX - Scale X
+ * @param {number} scaleY - Scale Y
+ * @hide matrix
+ */
+import QtQuick
+import Studio
+
+// The placement node every newly dropped element gets.
+MatrixTransform {
+    property real translationX: 0
+    property real translationY: 0
+    property real rotation: 0
+    property real shearX: 0
+    property real shearY: 0
+    property real scaleX: 1
+    property real scaleY: 1
+
+    // The pivot, in the target's frame: the centre it declares (a Placeable's
+    // centerFraction) when it has one, its box middle otherwise.
+    readonly property real centerX: target ? target.width * (target.centerFraction?.x ?? 0.5) : 0
+    readonly property real centerY: target ? target.height * (target.centerFraction?.y ?? 0.5) : 0
+
+    readonly property real _rad: rotation * Math.PI / 180
+    readonly property real _cos: Math.cos(_rad)
+    readonly property real _sin: Math.sin(_rad)
+
+    // Sh * S, the slant-and-resize part.
+    readonly property real _b11: scaleX
+    readonly property real _b12: shearX * scaleY
+    readonly property real _b21: shearY * scaleX
+    readonly property real _b22: scaleY
+
+    // A = R * Sh * S, the linear part.
+    readonly property real _a11: _cos * _b11 - _sin * _b21
+    readonly property real _a12: _cos * _b12 - _sin * _b22
+    readonly property real _a21: _sin * _b11 + _cos * _b21
+    readonly property real _a22: _sin * _b12 + _cos * _b22
+
+    // T(translation) * T(centre) * R * Sh * S * T(-centre).
+    matrix: Qt.matrix4x4(
+        _a11, _a12, 0, translationX + centerX - (_a11 * centerX + _a12 * centerY),
+        _a21, _a22, 0, translationY + centerY - (_a21 * centerX + _a22 * centerY),
+        0,    0,    1, 0,
+        0,    0,    0, 1
+    )
+}

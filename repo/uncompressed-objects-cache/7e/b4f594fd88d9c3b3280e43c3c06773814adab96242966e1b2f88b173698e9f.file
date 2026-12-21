@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render subtitles
+ * @setting Record subtitles
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The subtitles the picture shows, written as text too: a file beside the
+// render or each take, and a track a player can turn on.
+OutputSetting {
+    id: root
+
+    readonly property var files: ["", "srt", "vtt"]
+    // The containers with room for a subtitle track.
+    readonly property bool trackHere: root.summary.holdsSubtitleTrack
+    readonly property bool anyShown: root.summary.subtitlesShown
+
+    Studio.OutputPanelCombo {
+        objectName: "exportSubtitles"
+        enabled: root.anyShown
+        richText: root.anyShown ? root.summary.subtitleLabel : i18nc("no subtitle node under what is rendered", "No subtitles shown")
+        // "SRT file · Track" are two things written: "SRT file" alone would say there is no track.
+        shorterTexts: []
+        panel: GridLayout {
+            columns: 2
+            columnSpacing: Kirigami.Units.largeSpacing
+            rowSpacing: Kirigami.Units.smallSpacing
+
+            Label { text: i18n("File"); Layout.alignment: Qt.AlignRight }
+            ComboBox {
+                objectName: "subtitleFile"
+                Layout.fillWidth: true
+                model: [i18nc("no subtitles file", "None"), i18n("SubRip (.srt)"), i18n("WebVTT (.vtt)")]
+                currentIndex: Math.max(0, root.files.indexOf(root.node ? root.node.subtitleFile : ""))
+                onActivated: (index) => root.writeValues({ subtitleFile: root.files[index] })
+            }
+            Label { text: i18n("Track"); Layout.alignment: Qt.AlignRight }
+            CheckBox {
+                objectName: "subtitleTrack"
+                Layout.fillWidth: true
+                enabled: root.trackHere
+                text: i18n("In the file")
+                checked: !!root.node && root.node.subtitleTrack
+                onToggled: root.writeValues({ subtitleTrack: checked })
+                ToolTip.text: root.trackHere ? i18n("A track a player can turn on") : i18n("Only MP4, QuickTime, Matroska and WebM hold one")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+    }
+}

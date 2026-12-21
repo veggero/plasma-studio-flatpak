@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting button
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// An action: a button that says what it does, with the @param's name as its
+// text. A node with `<key>Offered: false` leaves the button out while the
+// action makes no sense - Download once downloaded, Stop while nothing runs -
+// and one with `<key>Text` names it so while it does something else.
+SettingRow {
+    id: root
+    showLabel: false
+
+    readonly property bool idle: !!root.sourceItem && root.sourceItem[root.propKey + "Offered"] === false
+
+    Button {
+        Layout.fillWidth: true
+        text: root.sourceItem?.[root.propKey + "Text"] || root.visibleName
+        onClicked: root.sourceItem[root.propKey]()
+    }
+}

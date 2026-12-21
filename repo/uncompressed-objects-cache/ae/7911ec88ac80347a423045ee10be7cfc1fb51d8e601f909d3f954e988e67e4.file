@@ -1,0 +1,235 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The timeline's keys, and the audio editor's: each view has its own, live
+// while it shows (the timeline's stand down while the audio editor is in
+// front), so a key does the same in both. Tools, cuts and zoom answer anywhere
+// while the view shows; the clipboard keys only while it has focus, as the
+// rest of the window means them for nodes. Playback, the J, K and L shuttle
+// among it, and Escape are the window's (WindowKeys).
+Item {
+    id: keys
+
+    required property Studio.NodeManager manager
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineEdits edits
+    required property Studio.TimeAxis axis
+    required property Studio.TimelineMarkers markers
+    required property Studio.TimelineClock clock
+    required property Studio.TimelineSelection selection
+    required property Studio.TimelineGesture gesture
+    required property Studio.TimelineCommands commands
+    // Whether the timeline shows, and whether the keyframes panel shows in its place.
+    property bool shown: true
+    property bool keyframesShown: false
+    // Whether the clip keys are this view's.
+    property bool clipKeysActive: true
+    // The selected clip's menu, asked for from the keyboard; with none picked too where the view has one for that.
+    signal menuRequested()
+    property bool menuWithoutClip: false
+
+    focus: true
+
+    // The next clip edge after (or before) the playhead.
+    function editPoint(forwards) {
+        let now = keys.clock.playheadTime, best = forwards ? Infinity : -Infinity
+        for (let p of [].concat(...keys.tracks.clips.map(c => [c.start, c.end]))) {
+            if (forwards && p > now + 0.5 && p < best) best = p
+            if (!forwards && p < now - 0.5 && p > best) best = p
+        }
+        if (isFinite(best)) keys.clock.requestSeek(best)
+    }
+
+    function toMarker(forwards) {
+        let i = keys.markers.next(keys.clock.playheadTime, forwards)
+        if (i >= 0) keys.clock.requestSeek(keys.markers.times[i])
+    }
+    function trimTo(edge, ripple) { keys.edits.trimTo(keys.clock.playheadTime, edge, ripple, keys.selection.refs) }
+    function nudge(frames) { keys.edits.nudge(keys.selection.refs, frames * keys.clock.frameStep) }
+    function selectedClips() { return keys.selection.refs.map(r => keys.tracks.clipFor(r)).filter(c => c.targetRef) }
+
+
+    // The clip on show at the playhead on the top lane - one starting there
+    // too, as the playhead is after Up or Down - or on the lane below the one
+    // already picked there: pressed again, it walks down the stack.
+    function selectAtPlayhead() {
+        let under = keys.tracks.clipsAt(keys.clock.playheadTime).sort((a, b) => b.lane - a.lane)
+        if (under.length === 0) return
+        let at = under.findIndex(c => keys.selection.isSelected(c.targetRef))
+        keys.selection.select([under[(at + 1) % under.length].targetRef], false)
+    }
+
+    // Tab lands here, the timeline's own place in the window's focus chain;
+    // the selected clips then wear the focus mark.
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Pane
+    Accessible.name: i18n("Timeline")
+    Accessible.description: keys.selection.clip ? i18n("%1 selected", keys.selection.refs.length) : i18n("No clip selected")
+
+    // Held back while a text field has focus, or typing "s" would razor the timeline.
+    component ViewShortcut: Shortcut {
+        property string action
+        sequences: Studio.Keymap.keys(action)
+        enabled: keys.shown && !!keys.clock.groupItem && !Studio.ModifierWatcher.editingText
+    }
+    // The marks, the markers and snapping, which the keyframes panel shares, answer while it shows too.
+    readonly property bool panelLive: (keys.shown || keys.keyframesShown) && !!keys.clock.groupItem && !Studio.ModifierWatcher.editingText
+    component PanelShortcut: ViewShortcut { enabled: keys.panelLive }
+    // Duplicate, delete and nudge here mean "these clips", not "this node".
+    component ClipShortcut: ViewShortcut {
+        enabled: keys.shown && keys.clipKeysActive && !Studio.ModifierWatcher.editingText && keys.selection.clip !== null
+    }
+
+    ViewShortcut { action: "timeline.previousEdit"; onActivated: keys.editPoint(false) }
+    ViewShortcut { action: "timeline.nextEdit"; onActivated: keys.editPoint(true) }
+    PanelShortcut { action: "timeline.previousMarker"; onActivated: keys.toMarker(false) }
+    PanelShortcut { action: "timeline.nextMarker"; onActivated: keys.toMarker(true) }
+    ViewShortcut { action: "timeline.selectAtPlayhead"; onActivated: keys.selectAtPlayhead() }
+    PanelShortcut { action: "timeline.markIn"; onActivated: keys.clock.setMarkIn() }
+    PanelShortcut { action: "timeline.markOut"; onActivated: keys.clock.setMarkOut() }
+    PanelShortcut { action: "timeline.goIn"; onActivated: if (keys.clock.markIn >= 0) keys.clock.requestSeek(keys.clock.markIn) }
+    PanelShortcut { action: "timeline.goOut"; onActivated: if (keys.clock.markOut >= 0) keys.clock.requestSeek(keys.clock.markOut) }
+    PanelShortcut { action: "timeline.markClips"; onActivated: keys.commands.markClips() }
+    PanelShortcut { action: "timeline.clearMarks"; onActivated: keys.clock.clearMarks() }
+    ViewShortcut { action: "timeline.lift"; onActivated: keys.commands.removeRange(false) }
+    ViewShortcut { action: "timeline.extract"; onActivated: keys.commands.removeRange(true) }
+    ViewShortcut { action: "timeline.silence"; onActivated: keys.commands.silenceRange() }
+
+
+    // A cue picked on the one captions clip selected - with the clips linked to it, maybe - is what Delete
+    // takes, not the clip, and the split key cuts it when the playhead is on it; not on a locked lane.
+    readonly property var captionsClip: {
+        void keys.manager.lockRevision
+        return keys.pickedCaptions && !keys.edits.clipLocked(keys.pickedCaptions) ? keys.pickedCaptions : null
+    }
+    readonly property var pickedCaptions: {
+        const picked = keys.selection.refs.map(r => keys.tracks.clipFor(r)).filter(c => c.kind === "captions")
+        return picked.length === 1 ? picked[0] : null
+    }
+    // Picked anew - by a band, the keyboard, the sidebar - the clip lets go of a cue picked on it before,
+    // so Delete takes what shows picked; a press on a cue picks the cue just after. Read again as the
+    // clips are, or its lane locked and unlocked, the same clip is not picked anew.
+    property var _captionsLeaf: null
+    onPickedCaptionsChanged: {
+        const leaf = keys.pickedCaptions ? keys.pickedCaptions.leaf : null
+        if (leaf === keys._captionsLeaf) return
+        keys._captionsLeaf = leaf
+        const owner = leaf ? leaf.cueSource ?? leaf : null
+        if (owner) owner.selectedCue = -1
+    }
+    readonly property Studio.CueEdits cueEdits: Studio.CueEdits {
+        manager: keys.manager
+        node: keys.captionsClip ? keys.captionsClip.leaf : null
+        offersSlot: false
+    }
+    readonly property int pickedCue: keys.cueEdits.busy ? -1 : keys.cueEdits.selected
+
+    ViewShortcut {
+        action: "timeline.split"
+        onActivated: keys.pickedCue >= 0 && keys.cueEdits.canSplit(keys.pickedCue) ? keys.cueEdits.split(keys.pickedCue) : keys.commands.splitAtPlayhead()
+    }
+    ViewShortcut { action: "timeline.select"; onActivated: keys.gesture.activeTool = "" }
+    ViewShortcut { action: "timeline.razor"; onActivated: keys.gesture.activeTool = keys.gesture.razorArmed ? "" : "razor" }
+    ViewShortcut { action: "timeline.trim"; onActivated: keys.gesture.activeTool = keys.gesture.trimArmed ? "" : "trim" }
+    ViewShortcut { action: "timeline.ripple"; onActivated: keys.gesture.activeTool = keys.gesture.rippleArmed ? "" : "ripple" }
+
+    ViewShortcut { action: "timeline.spacer"; onActivated: keys.gesture.activeTool = keys.gesture.spacerArmed ? "" : "spacer" }
+    PanelShortcut { action: "timeline.snap"; onActivated: Studio.TimePrefs.snapping = !Studio.TimePrefs.snapping }
+    PanelShortcut { action: "timeline.marker"; onActivated: keys.clock.addMarker() }
+    ViewShortcut { action: "timeline.zoomIn"; onActivated: keys.axis.zoomBy(1.5, keys.axis.viewXOf(keys.clock.playheadTime)) }
+    ViewShortcut { action: "timeline.zoomOut"; onActivated: keys.axis.zoomBy(1 / 1.5, keys.axis.viewXOf(keys.clock.playheadTime)) }
+    ViewShortcut { action: "timeline.zoomFit"; onActivated: if (!keys.axis.frozen) keys.axis.zoomToFit() }
+
+    ClipShortcut { action: "clip.splitAV"; onActivated: keys.edits.splitAudioVideo(keys.selectedClips()) }
+    // Ctrl+G, which groups in the preview: the timeline's while it holds the keys.
+    ClipShortcut { action: "clip.link"; enabled: keys.activeFocus && keys.shown && keys.clipKeysActive && !Studio.ModifierWatcher.editingText && keys.selection.clip !== null
+                   onActivated: keys.edits.linkClips(keys.selection.refs) }
+    ClipShortcut { action: "clip.unlink"; onActivated: keys.edits.unlinkClips(keys.selection.refs) }
+    ClipShortcut { action: "clip.nest"; onActivated: keys.edits.nestClips(keys.selection.refs) }
+    // Over the cut of the clips picked, as the clip menu's: with their linked
+    // clips too, a picture's split-off sound, whose cut came first, got it.
+    ViewShortcut { action: "clip.transition"; onActivated: keys.edits.addTransition(keys.clock.playheadTime, keys.selection.picked) }
+    ClipShortcut { action: "clip.disable";
+ onActivated: keys.edits.toggleDisabled(keys.selection.refs) }
+    ClipShortcut { action: "clip.duplicate"; onActivated: keys.edits.duplicateClips(keys.selection.refs) }
+    // An effect picked on its own - just added, or its section clicked - is
+    // what Delete takes off, as anywhere else, not the clip it is on: the
+    // clip shows picked here, but the sidebar names the effect. A clip
+    // pressed on the lanes goes whole, even when its top node is a fade or a level.
+    function effectPicked() {
+        const manager = keys.manager, picked = manager.selectedNodes
+        return picked.length > 0 && picked.every(n => !manager.standsForElement(n)) && !Studio.LanePicks.holds(manager)
+    }
+    // With nothing picked at all, what lies between the in and out points goes instead, as Lift and
+    // Extract take it: with a node picked, Delete is the Preview's and the graph's, which take that.
+    readonly property bool rangeInHand: keys.selection.clip === null && keys.clock.hasRange && keys.manager.selectedNodes.length === 0
+    ViewShortcut {
+        action: "clip.delete"
+        enabled: keys.shown && keys.clipKeysActive && !Studio.ModifierWatcher.editingText && (keys.selection.clip !== null || keys.rangeInHand)
+        onActivated: keys.rangeInHand ? keys.commands.removeRange(keys.gesture.rippleArmed)
+                     : keys.effectPicked() ? keys.manager.deleteSelection(true)
+                     : keys.pickedCue >= 0 ? keys.cueEdits.remove(keys.pickedCue)
+                     : keys.edits.deleteClips(keys.selection.refs, keys.gesture.rippleArmed)
+    }
+    // With neither, the gap at the playhead closes: in the picked lane, else where every lane is empty.
+    ViewShortcut {
+        action: "clip.rippleDelete"
+        enabled: keys.shown && keys.clipKeysActive && !Studio.ModifierWatcher.editingText && (keys.selection.clip !== null || !!keys.clock.groupItem)
+        onActivated: keys.selection.clip !== null ? keys.edits.deleteClips(keys.selection.refs, true)
+                     : keys.rangeInHand ? keys.commands.removeRange(true)
+                     : keys.edits.closeGap(keys.clock.playheadTime, keys.selection.lane)
+    }
+    // The edges of the clips under the playhead, brought to it.
+    ViewShortcut { action: "clip.rippleTrimStart"; onActivated: keys.trimTo("left", true) }
+    ViewShortcut { action: "clip.rippleTrimEnd"; onActivated: keys.trimTo("right", true) }
+    ViewShortcut { action: "clip.trimStart"; onActivated: keys.trimTo("left", false) }
+    ViewShortcut { action: "clip.trimEnd"; onActivated: keys.trimTo("right", false) }
+    ClipShortcut { action: "clip.nudgeBack"; onActivated: keys.nudge(-1) }
+    ClipShortcut { action: "clip.nudgeForward"; onActivated: keys.nudge(1) }
+    ClipShortcut { action: "clip.nudgeBackMore"; onActivated: keys.nudge(-10) }
+    ClipShortcut { action: "clip.nudgeForwardMore"; onActivated: keys.nudge(10) }
+
+    // Which keys act now, by action, for a menu that names them (ClipMenu): those whose shortcut is
+    // live, and the clipboard's, which a press takes while the timeline has the keys, as a
+    // right-click gives it. Asked as the menu opens: open, it holds the keys itself.
+    function answering() {
+        let out = {}
+        for (const action in keys.shortcuts) out[action] = keys.shortcuts[action].enabled
+        for (const action of ["clip.copy", "clip.cut", "clip.paste", "clip.selectAll"]) out[action] = !Studio.ModifierWatcher.editingText
+        return out
+    }
+    // The shortcuts above by action, gathered once they are made.
+    property var shortcuts: ({})
+    Component.onCompleted: {
+        let found = {}
+        for (const o of keys.data) if (o.action && o.sequences !== undefined) found[o.action] = o
+        keys.shortcuts = found
+    }
+
+    // The clipboard, claimed from the window's shortcuts while the timeline has focus.
+    function clipboardAction(event) {
+        if (Studio.ModifierWatcher.editingText) return null
+        let hasClips = keys.selection.refs.length > 0
+        if (Studio.Keymap.matches(event, "clip.copy")) return hasClips ? () => keys.edits.copyClips(keys.selection.refs) : null
+        if (Studio.Keymap.matches(event, "clip.cut")) return hasClips ? () => keys.edits.cutClips(keys.selection.refs) : null
+        if (Studio.Keymap.matches(event, "clip.paste")) {
+            // Effects copied from the sidebar go onto the selected clips; clips land at the playhead, in the picked lane if one is.
+            if (keys.manager.clipboard.clipboardHoldsEffects()) return hasClips ? () => keys.edits.pasteEffects(keys.selection.refs) : null
+            return keys.manager.clipboard.canPaste && keys.clock.groupItem ? () => keys.edits.paste(keys.clock.playheadTime, keys.selection.lane) : null
+        }
+        if (Studio.Keymap.matches(event, "clip.selectAll")) return keys.clock.groupItem ? () => keys.selection.selectAll() : null
+        if (Studio.Keymap.matches(event, "menu")) return keys.selection.clip || keys.menuWithoutClip ? () => keys.menuRequested() : null
+        return null
+    }
+    Keys.onShortcutOverride: (event) => event.accepted = keys.clipboardAction(event) !== null
+    Keys.onPressed: (event) => {
+        let action = keys.clipboardAction(event)
+        if (!action) return
+        action()
+        event.accepted = true
+    }
+}

@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name High-Pass Filter
+ * @description Cuts rumble and handling noise below a chosen frequency.
+ * @keywords highpass hpf lowcut rumble
+ * @typedef {AudioEffect} AudioHighPass
+ * @category Audio Effects
+ * @icon view-filter
+ * @weight 52
+ * @group Filter
+ * @param {slider<20, 2000>} frequency - Cutoff
+ * @param {combobox<12 dB/oct,24 dB/oct,36 dB/oct,48 dB/oct>} steepness - Steepness
+ */
+import Studio
+
+AudioEffect {
+    effectName: "highpass"
+
+    property real frequency: 100
+    property string steepness: "12 dB/oct"
+}

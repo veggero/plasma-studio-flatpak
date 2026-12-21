@@ -1,0 +1,271 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a press on the lanes does, by the timeline's tool. Select: a drag
+// selects a stretch of the lanes it crosses - the in and out marks, over
+// those lanes - a click picks the piece under it as a click on a clip does
+// (Shift, Ctrl and Alt as there) or, off any piece, seeks; a double-click
+// selects the piece's stretch, and Shift-click moves the nearer edge of the
+// selection. Razor: a click cuts the piece there, and the clips linked to it
+// unless Alt is held. Spacer: a drag pushes everything after the press later
+// or pulls it earlier, as on the timeline. Snapping as the timeline's: N,
+// Shift or Ctrl the other way. Right-click opens the timeline's menu: the
+// stretch's inside it, else the piece's. A piece's fades and volume are
+// grabbed here as the timeline's pointer area grabs a sound clip's: the knees
+// and the line (AudioEnvelope.hit), dragged, double-clicked and right-clicked
+// through the same calls, held in the gesture's envelopeDrag until let go.
+MouseArea {
+    id: area
+
+    // The AudioEditorView.
+    required property var view
+    required property Studio.TimeAxis axis
+
+    readonly property var gesture: area.view.gesture
+    acceptedButtons: Qt.LeftButton | Qt.RightButton
+    hoverEnabled: true
+    cursorShape: area.gesture.razorArmed ? Qt.CrossCursor : area.gesture.spacerArmed ? Qt.SplitHCursor
+        : area.envelopeCursor(area.mode === "enveloping" && area.pressEnvelope ? area.pressEnvelope.handle : area.hoverEnvelope ? area.hoverEnvelope.handle : "")
+
+    // Where the pointer is over the lanes, in this item's coordinates, and whether it is:
+    // handed in, as hover reaches the lanes above this and not this.
+    property point pointer: Qt.point(0, 0)
+    property bool pointerInside: false
+
+    property real anchorTime: 0
+    property string anchorSource: ""
+    // "" idle, "press" until the drag distance, then "range" or "spacer";
+    // "envelope" on a piece's fades or volume until the drag distance, then "enveloping".
+    property string mode: ""
+    property real pressX: 0
+    property real pressY: 0
+    // The piece's envelope the press grabbed: { block, handle }.
+    property var pressEnvelope: null
+
+    // What a press at (x, y) would grab of a piece's fades or volume, as AudioLane.envelopeAt has it; not on a locked lane.
+    function envelopeAt(x, y) {
+        if (!area.inTimeArea(x)) return null
+        const lane = area.view.laneAt(y), found = lane ? lane.envelopeAt(area, x, y) : null
+        if (!found) return null
+        const clip = area.view.tracks.clipFor(found.block.segment.ref)
+        return clip && clip.targetRef && area.view.timelineEdits.clipLocked(clip) ? null : found
+    }
+    readonly property var hoverEnvelope: area.pointerInside && !area.pressed ? area.envelopeAt(area.pointer.x, area.pointer.y) : null
+    function envelopeCursor(handle) {
+        return handle === "level" ? Qt.SizeVerCursor : handle === "point" ? Qt.SizeAllCursor : handle ? Qt.SizeHorCursor : Qt.IBeamCursor
+    }
+    // `call(envelope, point)` on the grabbed piece's envelope, (x, y) in its coordinates.
+    function envelopeCall(found, x, y, call) { return call(found.block.envelope, area.mapToItem(found.block.envelope, x, y)) }
+    function followEnvelope(x, y) {
+        if (area.mode === "envelope") {
+            if (Math.hypot(x - area.pressX, y - area.pressY) < Qt.styleHints.startDragDistance) return
+            const t = area.view.clock.toFrame(area.anchorTime)
+            const d = area.envelopeCall(area.pressEnvelope, area.pressX, area.pressY, (env, p) => env.startDrag(area.pressEnvelope.handle, p.x, p.y, t))
+            if (!d) { area.mode = ""; return }
+            area.gesture.envelopeDrag = d
+            area.mode = "enveloping"
+            area.view.dragHolder = area
+        }
+        const d = area.gesture.envelopeDrag, t = area.view.clock.toFrame(area.timeAtX(x))
+        if (d) area.gesture.envelopeDrag = area.envelopeCall(area.pressEnvelope, x, y, (env, p) => env.dragTo(d, p.x, p.y, t))
+    }
+    // Set by a double-click, for the release that follows it.
+    property bool pieceSelected: false
+    // A press on the stretch selected: a click there keeps it.
+    property bool pressInSelection: false
+
+    function timeAtX(x) { return area.axis.timeAt(x - area.view.gutterWidth) }
+    function inTimeArea(x) { return x >= area.view.gutterWidth }
+    function pieceAt(x, y) {
+        let lane = area.view.laneAt(y)
+        return lane ? lane.segmentAt(area.timeAtX(x)) : null
+    }
+
+    // Pushes the view along while a drag presses against either edge, its spacer drag too.
+    readonly property bool scrollsItself: true
+    Timer {
+        id: edgeScroll
+        interval: 16
+        repeat: true
+        property real speed: 0
+        running: area.pressed && speed !== 0
+        onTriggered: {
+            area.axis.scrollX += speed
+            area.axis.clampScroll()
+            area.follow(area.mouseX, area.mouseY, Studio.ModifierWatcher.modifiers)
+        }
+    }
+
+    function follow(x, y, modifiers) {
+        if (area.mode === "envelope" || area.mode === "enveloping") return area.followEnvelope(x, y)
+        if (area.mode === "press" && Math.abs(x - area.pressX) < Qt.styleHints.startDragDistance) return
+        let t = area.timeAtX(x)
+        if (area.mode === "press") {
+            if (area.gesture.spacerArmed) {
+                area.mode = area.view.startDrag("spacer", null, "", modifiers, area.anchorTime, area) ? "spacer" : ""
+            } else {
+                area.mode = "range"
+                // One undo step for the whole drag, as marks dragged on the ruler make.
+                area.view.manager.journal.beginGesture(i18nc("@action:undo", "Mark the In and Out Points"))
+                if (area.view.selection.refs.length) area.view.selection.clear()
+            }
+        }
+        if (area.mode === "spacer") return area.view.dragTo(t, modifiers)
+        if (area.mode !== "range") return
+        let here = area.view.sourceAt(y) || area.anchorSource
+        area.view.setSelection(area.anchorTime, area.view.snap(t, modifiers), area.view.sourcesBetween(area.anchorSource, here))
+    }
+    function finish() {
+        if (area.mode === "range") area.view.manager.journal.endGesture()
+        area.mode = ""
+    }
+    // Escape puts a spacer drag, or an envelope's, down unwritten.
+    function abandon() {
+        const was = area.mode
+        area.mode = ""
+        if (was === "enveloping") {
+            area.gesture.envelopeDrag = null
+            area.view.dragHolder = null
+        } else area.view.endDrag(false)
+    }
+
+    onPressed: (mouse) => {
+        if (!area.inTimeArea(mouse.x)) { mouse.accepted = false; return }
+        // Out of whatever text field had the keys: they are the editor's now.
+        area.view.keys.forceActiveFocus()
+        let t = area.timeAtX(mouse.x)
+        let piece = area.pieceAt(mouse.x, mouse.y)
+        let source = area.view.sourceAt(mouse.y)
+        area.pressInSelection = area.view.inSelection(source) && t >= area.view.selectionStart && t <= area.view.selectionEnd
+        const found = area.envelopeAt(mouse.x, mouse.y)
+        if (found) {
+            const ref = found.block.segment.ref
+            if (mouse.button === Qt.RightButton) {
+                // On a volume point, or a line with points: their menu.
+                if (!area.view.selection.isSelected(ref)) area.view.selection.select([ref], false, !!(mouse.modifiers & Qt.AltModifier))
+                if (area.envelopeCall(found, mouse.x, mouse.y, (env, p) => env.openMenu(found.handle, p.x, p.y))) return
+            } else {
+                area.view.pickPiece(ref, mouse.modifiers)
+                area.pressEnvelope = found
+                area.anchorTime = t
+                area.pressX = mouse.x
+                area.pressY = mouse.y
+                area.mode = "envelope"
+                return
+            }
+        }
+        if (mouse.button === Qt.RightButton) {
+            // Inside the stretch selected, its menu; on a piece, the piece's, picked as a right-click on a clip picks it.
+            if (area.pressInSelection || !piece) return area.view.openMenu(null, t)
+            if (!area.view.selection.isSelected(piece.ref)) area.view.selection.select([piece.ref], false, !!(mouse.modifiers & Qt.AltModifier))
+            return area.view.openMenu(area.view.tracks.clipFor(piece.ref), t)
+        }
+        area.anchorTime = area.view.snap(t, mouse.modifiers)
+        area.anchorSource = source
+        area.pressX = mouse.x
+        area.pieceSelected = false
+        area.mode = ""
+        if (area.gesture.razorArmed) {
+            if (piece) area.view.commands.cutClipAt(piece.ref, area.view.timelineEdits.cutTime(t, area.view.clock.snapsNow(mouse.modifiers)), !!(mouse.modifiers & Qt.AltModifier))
+            return
+        }
+        area.mode = "press"
+        // Shift-click on a selection moves whichever edge is nearer.
+        if (!area.gesture.spacerArmed && (mouse.modifiers & Qt.ShiftModifier) && area.view.hasSelection && !piece) {
+            let s = area.view.selectionStart, e = area.view.selectionEnd
+            area.anchorTime = Math.abs(area.anchorTime - s) < Math.abs(area.anchorTime - e) ? e : s
+            area.anchorSource = area.view.selectionSources[0] ?? source
+            area.pressX = -Infinity
+            area.follow(mouse.x, mouse.y, mouse.modifiers)
+        }
+    }
+    onPositionChanged: (mouse) => {
+        if (!pressed || area.mode === "") return
+        if (area.mode === "envelope" || area.mode === "enveloping") return area.follow(mouse.x, mouse.y, mouse.modifiers)
+        let margin = Kirigami.Units.gridUnit * 1.5, right = area.width - margin
+        edgeScroll.speed = mouse.x < area.view.gutterWidth + margin ? -8 : mouse.x > right ? 8 : 0
+        area.follow(mouse.x, mouse.y, mouse.modifiers)
+    }
+    onReleased: (mouse) => {
+        edgeScroll.speed = 0
+        if (mouse.button !== Qt.LeftButton) return
+        const was = area.mode
+        area.finish()
+        if (was === "spacer") return area.view.endDrag(true)
+        if (was === "enveloping") {
+            const d = area.gesture.envelopeDrag
+            area.gesture.envelopeDrag = null
+            area.view.dragHolder = null
+            if (d) area.pressEnvelope.block.envelope.commit(d)
+            return
+        }
+        // The release that ends a double-click keeps the piece it selected.
+        if (was !== "press" || area.pieceSelected) return
+        let piece = area.pieceAt(mouse.x, mouse.y)
+        // A click picks the piece under it, as on the timeline; off any, it lets go and seeks there.
+        if (piece) {
+            area.view.pickPiece(piece.ref, mouse.modifiers)
+        } else if (!(mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier))) {
+            area.view.clearSelection()
+            area.view.selection.clear()
+            area.view.seekTo(area.anchorTime)
+        }
+    }
+    onCanceled: {
+        edgeScroll.speed = 0
+        if (area.mode === "spacer") area.view.endDrag(false)
+        if (area.mode === "enveloping") area.abandon()
+        area.finish()
+    }
+    onDoubleClicked: (mouse) => {
+        // On a piece's volume line, a point added; on a point, taken away. A
+        // line with no level, fade or point set yet, which the first click
+        // showed by picking the piece, leaves the double-click to the piece.
+        const found = area.envelopeAt(mouse.x, mouse.y)
+        if (found && !(found.handle === "level" && !found.block.envelope.shaped)) {
+            area.envelopeCall(found, mouse.x, mouse.y, (env, p) => env.doubleClick(found.handle, p.x, p.y))
+            area.pieceSelected = true
+            return
+        }
+        if (area.gesture.activeTool !== "" || !area.inTimeArea(mouse.x)) return
+        let piece = area.pieceAt(mouse.x, mouse.y)
+        if (!piece) return
+        // Its stretch, on its lane: the marks round it.
+        area.view.setSelection(piece.start, piece.start + piece.duration, [piece.source])
+        area.pieceSelected = true
+    }
+
+    // Where the razor would cut, over the lane it would cut.
+    Rectangle {
+        parent: area.parent
+        z: 5
+        readonly property var lane: area.pointerInside && area.gesture.razorArmed ? area.view.laneAt(area.pointer.y) : null
+        visible: !!lane && area.inTimeArea(area.pointer.x)
+        x: Math.round(area.view.gutterWidth + area.axis.viewXOf(area.view.timelineEdits.cutTime(area.timeAtX(area.pointer.x), area.view.clock.snapsNow(Studio.ModifierWatcher.modifiers))))
+        y: lane ? lane.y + area.view.labelHeight : 0
+        width: 1
+        height: lane ? lane.height - area.view.labelHeight : 0
+        color: Kirigami.Theme.negativeTextColor
+        opacity: 0.8
+    }
+
+    // The gap a spacer drag opens, or the stretch it closes, over the lanes.
+    Rectangle {
+        parent: area.parent
+        z: 5
+        readonly property real from: area.gesture.pendingFrom
+        readonly property real shift: area.gesture.pendingShift
+        visible: area.mode === "spacer" && from >= 0 && shift !== 0
+        x: area.view.gutterWidth + area.axis.viewXOf(Math.min(from, from + shift))
+        width: Math.abs(shift) * area.axis.timeScale
+        height: area.height
+        color: Qt.alpha(shift > 0 ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor, 0.15)
+        border.width: 1
+        border.color: shift > 0 ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor
+    }
+}

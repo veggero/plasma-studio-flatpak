@@ -1,0 +1,80 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A node drag's chip once let go: it settles into the place that took it,
+// or, taken by nothing, flies back to `home` and melts into the button it
+// came from. Made by Motion, so it outlives that button; it removes itself.
+Item {
+    id: landing
+
+    property string component
+    property string text
+    property bool accepted: false
+    // Where the chip rests when it is back, in its parent's coordinates.
+    property point home
+    // The NodeDragSource it left, told when the chip is back.
+    property Item source: null
+
+    width: chip.implicitWidth
+    height: chip.implicitHeight
+    z: 100000
+
+    Studio.NodeDragChip {
+        id: chip
+        component: landing.component
+        text: landing.text
+        overTarget: landing.accepted
+    }
+
+    function back() {
+        if (landing.source) landing.source.flying = null
+    }
+
+    Component.onCompleted: (landing.accepted ? settle : goHome).start()
+
+    // Set down: it sinks a little and is gone.
+    ParallelAnimation {
+        id: settle
+        NumberAnimation {
+            target: landing; property: "scale"; to: 0.85
+            duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: landing; property: "opacity"; to: 0
+            duration: Kirigami.Units.longDuration; easing.type: Easing.InCubic
+        }
+        onFinished: landing.destroy()
+    }
+
+    // Home with a little overshoot, then it hands back to the button.
+    SequentialAnimation {
+        id: goHome
+        ParallelAnimation {
+            NumberAnimation {
+                target: landing; property: "x"; to: landing.home.x
+                duration: Kirigami.Units.veryLongDuration * 0.75; easing.type: Easing.OutBack; easing.overshoot: 1.1
+            }
+            NumberAnimation {
+                target: landing; property: "y"; to: landing.home.y
+                duration: Kirigami.Units.veryLongDuration * 0.75; easing.type: Easing.OutBack; easing.overshoot: 1.1
+            }
+        }
+        ScriptAction { script: landing.back() }
+        ParallelAnimation {
+            NumberAnimation {
+                target: landing; property: "opacity"; to: 0
+                duration: Kirigami.Units.shortDuration; easing.type: Easing.InCubic
+            }
+            NumberAnimation {
+                target: landing; property: "scale"; to: 0.9
+                duration: Kirigami.Units.shortDuration; easing.type: Easing.InCubic
+            }
+        }
+        onFinished: landing.destroy()
+    }
+}

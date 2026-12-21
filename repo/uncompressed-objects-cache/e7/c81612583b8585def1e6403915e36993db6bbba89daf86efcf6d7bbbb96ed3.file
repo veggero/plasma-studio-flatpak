@@ -1,0 +1,172 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The earlier versions of the open project, newest first: one kept by each
+// save, and those kept under a name from here. Restoring one puts it in the
+// window unsaved, the project's file as it was until saved over; unsaved
+// work is kept as a version first, so nothing is lost either way. Given an
+// `opener`, they are another project's, one not open here (one that would
+// not open): a version restored opens through it, in that project's place.
+Kirigami.Dialog {
+    id: root
+
+    required property var manager
+    required property var session
+    // The project whose versions are listed, and what opens one of a project
+    // that is not the open one: (version file) => whether it opened.
+    property url project: root.session ? root.session.file : ""
+    property var opener: null
+
+    parent: Overlay.overlay
+    title: i18n("Versions of %1", root.opener ? (root.session?.recents.titleOf(root.project) ?? "") : (root.session?.name ?? ""))
+    preferredWidth: Kirigami.Units.gridUnit * 26
+    standardButtons: Kirigami.Dialog.NoButton
+    padding: 0
+
+    // [{ file, when, name }], read again as the dialog opens and after each change.
+    property var versions: []
+    function refresh() { root.versions = Studio.ProjectVersions.versionsOf(root.project) }
+    onOpened: { nameField.text = ""; root.refresh() }
+
+    // "Today 14:32", "Yesterday 09:05", or the date with the time; with the
+    // seconds when another version was kept in the same minute.
+    function whenText(ms) {
+        const at = new Date(ms), today = new Date()
+        const minute = Math.floor(ms / 60000)
+        const seconds = root.versions.some(v => v.when !== ms && Math.floor(v.when / 60000) === minute)
+        const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate())
+                                 - new Date(at.getFullYear(), at.getMonth(), at.getDate())) / 86400000)
+        const format = Qt.locale().timeFormat(Locale.ShortFormat)
+        const time = at.toLocaleTimeString(Qt.locale(), seconds ? format.replace("mm", "mm:ss") : format)
+        if (days === 0) return i18nc("a version's time, today", "Today %1", time)
+        if (days === 1) return i18nc("a version's time, yesterday", "Yesterday %1", time)
+        return at.toLocaleDateString(Qt.locale(), Locale.ShortFormat) + " " + time
+    }
+
+    function restore(version) {
+        if (root.opener) {
+            root.close()
+            if (!root.opener(version.file)) return
+        } else if (!root.session.restoreVersion(version.file)) return
+        root.close()
+        Studio.AppNotifier.info(i18n("Restored the version of %1", root.whenText(version.when)),
+                                i18n("Save to keep it. The project's file is as it was until then."))
+    }
+    function keep() {
+        if (Studio.ProjectVersions.keep(root.manager, root.project, nameField.text).toString() === "") {
+            Studio.AppNotifier.error(i18n("Could not keep a version"), i18n("The versions folder could not be written."))
+            return
+        }
+        nameField.text = ""
+        root.refresh()
+    }
+
+    ColumnLayout {
+        spacing: 0
+
+        ListView {
+            id: list
+            objectName: "versionList"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.preferredHeight: Kirigami.Units.gridUnit * 18
+            clip: true
+            model: root.versions
+            ScrollBar.vertical: ScrollBar {}
+
+            delegate: ItemDelegate {
+                id: row
+                required property var modelData
+                required property int index
+                objectName: "version" + index
+                width: ListView.view.width
+                onDoubleClicked: root.restore(row.modelData)
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.smallSpacing
+                    Kirigami.Icon {
+                        source: row.modelData.name !== "" ? "bookmarks" : "document-save"
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+                    }
+                    ColumnLayout {
+                        spacing: 0
+                        Layout.fillWidth: true
+                        Label {
+                            Layout.fillWidth: true
+                            text: row.modelData.name !== "" ? row.modelData.name : root.whenText(row.modelData.when)
+                            objectName: "versionTitle"
+                            // A name as it was typed: "<b>" and "&amp;" in it are not markup.
+                            textFormat: Text.PlainText
+                            font.bold: row.modelData.name !== ""
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: row.modelData.name !== "" ? root.whenText(row.modelData.when)
+                                                            : i18nc("a version a save kept", "Before a save")
+                            font: Kirigami.Theme.smallFont
+                            opacity: 0.7
+                            elide: Text.ElideRight
+                        }
+                    }
+                    Button {
+                        objectName: "restoreVersion"
+                        text: i18n("Restore")
+                        icon.name: "document-revert"
+                        onClicked: root.restore(row.modelData)
+                    }
+                    ToolButton {
+                        objectName: "deleteVersion"
+                        icon.name: "edit-delete"
+                        text: i18n("Delete this version")
+                        display: AbstractButton.IconOnly
+                        ToolTip.visible: hovered
+                        ToolTip.text: text
+                        onClicked: { Studio.ProjectVersions.remove(row.modelData.file); root.refresh() }
+                    }
+                }
+            }
+
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.gridUnit * 4
+                visible: list.count === 0
+                icon.name: "view-history"
+                text: i18n("No earlier versions yet")
+                explanation: root.opener ? i18n("Each save keeps the project as it was before it here.")
+                                         : i18n("Each save keeps the project as it was before it here. You can also keep the project as it is now, under a name.")
+            }
+        }
+
+        // What is open here is not that project, so it is not kept as one of its versions.
+        Kirigami.Separator { Layout.fillWidth: true; visible: !root.opener }
+
+        RowLayout {
+            visible: !root.opener
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
+            TextField {
+                id: nameField
+                objectName: "versionName"
+                Layout.fillWidth: true
+                placeholderText: i18n("Name for the project as it is now")
+                onAccepted: if (Studio.ProjectVersions.nameFor(text) !== "") root.keep()
+            }
+            Button {
+                objectName: "keepVersion"
+                text: i18n("Keep as a Version")
+                icon.name: "bookmark-new"
+                enabled: Studio.ProjectVersions.nameFor(nameField.text) !== ""
+                onClicked: root.keep()
+            }
+        }
+    }
+}

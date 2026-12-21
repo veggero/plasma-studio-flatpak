@@ -1,0 +1,340 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Export Sink
+ * @description Base for the nodes that encode their target - to a file as it plays, to a file offline, or to a streaming server - holding the encoder settings and the latching switch that runs the encoder.
+ * @typedef {InheritElement} ExportSink
+ * @param {Element2D} target - Target
+ * @param {Element2D} sound - Sound
+ * @internal {string} exportPath - File
+ * @internal {string} quality - Quality
+ * @internal {string} videoCodec - Video codec
+ * @internal {string} outputDepth - Output depth
+ * @internal {string} transfer - Dynamic range
+ * @internal {string} audioDepth - Audio depth
+ * @internal {string} fileFormat - File format
+ * @internal {number} fps - Frame rate
+ * @unit fps fps
+ * @internal {bool} matchSourceFps - Frame rate of the source
+ * @internal {bool} hwAccel - Hardware encoder
+ * @internal {string} hardwareEncoder - GPU encoder
+ * @internal {string} audioCodec - Audio codec
+ * @internal {number} audioBitrate - Audio bit rate
+ * @internal {number} loudness - Loudness
+ * @internal {number} truePeak - True peak
+ * @internal {number} audioSampleRate - Sample rate
+ * @internal {number} audioChannels - Channels
+ * @internal {bool} sizeLinked - Size from the target
+ * @internal {number} sizeCap - Largest short side
+ * @internal {bool} sizeUpscale - Smaller scaled up
+ * @internal {number} outputWidth - Output width
+ * @internal {number} outputHeight - Output height
+ */
+import QtQuick
+import Studio as Studio
+
+// Base of Record, Render and Stream: the target's renderSource through a live
+// ShaderEffectSource into a RecordingHelper.
+Studio.InheritElement {
+    id: root
+
+    renderSource: target?.outputSource ?? null
+
+    // The file's sound: what Sound brings when it is linked, in place of the
+    // target's own, else the target's own. Never the two summed: sounds add
+    // up among a page's layers or in an Audio Mixer, which set their levels
+    // and limit their peaks before the file gets them.
+    property Item sound
+    readonly property Item soundSource: root.sound ?? root.target
+    audioPart: Studio.MiniAudioNode {
+        effectName: "audiomixer"
+        targets: root.soundSource?.audioPart ? [root.soundSource.audioPart] : []
+    }
+    // The names of what a sound part plays - files, devices - each once, as
+    // it is wired now: read in a binding, it follows the wiring under it.
+    function sourcesHeard(part, names, depth) {
+        names = names ?? []
+        if (!part || (depth ?? 0) > 64) return names
+        // A live input that is off is still its device: a take turns it on.
+        // A camera whose sound is off has none.
+        const liveInput = typeof part.element?.active === "boolean" && part.element.audioPart === part
+                          && part.element.captureAudio !== false
+        if (part.effectName === "source" || part.effectName === "capture" || liveInput) {
+            const name = part.element?.name ?? ""
+            if (name !== "" && !names.includes(name)) names.push(name)
+        }
+        for (const t of part.targets) root.sourcesHeard(t, names, (depth ?? 0) + 1)
+        return names
+    }
+    // Said under the Sound row: where the file's sound comes from.
+    readonly property string soundNote: {
+        if (!root.target) return ""
+        if (root.sound && root.sound !== root.target)
+            return root.target.audioPart ? i18n("%1 is the file's only sound, in place of %2's own.", root.sound.name, root.targetName)
+                                         : i18n("The file's sound is %1.", root.sound.name)
+        const heard = root.sourcesHeard(root.target.audioPart)
+        if (heard.length === 0) return i18n("%1 has no sound. Link one here to give the file a sound.", root.targetName)
+        if (heard.length === 1 && heard[0] === root.targetName) return i18n("The file has %1's own sound. A sound linked here takes its place.", root.targetName)
+        return i18n("The file has %1's own sound: %2. A sound linked here takes its place.", root.targetName, heard.join(", "))
+    }
+    readonly property var settingNotes: ({
+        sound: root.soundNote,
+        color: root.transferValue === 0 ? ""
+            : i18n("Values past white are written as HDR highlights, white itself at 203 nits; the preview shows them clipped. An HDR clip keeps its highlights through a Color Space from Rec. 2100 with Highlights set to Keep.")
+    })
+    // What the Sound row says with nothing linked: the file still has the
+    // target's sound. Longest first; a narrow row drops the count.
+    readonly property var settingUnlinked: {
+        const heard = root.target ? root.sourcesHeard(root.target.audioPart) : []
+        if (heard.length === 0) return { sound: "" }
+        const name = root.targetName
+        return { sound: [i18ncp("@info the file's sound when none is linked", "From %2 (%1 source)",
+                                "From %2 (%1 sources)", heard.length, name),
+                         i18nc("@info the file's sound when none is linked, short", "From %1", name)] }
+    }
+    // A lane's Group goes by the lane's name, as everywhere else.
+    readonly property string targetName: root.target ? (root.target._laneName || root.target.name) : ""
+    // It runs on the target's clock, which an encoder drives.
+    function pushSound() {
+        if (!root.sound || root.sound === root.target) return
+        const clock = root.target ?? root
+        root.sound.playing = clock.playing
+        root.sound.speed = clock.speed
+        root.sound.timestamp = clock.timestamp
+    }
+    onSoundChanged: pushSound()
+    onTimestampChanged: pushSound()
+    onPlayingChanged: pushSound()
+    Connections {
+        target: root.sound ? root.target : null
+        function onTimestampChanged() { root.pushSound() }
+        function onPlayingChanged() { root.pushSound() }
+        function onSpeedChanged() { root.pushSound() }
+    }
+    // It reads its target beside the chain, and while it encodes, its helper
+    // drives the target's time itself: a span changing under it (a clip moved
+    // past the end) must not hand the target this node's own idle time.
+    followsTimeMap: false
+
+    // The file written; Render reads {project}, {date}, {time}, {preset} and {n} in it.
+    property string exportPath: ""
+    // "Low", "Normal", "High" or "Very high".
+    property string quality: "High"
+    property string videoCodec: "h264"
+    property string outputDepth: "8-bit"
+    readonly property int outputBitDepthValue: root.outputDepth.startsWith("10") || root.videoCodec === "prores" ? 10 : 8
+    // The file's dynamic range: "SDR", or HDR as Rec. 2100 "PQ" or "HLG",
+    // which only a 10-bit file carries (HdrSignal::Transfer).
+    property string transfer: "SDR"
+    readonly property int transferValue: root.outputBitDepthValue < 10 ? 0 : root.transfer === "PQ" ? 1 : root.transfer === "HLG" ? 2 : 0
+    // The sample depth of PCM and FLAC: "16-bit", "24-bit" or "32-bit float".
+    property string audioDepth: "16-bit"
+    readonly property int audioBitDepthValue: parseInt(root.audioDepth)
+    property string fileFormat: "mp4"
+    property real fps: 60
+    // Whether frames are written at the target's own rate, its fastest clip's;
+    // `fps` stands in where it has none.
+    property bool matchSourceFps: false
+    // The rate frames are written at.
+    readonly property real encodeFps: Studio.ExportFormats.encodeRate(root.matchSourceFps ? root.frameRate : 0, root.fps,
+                                                                      Studio.ExportFormats.codecFamily(root.videoCodec, root.outputDepth))
+    property bool hwAccel: true
+    // The GPU encoder tried first, "vaapi" or "nvenc"; "" picks the best one.
+    property string hardwareEncoder: ""
+
+    // "aac", "opus", "mp3", "flac" or "pcm"; a sound-only format names its own.
+    property string audioCodec: "aac"
+    // Of a lossy audio codec, in kb/s.
+    property real audioBitrate: 192
+    // Integrated loudness to normalise to, in LUFS; 0 leaves the level alone.
+    property real loudness: 0
+    // The true peak a normalised sound is held under, in dBTP.
+    property real truePeak: -1
+    // What the sound is written at: Hz, and 1 (mono) or 2 channels.
+    property real audioSampleRate: 48000
+    property int audioChannels: 2
+
+    // Whether the picture is encoded at the target's own size, or at outputWidth x outputHeight.
+    property bool sizeLinked: true
+    property real outputWidth: 0
+    property real outputHeight: 0
+    // The short side the target's own size is scaled down to fit, in pixels; 0 for any.
+    property real sizeCap: 0
+    // A smaller target scaled up to that short side too, in its own shape: a 4K file of a vertical page is vertical.
+    property bool sizeUpscale: false
+    readonly property real linkedScale: {
+        const shortSide = Math.min(root.target?.width ?? 0, root.target?.height ?? 0)
+        return root.sizeCap > 0 && shortSide > 0 && (shortSide > root.sizeCap || root.sizeUpscale) ? root.sizeCap / shortSide : 1
+    }
+    // The size frames are encoded at: even, as the encoder writes them, its colour taking pixels two by two.
+    readonly property int encodeWidth: root.evenSize(root.sizeLinked || root.outputWidth <= 0 ? (root.target?.width ?? 0) * root.linkedScale : root.outputWidth)
+    readonly property int encodeHeight: root.evenSize(root.sizeLinked || root.outputHeight <= 0 ? (root.target?.height ?? 0) * root.linkedScale : root.outputHeight)
+    function evenSize(pixels) {
+        const whole = Math.round(pixels)
+        return whole > 0 ? Math.max(2, whole - whole % 2) : 0
+    }
+
+    // What the file holds: no picture for a sound-only format.
+    readonly property bool audioOnly: Studio.ExportFormats.soundOnly(root.fileFormat)
+
+    // Rate control handed to the encoder: a bit rate in kb/s when above 0,
+    // constant or an average, else the constant quality the quality level
+    // stands for; and seconds between keyframes, 0 for the encoder's choice.
+    property real bitrate: 0
+    property bool variableBitrate: false
+    property real keyframeInterval: 0
+    // The stretch of the target encoded, in ms; an end below 0 is its end.
+    property real rangeStart: 0
+    property real rangeEnd: -1
+
+    // Whether the encoder follows the clock or drives `positionItem` as fast
+    // as it can. `activity` names the run in notifications.
+    property bool liveMode: true
+    property string activity: "recording"
+    property QtObject positionItem: null
+
+    // Whether stopping means abandoning the file rather than closing it.
+    property bool stopCancels: false
+
+    readonly property var qualityValues: ({ "Low": "low", "Normal": "normal", "Very high": "very_high" })
+    readonly property string qualityValue: root.qualityValues[root.quality] ?? "high"
+
+    readonly property alias helper: helper
+    // This node's settings in words, as the rows and the node's subtitle show them.
+    readonly property alias settingsSummary: settingsSummary
+    Studio.ExportSummary {
+        id: settingsSummary
+        node: root
+    }
+
+    // What the node is doing, not one of its settings: a document never holds
+    // it, and opening one starts nothing. Written into a file (a Render's
+    // `rendering: true`) it would reach the node while it is still being made,
+    // before its encoder has a picture to read, and start a run that can only
+    // fail; it is put back off once the node is made, and said so.
+    property bool running: false
+    property bool _made: false
+    // Whether it is running as the clock plays - a recording, a stream - and for how long, in ms.
+    readonly property bool onAir: root.running && root.liveMode
+    readonly property real elapsed: helper.elapsed
+    Component.onCompleted: {
+        root._made = true
+        if (!root.running) return
+        root.running = false
+        // Once the document has named it, under the name the subclass gives `running`.
+        const asked = ({ "render": "rendering", "stream": "live", "recording": "recording" })[root.activity] ?? "running"
+        Qt.callLater(() => helper.startIgnored(root.name, asked))
+    }
+
+    onRunningChanged: {
+        if (!root._made) return
+        if (!root.running) {
+            if (root.stopCancels) helper.cancel()
+            else helper.stop()
+            return
+        }
+        // Going live asks for the captures the picture shows, and those of a sound linked here.
+        if (root.liveMode) Studio.LiveInputs.startShownBy(root.target)
+        if (root.liveMode && root.sound && root.sound !== root.target) Studio.LiveInputs.startShownBy(root.sound)
+        if (!root.start()) root.running = false
+    }
+
+    // What start() checks beyond the target; a subclass names what is missing.
+    function destinationProblem() {
+        return root.exportPath === "" ? "No file is set. Choose where to write in this node's settings, then start again." : ""
+    }
+
+    // The file or address actually written; a subclass may fill in a pattern.
+    function resolveDestination() { return root.exportPath }
+
+    // Whether it actually began; its helper says why not.
+    function start() {
+        const problem = !root.target ? "This node has nothing to encode. Connect the picture you want to capture to its target first."
+                                     : root.destinationProblem()
+        if (problem !== "") {
+            helper.notStarted(problem)
+            return false
+        }
+        helper.exportPath = root.resolveDestination()
+        helper.start()
+        // The first frame may be the time the target already reads: handed down
+        // whole, a node it shares takes it even where another consumer set its own.
+        if (helper.recording && !root.liveMode && root.positionItem && root.positionItem.retime) root.positionItem.retime()
+        return helper.recording
+    }
+
+    Studio.LayerSource {
+        id: captureSource
+        // Stop sampling before the recorder releases temporary scene parents.
+        // Otherwise a queued pass can grab a provider whose scene node is gone.
+        sourceItem: root.running ? root.renderSource : null
+        live: true
+        hideSource: false
+        width: sourceItem?.width ?? 0
+        height: sourceItem?.height ?? 0
+        sourceRect: root.captureRect
+        textureSize: root.captureRect.width > 0 ? Qt.size(root.encodeWidth, root.encodeHeight) : root.captureSize
+    }
+
+    // The target drawn at the output's pixel density, covering it: everything
+    // below sizes itself from this demand, so a 6K canvas rendered for a 4K
+    // file renders its whole chain at 4K rather than being scaled at the end.
+    readonly property real captureScale: {
+        const w = root.renderSource?.width ?? 0, h = root.renderSource?.height ?? 0
+        return w > 0 && h > 0 ? Math.max(root.encodeWidth / w, root.encodeHeight / h) : 1
+    }
+    readonly property size captureSize: Qt.size(Math.round((root.renderSource?.width ?? 0) * root.captureScale),
+                                                Math.round((root.renderSource?.height ?? 0) * root.captureScale))
+    // An output of another shape takes the middle of the target that covers it,
+    // rather than the whole target squeezed into it; empty for the whole.
+    readonly property rect captureRect: {
+        const w = root.renderSource?.width ?? 0, h = root.renderSource?.height ?? 0
+        if (w <= 0 || h <= 0 || root.encodeWidth <= 0 || root.encodeHeight <= 0) return Qt.rect(0, 0, 0, 0)
+        // Within the rounding to even pixels, it is the same shape.
+        if (Math.abs(root.captureSize.width - root.encodeWidth) <= 2 && Math.abs(root.captureSize.height - root.encodeHeight) <= 2)
+            return Qt.rect(0, 0, 0, 0)
+        const cw = root.encodeWidth / root.captureScale, ch = root.encodeHeight / root.captureScale
+        return Qt.rect((w - cw) / 2, (h - ch) / 2, cw, ch)
+    }
+    // Asked of what it shows while running, beside any other sink's.
+    Studio.RenderDemand {
+        target: root.running ? root.renderSource : null
+        size: root.captureSize
+    }
+
+    Studio.RecordingHelper {
+        id: helper
+        target: captureSource
+        positionItem: root.positionItem
+        quality: root.qualityValue
+        videoCodec: root.videoCodec
+        outputBitDepth: root.outputBitDepthValue
+        transfer: root.transferValue
+        sourceBitDepth: root.target?.bitDepth ?? 8
+        audioBitDepth: root.audioBitDepthValue
+        fileFormat: root.fileFormat
+        fps: root.encodeFps
+        hwAccel: root.hwAccel
+        hardwareEncoder: root.hardwareEncoder
+        liveMode: root.liveMode
+        activity: root.activity
+        bitRate: Math.round(root.bitrate * 1000)
+        variableBitRate: root.variableBitrate
+        constantQuality: root.bitrate > 0 ? -1 : Studio.ExportFormats.constantQuality(root.quality, root.videoCodec, root.outputDepth)
+        keyframeInterval: root.keyframeInterval
+        outputWidth: root.sizeLinked && root.linkedScale === 1 ? 0 : root.encodeWidth
+        outputHeight: root.sizeLinked && root.linkedScale === 1 ? 0 : root.encodeHeight
+        includeVideo: !root.audioOnly
+        audioCodec: Studio.ExportFormats.audioCodecOf(root.fileFormat, root.audioCodec)
+        audioBitRate: Math.round(root.audioBitrate * 1000)
+        audioSampleRate: Math.round(root.audioSampleRate)
+        audioChannels: root.audioChannels
+        loudnessTarget: root.loudness
+        truePeakCeiling: root.truePeak
+        rangeStart: root.rangeStart
+        rangeEnd: root.rangeEnd
+        audioNode: !root.soundSource?.audioPart ? null : root.sound ? root.audioPart : root.target.audioPart
+        onRecordingChanged: root.running = helper.recording
+    }
+}

@@ -1,0 +1,15 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Screen
+ * @description One screen of an interactive app.
+ * @typedef {Group} Screen
+ * @hide passThrough
+ */
+import QtQuick
+import Studio
+
+Group {
+    name: "Screen"
+}

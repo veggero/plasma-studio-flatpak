@@ -1,0 +1,242 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The rectangle the composition is drawn in, and what a press in it means:
+// the render chain, the hit test behind every click, and the marquee a drag
+// on empty canvas leaves. Overlays are declared into it from outside.
+Item {
+    id: canvas
+
+    required property var manager
+    required property var node
+    // The top of the zoom/pan chain rendering the node.
+    required property Item renderTarget
+    required property PreviewCamera camera
+    // The held window the chain covers, from PlaybackView.
+    property var held: null
+    required property CanvasSpace space
+    required property PreviewHitTest hitTest
+    required property RubberBand band
+    required property rect pageRect
+    property bool pageVisible: false
+    // An armed create tool sits above this and owns the input.
+    property string activeTool: ""
+    // Whether playing starts over at the end, and over which { from, to } of the node's clock; null for all of it.
+    property bool loop: false
+    property var loopRange: null
+
+    signal picked(var target, int button, int modifiers)
+    signal doubleTapped(var target)
+
+    readonly property alias controller: previewController
+
+    visible: !!node
+    width: node ? parent.width : 0
+    height: node ? parent.height : 0
+
+    // The chain renders the held window into the controller, parked offscreen;
+    // what is on screen is a sourceRect into it, so a pan can never catch a
+    // texture one frame behind its mapping.
+    Item {
+        x: -100000
+        y: -100000
+
+        Studio.PlaybackController {
+            id: previewController
+            target: canvas.renderTarget
+            loop: canvas.loop
+            loopFrom: canvas.loopRange ? canvas.loopRange.from : 0
+            loopTo: canvas.loopRange ? canvas.loopRange.to : 0
+            speed: Studio.Shuttle.speed
+            reverse: Studio.Shuttle.reverse
+            // In device pixels, capped since every FBO below scales with its
+            // square, and grown by the held window's boost so a pan never softens.
+            // Every layer and decoder below sizes itself from this.
+            readonly property real screenDensity: Math.min(2, Screen.devicePixelRatio || 1)
+            textureWidth: canvas.width * screenDensity * (canvas.held ? canvas.held.boost : 1)
+            textureHeight: canvas.height * screenDensity * (canvas.held ? canvas.held.boost : 1)
+        }
+    }
+
+    // Footage just come on show whose decoder has no picture yet - a clip
+    // scrubbed or sought into, reopened, cut to before it was ready - would
+    // draw as nothing, a black flash of up to a second at 6K. The picture
+    // on screen stays up meanwhile, for as long as is still a wait rather
+    // than a hang.
+    // Nothing is held before the node has once had all its pictures: there
+    // is no picture of it on screen yet to keep.
+    readonly property bool awaitingPicture: !!node && node.pictureReady === false
+    property bool holdExpired: false
+    property bool everReady: false
+    // Read off the node itself: the binding above may not have caught up yet,
+    // and a node just put on show in place of another - the page, as the
+    // effect on it is deleted - held the old picture a second and a half.
+    onNodeChanged: everReady = !(!!node && node.pictureReady === false)
+    onAwaitingPictureChanged: {
+        holdExpired = false
+        if (!awaitingPicture) everReady = true
+        if (awaitingPicture) holdLimit.restart()
+        else holdLimit.stop()
+    }
+    Timer {
+        id: holdLimit
+        interval: 1500
+        onTriggered: canvas.holdExpired = true
+    }
+
+    ShaderEffectSource {
+        id: viewWindow
+        anchors.fill: parent
+        sourceItem: previewController
+        live: !canvas.awaitingPicture || canvas.holdExpired || !canvas.everReady
+        textureSize: Qt.size(Math.max(1, Math.ceil(width * previewController.screenDensity)), Math.max(1, Math.ceil(height * previewController.screenDensity)))
+        // Chain-surface units per page unit, per axis: the two differ while the held window's aspect is not the container's.
+        readonly property real csX: canvas.held && canvas.held.hw > 0 ? previewController.width / canvas.held.hw : 0
+        readonly property real csY: canvas.held && canvas.held.hh > 0 ? previewController.height / canvas.held.hh : 0
+        sourceRect: csX > 0 && csY > 0 && canvas.camera && canvas.camera.viewCropWidth > 0
+            ? Qt.rect((canvas.camera.panX - canvas.held.hx) * csX, (canvas.camera.panY - canvas.held.hy) * csY, canvas.camera.viewCropWidth * csX, canvas.camera.viewCropHeight * csY)
+            : Qt.rect(0, 0, 0, 0)
+    }
+
+    // Zero-based, node-local coordinates, through the preview's own hit test.
+    function targetAt(x, y) {
+        return canvas.hitTest.childAt(canvas.camera.panX + x / canvas.space.scaleX, canvas.camera.panY + y / canvas.space.scaleY)
+    }
+
+    // A MouseArea so Ctrl-click can be told apart; the editor's DragHandler above takes drags.
+    // The middle button drags the view, wherever it is pressed.
+    MouseArea {
+        objectName: "previewCanvasMouse"
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+        cursorShape: panFrom ? Qt.ClosedHandCursor : Qt.ArrowCursor
+        property bool bandCouldStart: false
+        // Where the last step of a middle-button drag left the pointer; null when none is under way.
+        property var panFrom: null
+
+        onPressed: (mouse) => {
+            if (mouse.button === Qt.MiddleButton) {
+                panFrom = Qt.point(mouse.x, mouse.y)
+                return
+            }
+            canvas.band.active = false
+            canvas.band.justFinished = false
+            bandCouldStart = false
+            if (mouse.button !== Qt.LeftButton || canvas.activeTool !== "") return
+            if (canvas.targetAt(mouse.x, mouse.y)) return
+            bandCouldStart = true
+            canvas.band.origin = Qt.point(mouse.x, mouse.y)
+            canvas.band.current = canvas.band.origin
+        }
+        onPositionChanged: (mouse) => {
+            if (panFrom) {
+                canvas.camera.panBy(panFrom.x - mouse.x, panFrom.y - mouse.y)
+                panFrom = Qt.point(mouse.x, mouse.y)
+                return
+            }
+            if (!bandCouldStart) return
+            canvas.band.current = Qt.point(mouse.x, mouse.y)
+            if (!canvas.band.active && Math.hypot(mouse.x - canvas.band.origin.x, mouse.y - canvas.band.origin.y) >= 4) canvas.band.active = true
+        }
+        onReleased: (mouse) => {
+            if (mouse.button === Qt.MiddleButton) {
+                panFrom = null
+                return
+            }
+            if (!bandCouldStart) return
+            bandCouldStart = false
+            if (!canvas.band.active) return
+            canvas.band.active = false
+            canvas.band.finish(!!(mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)))
+            canvas.band.justFinished = true
+        }
+        // The release that finished a band drag raises this too; its selection must stand.
+        onCanceled: panFrom = null
+        onClicked: (mouse) => {
+            if (mouse.button === Qt.MiddleButton) return
+            if (canvas.band.justFinished) { canvas.band.justFinished = false; return }
+            canvas.picked(canvas.targetAt(mouse.x, mouse.y), mouse.button, mouse.modifiers)
+        }
+        onDoubleClicked: (mouse) => { if (mouse.button !== Qt.MiddleButton) canvas.doubleTapped(canvas.targetAt(mouse.x, mouse.y)) }
+    }
+
+    // The camera pan rides a wheel rail: the node's box plus a screenful of
+    // air, in screen pixels. The rail leads a scroll, the camera leads a zoom.
+    Flickable {
+        id: panRail
+        anchors.fill: parent
+        interactive: false
+        readonly property real scaleX: canvas.camera.viewCropWidth > 0 ? width / canvas.camera.viewCropWidth : 0
+        readonly property real scaleY: canvas.camera.viewCropHeight > 0 ? height / canvas.camera.viewCropHeight : 0
+        readonly property real railWidth: width + (canvas.node ? canvas.node.width : 0) * scaleX
+        readonly property real railHeight: height + (canvas.node ? canvas.node.height : 0) * scaleY
+        boundsBehavior: Flickable.StopAtBounds
+        property bool following: false
+
+        function railX() { return canvas.camera.panX * scaleX + width / 2 }
+        function railY() { return canvas.camera.panY * scaleY + height / 2 }
+
+        // Half a pixel of slack, so the round trip through the scale cannot set the two mirrors chasing.
+        onContentXChanged: if (!following && scaleX > 0 && Math.abs(contentX - railX()) > 0.5) canvas.camera.panX = (contentX - width / 2) / scaleX
+        onContentYChanged: if (!following && scaleY > 0 && Math.abs(contentY - railY()) > 0.5) canvas.camera.panY = (contentY - height / 2) / scaleY
+
+        function follow() {
+            if (scaleX <= 0 || scaleY <= 0) return
+            following = true
+            // Changing the extent can clamp contentX/Y synchronously. That
+            // is part of following the camera, not a pan from the wheel.
+            contentWidth = railWidth
+            contentHeight = railHeight
+            contentX = Math.round(Math.max(0, Math.min(contentWidth - width, railX())))
+            contentY = Math.round(Math.max(0, Math.min(contentHeight - height, railY())))
+            following = false
+        }
+
+        onWidthChanged: follow()
+        onHeightChanged: follow()
+        onRailWidthChanged: follow()
+        onRailHeightChanged: follow()
+
+        Connections {
+            target: canvas.camera
+            function onPanXChanged() { panRail.follow() }
+            function onPanYChanged() { panRail.follow() }
+            function onViewCropWidthChanged() { panRail.follow() }
+            function onViewCropHeightChanged() { panRail.follow() }
+        }
+
+        Studio.ScrollGestures {
+            flickable: panRail
+            shiftPansSideways: true
+            onZoomRequested: (factor, x, y) => canvas.camera.zoomBy(factor, x, y)
+            onScrolled: canvas.camera.userFramed = true
+        }
+    }
+
+    Rectangle {
+        visible: canvas.band.active
+        x: canvas.band.screenRect.x
+        y: canvas.band.screenRect.y
+        width: canvas.band.screenRect.width
+        height: canvas.band.screenRect.height
+        color: Qt.alpha(palette.highlight, 0.15)
+        border.color: palette.highlight
+        border.width: 1
+    }
+
+    // The page's edge, for where page and desk are close in tone.
+    Rectangle {
+        visible: canvas.pageVisible
+        color: "transparent"
+        border.width: 1
+        border.color: Qt.rgba(0, 0, 0, 0.35)
+        x: canvas.pageRect.x
+        y: canvas.pageRect.y
+        width: canvas.pageRect.width
+        height: canvas.pageRect.height
+    }
+}

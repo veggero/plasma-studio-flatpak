@@ -1,0 +1,45 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// A lane's bottom edge, in the timeline and the audio editor alike: dragged,
+// `dragged` tells how far down the pointer has gone since the press, the whole
+// drag one undo step and nothing before the pointer has gone the drag
+// distance, so a click that wobbles resizes nothing; double-clicked, `reset` asks for the lane's own height
+// back. Taken before the lane's header, so neither moves nor renames the lane.
+MouseArea {
+    id: edge
+    objectName: "laneResize"
+
+    property var manager: null
+
+    signal started()
+    signal dragged(real dy)
+    signal reset()
+
+    height: 6
+    cursorShape: Qt.SizeVerCursor
+    preventStealing: true
+
+    // In the window's own coordinates: the edge moves with the lane it resizes.
+    property real startY: 0
+    UndoGesture {
+        manager: edge.manager
+        text: i18nc("@action:undo", "Resize Lane")
+        active: edge.pressed
+    }
+    onPressed: (mouse) => {
+        edge.startY = edge.mapToItem(null, 0, mouse.y).y
+        edge.moving = false
+        edge.started()
+    }
+    property bool moving: false
+    onPositionChanged: (mouse) => {
+        if (!edge.pressed) return
+        const dy = edge.mapToItem(null, 0, mouse.y).y - edge.startY
+        edge.moving = edge.moving || Math.abs(dy) >= Qt.styleHints.startDragDistance
+        if (edge.moving) edge.dragged(dy)
+    }
+    onDoubleClicked: edge.reset()
+}

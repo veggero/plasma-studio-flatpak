@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtQuick
+
+// The preview's path editor while one is open on a path: the sidebar's point
+// rows read the picked point from it and edit through it, so both views
+// share one working copy of the points.
+QtObject {
+    property Item editor: null
+}

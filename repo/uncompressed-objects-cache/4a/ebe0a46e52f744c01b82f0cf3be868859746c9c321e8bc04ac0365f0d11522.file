@@ -1,0 +1,194 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting filtercurve
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// An EQ's bands: the graph to drag them on, a button per band to pick one,
+// and its exact frequency, gain and Q underneath.
+ColumnLayout {
+    id: root
+
+    property Item sourceItem
+    property string propKey
+    property var propertyType
+    property var manager
+    // Other nodes edited together with sourceItem, which an edit sets to these bands.
+    property var peers: []
+    readonly property bool mixed: Studio.SettingRows.mixed([root.sourceItem, ...root.peers].filter(n => !!n).map(n => n[root.propKey]))
+
+    width: parent ? parent.width : 0
+    spacing: Kirigami.Units.smallSpacing * 1.5
+
+    Studio.FilterCurveModel {
+        id: curve
+        text: root.sourceItem && root.sourceItem[root.propKey] !== undefined ? String(root.sourceItem[root.propKey]) : ""
+    }
+
+    property int selected: 0
+    readonly property int current: Math.max(0, Math.min(root.selected, curve.count - 1))
+    readonly property var band: curve.bands[root.current] ?? null
+
+    function write(text) {
+        if (root.manager) root.manager.setNodesProperty([root.sourceItem, ...root.peers], root.propKey, text)
+        else if (root.sourceItem) root.sourceItem[root.propKey] = text
+    }
+    function edit(frequency, gain, q) { root.write(curve.withBand(root.current, frequency, gain, q)) }
+
+    property bool dragOpen: false
+    function endDrag() {
+        if (!root.dragOpen) return
+        root.dragOpen = false
+        root.manager.journal.endGesture()
+    }
+    Component.onDestruction: root.endDrag()
+
+    // Where the widest gap is on the log axis, for a band added with no place given.
+    function freeFrequency() {
+        let marks = [20].concat(curve.bands.map(b => b.frequency)).concat([20000]).sort((a, b) => a - b)
+        let best = 1000, widest = 0
+        for (let i = 0; i + 1 < marks.length; ++i) {
+            let gap = Math.log(marks[i + 1] / marks[i])
+            if (gap > widest) { widest = gap; best = Math.sqrt(marks[i] * marks[i + 1]) }
+        }
+        return best
+    }
+    function addBand(frequency, gain) {
+        if (curve.count >= curve.maxBands) return
+        let text = curve.withAdded(frequency, gain)
+        root.write(text)
+        // The new band is the one at its frequency, the list kept in order.
+        root.selected = curve.bands.findIndex(b => Math.abs(b.frequency - frequency) < 0.5)
+    }
+
+    readonly property alias spectrum: spectrum
+    Studio.LiveSpectrum {
+        id: spectrum
+        audioPart: root.sourceItem ? root.sourceItem.audioPart : null
+        points: 96
+        active: root.visible && !!root.sourceItem
+        // Where the playhead is, kept inside the stretch this EQ is heard in.
+        restTime: {
+            let t = audioPart ? audioPart.resolvedTime : 0, item = root.sourceItem
+            if (!item || !(item.duration > 0)) return t
+            return Math.max(item.t, Math.min(t, item.t + Math.max(0, item.duration - 1500)))
+        }
+    }
+
+    FilterCurveGraph {
+        id: eqGraph
+        Layout.fillWidth: true
+        Layout.preferredHeight: Kirigami.Units.gridUnit * 6.6
+        model: curve
+        spectrum: spectrum.levels
+        selected: root.current
+        onBandPicked: (index) => root.selected = index
+        onBandMoved: (index, frequency, gain, q) => root.write(curve.withBand(index, frequency, gain, q))
+        onBandAdded: (frequency, gain) => root.addBand(frequency, gain)
+        onDragStarted: if (root.manager) { root.manager.journal.beginGesture(i18n("Move EQ Band")); root.dragOpen = true }
+        onDragFinished: root.endDrag()
+        onBandMenuRequested: (index, x, y) => bandMenuLoader.load().popup(eqGraph, x, y)
+    }
+
+    Studio.MenuLoader {
+        id: bandMenuLoader
+        // Not laid out among the row's fields: the menu opens at the anchor it is given.
+        visible: false
+        sourceComponent: Menu {
+            id: bandMenu
+            Repeater {
+                model: curve.types
+                MenuItem {
+                    required property var modelData
+                    text: modelData.name
+                    checkable: true
+                    checked: root.band !== null && root.band.type === modelData.type
+                    onTriggered: root.write(curve.withType(root.current, modelData.type))
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: i18n("Remove Band")
+                icon.name: "edit-delete"
+                enabled: curve.count > 1
+                onTriggered: { root.write(curve.without(root.current)); root.selected = Math.max(0, root.current - 1) }
+            }
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        Studio.JoinedButtons {
+            compact: true
+            model: curve.bands.map((b, i) => ({ text: i === root.current ? "<b>" + (i + 1) + " " + b.name + "</b>" : (i + 1) + " " + b.name,
+                                                tip: i18n("Band %1", i + 1) }))
+            currentIndex: root.current
+            onActivated: (index) => root.selected = index
+        }
+        Label {
+            visible: root.mixed
+            text: i18nc("@info several values that differ", "Mixed")
+            font: Studio.SettingStyle.smallFont
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+        }
+        Item { Layout.fillWidth: true }
+        ToolButton {
+            Accessible.name: ToolTip.text
+            icon.name: "list-add"
+            display: AbstractButton.IconOnly
+            enabled: curve.count < curve.maxBands
+            onClicked: root.addBand(root.freeFrequency(), 0)
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18n("Add a band")
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing * 1.5
+        enabled: root.band !== null
+
+        DraggableValueBox {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            manager: root.manager
+            value: root.band ? root.band.frequency : 1000
+            from: 20
+            to: 20000
+            format: value >= 1000 ? ({ logarithmic: true, scale: 0.001, decimals: 1, unit: i18nc("kilohertz", "kHz") })
+                                  : ({ logarithmic: true, decimals: 0, unit: i18nc("hertz", "Hz") })
+            onValueEdited: (v) => root.edit(v, root.band.gain, root.band.q)
+        }
+        DraggableValueBox {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            manager: root.manager
+            enabled: root.band !== null && root.band.hasGain
+            value: root.band ? root.band.gain : 0
+            from: -24
+            to: 24
+            format: ({ decimals: 1, showSign: true, unit: i18nc("decibels", "dB") })
+            onValueEdited: (v) => root.edit(root.band.frequency, v, root.band.q)
+        }
+        DraggableValueBox {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            manager: root.manager
+            value: root.band ? root.band.q : 1
+            from: 0.1
+            to: 18
+            format: ({ logarithmic: true, decimals: value < 10 ? 1 : 0, unit: i18nc("filter quality factor", "Q") })
+            onValueEdited: (v) => root.edit(root.band.frequency, root.band.gain, v)
+        }
+    }
+}

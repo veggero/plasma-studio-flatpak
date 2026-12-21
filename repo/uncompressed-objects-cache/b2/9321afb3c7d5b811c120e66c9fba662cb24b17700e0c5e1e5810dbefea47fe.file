@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+
+// A key, as a shortcut hint draws it.
+Label {
+    font.pointSize: Kirigami.Theme.smallFont.pointSize * 0.95
+    color: Kirigami.Theme.disabledTextColor
+    leftPadding: 4
+    rightPadding: 4
+    topPadding: 0
+    bottomPadding: 1
+    background: Rectangle {
+        radius: 3
+        color: Kirigami.Theme.alternateBackgroundColor
+        border.color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.2)
+    }
+}

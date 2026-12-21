@@ -1,0 +1,171 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A row of framed buttons sharing their edges, one of which is checked: a
+// Breeze button's frame and outline, the checked one tinted the way a checked
+// tool button is.
+Control {
+    id: root
+
+    // [{ text, icon, tip }], either of text and icon optional.
+    property var model: []
+    // The owner updates its selection in response to activated(); never break its binding.
+    property int currentIndex: -1
+    // Every option as wide as the widest, and the whole row as wide as it is given;
+    // in a row too narrow for that, the wider options keep their text and the rest give.
+    // A row too narrow for every option's text cuts the longer ones short instead of
+    // running past its edge.
+    property bool fill: false
+    property bool compact: false
+    // Options with an icon show only it, their text joining the tooltip, for a header short of room.
+    property bool iconsOnly: false
+    readonly property real widest: {
+        let widest = 0
+        for (let i = 0; i < options.count; ++i) {
+            let option = options.itemAt(i)
+            if (option) widest = Math.max(widest, option.implicitWidth)
+        }
+        return widest
+    }
+    // What an option may shrink to: its whole text while the row has room for every
+    // one's, else an equal share of the row, in whole pixels, as the layout rounds
+    // each option's least width up and a fraction over would run past the frame.
+    readonly property real share: options.count > 0 ? Math.floor(root.availableWidth / options.count) : 0
+    readonly property bool roomForAll: {
+        let needed = 0
+        for (let i = 0; i < options.count; ++i) {
+            let option = options.itemAt(i)
+            if (option) needed += Math.ceil(option.implicitWidth)
+        }
+        return needed <= root.availableWidth
+    }
+    signal activated(int index)
+
+    readonly property color outline: Kirigami.ColorUtils.linearInterpolation(
+        Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.2)
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.Button
+    Kirigami.Theme.inherit: false
+    // The style's own padding would keep the options off the frame's edges.
+    padding: 1
+    topPadding: 1
+    bottomPadding: 1
+    leftPadding: 1
+    rightPadding: 1
+    implicitHeight: (compact ? Kirigami.Units.gridUnit * 1.4 : Kirigami.Units.gridUnit * 1.75) + 2
+
+    // The checked option, which the indicator sits under.
+    readonly property Item checkedOption: root.currentIndex >= 0 && root.currentIndex < options.count ? options.itemAt(root.currentIndex) : null
+    // Set by a click, so the indicator slides to the new option but follows a resize at once.
+    property bool sliding: false
+    Timer { id: slideEnd; interval: Kirigami.Units.longDuration; onTriggered: root.sliding = false }
+
+    background: Rectangle {
+        radius: Kirigami.Units.cornerRadius
+        color: Kirigami.Theme.backgroundColor
+        border.color: root.outline
+        border.width: 1
+        // Breeze's one pixel of drop shadow under a raised button.
+        Rectangle {
+            z: -1
+            anchors.fill: parent
+            anchors.topMargin: 1
+            anchors.bottomMargin: -1
+            radius: parent.radius
+            color: Qt.rgba(0, 0, 0, 0.08)
+        }
+        // The checked option, tinted and outlined the way a checked tool button is, inset in the frame.
+        Rectangle {
+            visible: !!root.checkedOption
+            x: root.leftPadding + (root.checkedOption ? root.checkedOption.x : 0) + 2
+            y: root.topPadding + 2
+            width: (root.checkedOption ? root.checkedOption.width : 0) - 4
+            height: parent.height - root.topPadding - root.bottomPadding - 4
+            radius: Kirigami.Units.cornerRadius - 2
+            color: Qt.alpha(Kirigami.Theme.highlightColor, root.checkedOption && root.checkedOption.pressed ? 0.3 : 0.2)
+            border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.65)
+            border.width: 1
+            Behavior on x { enabled: root.sliding; NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+            Behavior on width { enabled: root.sliding; NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+        }
+    }
+
+    contentItem: RowLayout {
+        spacing: 0
+        Repeater {
+            id: options
+            model: root.model
+            delegate: AbstractButton {
+                id: option
+                required property int index
+                required property var modelData
+                readonly property bool textShown: !!option.modelData.text && !(root.iconsOnly && !!option.modelData.icon)
+                Layout.fillWidth: root.fill
+                Layout.fillHeight: true
+                Layout.preferredWidth: root.fill ? root.widest : implicitWidth
+                Layout.minimumWidth: root.roomForAll ? Math.ceil(implicitWidth) : Math.min(implicitWidth, root.share)
+                hoverEnabled: true
+                leftPadding: root.compact ? Kirigami.Units.smallSpacing * 1.5 : Kirigami.Units.largeSpacing
+                rightPadding: leftPadding
+                checked: root.currentIndex === index
+                onClicked: { root.sliding = true; slideEnd.restart(); root.activated(index) }
+
+                ToolTip.text: (option.textShown && !optionLabel.truncated) || !option.modelData.text ? option.modelData.tip || ""
+                              : "<b>" + option.modelData.text + "</b>" + (option.modelData.tip ? "<br>" + option.modelData.tip : "")
+                Accessible.name: option.modelData.text || option.modelData.tip || ""
+                ToolTip.visible: option.hovered && ToolTip.text !== ""
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                background: Item {
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        radius: Kirigami.Units.cornerRadius - 2
+                        color: option.checked ? "transparent" : option.pressed ? Qt.alpha(Kirigami.Theme.textColor, 0.12)
+                             : option.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.07) : "transparent"
+                        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                    }
+                    // Between two options, and gone beside the checked one.
+                    Rectangle {
+                        visible: option.index > 0 && option.index !== root.currentIndex && option.index !== root.currentIndex + 1
+                        y: Kirigami.Units.smallSpacing + 1
+                        width: 1
+                        height: parent.height - 2 * y
+                        color: root.outline
+                    }
+                }
+                contentItem: RowLayout {
+                    spacing: 0
+                    Item { Layout.fillWidth: true; visible: root.fill }
+                    Kirigami.Icon {
+                        visible: !!option.modelData.icon
+                        source: option.modelData.icon || ""
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                        Layout.rightMargin: option.textShown ? Kirigami.Units.smallSpacing : 0
+                    }
+                    Label {
+                        id: optionLabel
+                        visible: option.textShown
+                        // Whole pixels: a layout rounds a fraction short would cut the text.
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: Math.ceil(implicitWidth)
+                        Layout.maximumWidth: Math.ceil(implicitWidth)
+                        elide: Text.ElideRight
+                        text: option.modelData.text || ""
+                        font: root.compact ? Studio.SettingStyle.compactButtonFont : Kirigami.Theme.defaultFont
+                        textFormat: Text.StyledText
+                    }
+                    Item { Layout.fillWidth: true; visible: root.fill }
+                }
+            }
+        }
+    }
+}

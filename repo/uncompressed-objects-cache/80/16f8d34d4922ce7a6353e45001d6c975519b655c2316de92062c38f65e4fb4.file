@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+
+// The playhead: a hairline at the group's timestamp with a handle on top.
+Item {
+    id: playhead
+
+    required property var groupItem
+    required property real timeScale
+    property real scrollX: 0
+    // Where the handle sits, from the top.
+    property real handleY: 0
+
+    width: 13
+    height: parent ? parent.height : 0
+    x: Math.round(groupItem && groupItem.timestamp !== undefined ? groupItem.timestamp * timeScale - scrollX : 0) - 6
+    z: 100
+    visible: groupItem !== null
+
+    readonly property color tint: Kirigami.Theme.negativeTextColor
+
+    Rectangle {
+        x: 6
+        width: 1
+        height: parent.height
+        color: playhead.tint
+    }
+
+    // A tab with a point, the way Kdenlive and Breeze draw it.
+    Shape {
+        y: playhead.handleY
+        width: 13
+        height: 14
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            strokeWidth: -1
+            fillColor: playhead.tint
+            startX: 1; startY: 0
+            PathLine { x: 12; y: 0 }
+            PathArc { x: 13; y: 1; radiusX: 1; radiusY: 1 }
+            PathLine { x: 13; y: 8.4 }
+            PathLine { x: 6.5; y: 14 }
+            PathLine { x: 0; y: 8.4 }
+            PathLine { x: 0; y: 1 }
+            PathArc { x: 1; y: 0; radiusX: 1; radiusY: 1 }
+        }
+    }
+}

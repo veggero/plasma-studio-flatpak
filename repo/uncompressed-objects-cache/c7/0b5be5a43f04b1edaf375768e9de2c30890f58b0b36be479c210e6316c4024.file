@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One entry of the footer's status area - a render under way, a live
+// stream: while `shown` it widens and fades in, and out again after, so the
+// entries beside it slide over rather than jump. One the footer has no room
+// for (`fits` false) goes the same way. Give it one child.
+Item {
+    id: status
+
+    property bool shown: true
+    property bool fits: true
+    default property alias content: holder.data
+    // How wide it is in place.
+    readonly property real naturalWidth: holder.childrenRect.width
+
+    // 0 gone, 1 in place.
+    property real presence: status.shown && status.fits ? 1 : 0
+    Behavior on presence {
+        NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Studio.Motion.easing(status.shown && status.fits) }
+    }
+
+    visible: status.presence > 0
+    clip: status.presence < 1
+    implicitWidth: holder.childrenRect.width * status.presence
+    implicitHeight: holder.childrenRect.height
+
+    Item {
+        id: holder
+        anchors.verticalCenter: parent.verticalCenter
+        width: childrenRect.width
+        height: childrenRect.height
+        opacity: status.presence
+        x: (status.width - width) / 2
+    }
+}

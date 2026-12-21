@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting label
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A line the node writes about itself, read only, as a hint under the rows
+// it is about. Nothing to say, and the row is left out.
+SettingRow {
+    id: root
+
+    readonly property string message: String(root.sourceValue ?? "")
+    readonly property bool idle: root.message === ""
+
+    Label {
+        Layout.fillWidth: true
+        text: root.message
+        font: Studio.SettingStyle.smallFont
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+        wrapMode: Text.WordWrap
+        elide: Text.ElideRight
+        maximumLineCount: 4
+    }
+}

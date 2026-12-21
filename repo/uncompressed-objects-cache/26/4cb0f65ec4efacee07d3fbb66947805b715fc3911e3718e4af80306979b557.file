@@ -1,0 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtQuick
+
+// An Object Range whose points are being clicked in the preview: the active
+// preview's clicks over the picture are points on it until Escape, Done or
+// another node picked (ObjectRangeEditTool).
+QtObject {
+    id: root
+
+    // Guarded: a node deleted while picking puts the picking away.
+    property QtObject node: null
+    readonly property bool active: root.node !== null
+
+    function begin(node) { root.node = node }
+    function cancel() { root.node = null }
+}

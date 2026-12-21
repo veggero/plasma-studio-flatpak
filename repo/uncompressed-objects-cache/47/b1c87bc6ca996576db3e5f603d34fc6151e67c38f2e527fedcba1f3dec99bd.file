@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// The animation overlays' switches, over the canvas while the selection moves.
+CanvasChip {
+    id: chip
+
+    // The view's overlay options, with onionSkin and motionPath.
+    required property var prefs
+
+    objectName: "motionChip"
+
+    contentItem: RowLayout {
+        spacing: 0
+        ToolButton {
+            objectName: "onionSkinButton"
+            icon.name: "layer-visible-on"
+            text: i18nc("@action:button", "Onion skin")
+            checkable: true
+            checked: chip.prefs.onionSkin
+            onToggled: chip.prefs.onionSkin = checked
+        }
+        ToolButton {
+            objectName: "motionPathButton"
+            icon.name: "draw-path"
+            text: i18nc("@action:button", "Motion path")
+            checkable: true
+            checked: chip.prefs.motionPath
+            onToggled: chip.prefs.motionPath = checked
+        }
+    }
+}

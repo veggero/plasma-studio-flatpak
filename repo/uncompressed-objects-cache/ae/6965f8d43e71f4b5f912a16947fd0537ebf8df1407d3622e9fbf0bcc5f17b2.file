@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Transform
+ * @description Moves, turns and scales a 3D object in its scene.
+ * @keywords move rotate scale position
+ * @typedef {Object3D} Transform3D
+ * @category 3D
+ * @icon transform-move
+ * @weight 35
+ * @param {Object3D} target - Object
+ * @param {number} positionX - Position X
+ * @param {number} positionY - Position Y, up
+ * @param {number} positionZ - Position Z
+ * @param {number} rotationX - Rotation X
+ * @param {number} rotationY - Rotation Y
+ * @param {number} rotationZ - Rotation Z
+ * @param {slider<0,5>} scale - Scale
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Modifier3D {
+    id: root
+
+    property real positionX: 0
+    property real positionY: 0
+    property real positionZ: 0
+    property real rotationX: 0
+    property real rotationY: 0
+    property real rotationZ: 0
+
+    // Uniform: a stretch composed with a turn stops being a placement at all.
+    property real scale: 1
+
+    readonly property vector3d offset: Qt.vector3d(positionX, positionY, positionZ)
+    readonly property vector3d euler: Qt.vector3d(rotationX, rotationY, rotationZ)
+
+    shapes: root.target ? Studio.Placement3D.placed(root.target.shapes, offset, euler, scale) : []
+    lights: root.target ? Studio.Placement3D.placed(root.target.lights, offset, euler, scale) : []
+}

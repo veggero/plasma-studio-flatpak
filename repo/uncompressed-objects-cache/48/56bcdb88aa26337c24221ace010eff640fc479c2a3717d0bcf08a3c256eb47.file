@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Record
+ * @description Records its target to a video file as it plays.
+ * @keywords capture take
+ * @typedef {ExportSink} Record
+ * @category Multimedia
+ * @icon media-record
+ * @weight 5
+ * @pinned
+ * @param {widget} status - Recording
+ * @param {widget} format - Format
+ * @param {widget} audio - Audio
+ * @param {widget} place - Folder
+ * @param {bool} addTakesToBin - Add takes to bin
+ * @param {bool} separateTracks - Separate tracks
+ * @param {widget} subtitles - Subtitles
+ * @internal {string} subtitleFile - Subtitles file
+ * @internal {bool} subtitleTrack - Subtitle track
+ * @internal {string} folder - Folder
+ * @internal {string} takes - Takes
+ * @internal {number} lastTake - Last take
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.ExportSink {
+    id: root
+    liveMode: true
+    property alias recording: root.running
+
+    // Where takes are written, one file each, named by their number and when they began.
+    property string folder: Studio.ExportFormats.videosFolder("Recordings")
+    property bool addTakesToBin: true
+    // Each source - a file, a microphone - on an audio track of its own after
+    // the mix, as it came in; beside it, in a file of its own, for a sound-only format.
+    property bool separateTracks: false
+
+    // The files finished so far, oldest first, as JSON: [{ take, path, at, duration, bytes }].
+    // Every take is numbered and has a file of its own.
+    property string takes: "[]"
+
+    // For the node's subtitle: what a take is written as.
+    readonly property string summary: root.settingsSummary.formatLabel
+
+    // The number the last take started got, listed in the bin or not.
+    property int lastTake: 0
+
+    // What the take's start did to the monitor, for its end to undo: whether
+    // it started playing, and what it showed before showing this node.
+    property bool playedForTake: false
+    property var shownBeforeTake: null
+
+    // The file the running take goes to, and its number.
+    property string currentTake: ""
+    property int currentTakeNumber: 0
+
+    // One past the highest take so far; a take listed before they were numbered counts by its place.
+    function nextTakeNumber() {
+        return JSON.parse(root.takes || "[]").reduce((n, t, i) => Math.max(n, t.take || i + 1), root.lastTake) + 1
+    }
+
+    // What the file holds: the picture, the mix, and while a take runs each source apart.
+    readonly property int trackCount: (root.audioOnly ? 0 : 1) + (root.soundSource?.audioPart ? 1 : 0)
+                                      + (root.running ? root.helper.sourceTrackCount : 0)
+
+    Binding {
+        target: root.helper
+        property: "separateTracks"
+        value: root.separateTracks
+    }
+
+    // The subtitles a take shows - captions heard live as it runs, too - as text:
+    // "srt" or "vtt" for a file beside each take, "" for none; and a track of its own.
+    property string subtitleFile: ""
+    property bool subtitleTrack: false
+    Binding {
+        target: root.helper
+        property: "subtitleFile"
+        value: root.subtitleFile
+    }
+    Binding {
+        target: root.helper
+        property: "subtitleTrack"
+        value: root.subtitleTrack
+    }
+
+    function destinationProblem() {
+        if (root.folder === "" && root.exportPath === "") return "No folder is set. Choose where takes go in this node's settings, then start again."
+        // Sound alone has no picture: a video take of it would wait for one that never comes.
+        if (!root.audioOnly && Studio.SceneSources.soundOnly(root.target)) {
+            const who = root.target.name ? "“" + root.target.name + "”" : "Its target"
+            return who + " is sound only: it has no picture to put in a video file. Choose a sound-only format, then start again."
+        }
+        return ""
+    }
+
+    // Each take a fresh, numbered file: in the folder, or beside the one file
+    // a document from before folders names.
+    function resolveDestination() {
+        root.currentTakeNumber = root.nextTakeNumber()
+        root.lastTake = root.currentTakeNumber
+        if (root.exportPath !== "") {
+            root.currentTake = Studio.ExportFormats.numberedTake(root.exportPath, root.currentTakeNumber)
+            return root.currentTake
+        }
+        const extension = Studio.ExportFormats.format(Studio.ExportFormats.formatKeyOf(root)).extension ?? root.fileFormat
+        root.currentTake = Studio.ExportFormats.takePath(root.folder, extension, root.currentTakeNumber)
+        return root.currentTake
+    }
+
+    Connections {
+        target: root.helper
+        function onEncodingFinished(written) {
+            const path = root.currentTake
+            if (!written || path === "" || !root.addTakesToBin) return
+            let list = JSON.parse(root.takes || "[]").filter(t => t.path !== path)
+            list.push({ take: root.currentTakeNumber, path: path, at: new Date().toISOString(),
+                        duration: root.helper.elapsed, bytes: root.helper.bytesWritten })
+            root.takes = JSON.stringify(list)
+        }
+    }
+}

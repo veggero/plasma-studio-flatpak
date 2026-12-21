@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Group
+ * @description Stacks several elements into one.
+ * @keywords container layer stack compound
+ * @typedef {BaseGroup} Group
+ * @category Position and Geometry
+ * @icon object-group
+ * @weight 20
+ * @param {bool} sortByY - Sort by Y
+ * @param {bool} passThrough - Pass through
+ */
+import QtQuick
+import Studio
+
+BaseGroup {
+    id: root
+    name: "Group"
+
+    // The part of the group its children are drawn for: all of what it draws, unless a type narrows it.
+    property rect childWindow: renderRect
+    // Children drawn in the order of their bottom edges, so what stands lower on the page is in front.
+    property bool sortByY: false
+    // Its targets as drawn, a pass-through one once for each of its parts; drawn through to another group, as that draws them.
+    paintOrder: root.sortByY && root._composites ? compositor.drawn.map(h => h.via) : null
+    paintParts: root.sortByY && root._composites ? compositor.drawn.map(h => h.t) : null
+
+    // Drawn by a group, its targets are drawn there in its place, each blended
+    // with what lies below it; drawn by anything else, it composites them itself.
+    property bool passThrough: false
+    // A pass-through group nothing draws whole has no picture of its own to make.
+    readonly property bool _composites: !passThrough || painters.length > 0 || extraDemand.width > 0
+
+    // Whether `t`, a target, is drawn as its pass-through group's targets: blended normally, through nothing that draws.
+    function _passes(t) {
+        const g = t.outputSource
+        return !!g && g !== root && g.passThrough === true && t.blendMode === "normal" && t.blendOpacity === 1
+    }
+
+    // One TextureHelper per target, drawn by the compositor below. A hair
+    // above zero opacity, since Qt culls fully transparent items and a culled
+    // source stops rendering its texture.
+    Item {
+        id: stack
+        // Keep providers in the scene graph so their layers update, while
+        // clipping their helper quads out of the visible composition.
+        width: 0
+        height: 0
+        clip: true
+
+        Component {
+            id: helperComp
+
+            TextureHelper {
+                readonly property Item t: targetItem
+                // The group timing `t`, and the target of this one it is drawn for: `t` itself, or a pass-through group around it.
+                property Item host: root
+                property Item via: t
+
+                rootItem: root
+                x: t ? Math.max(t.x - root.x, root.childWindow.x - 1) : 0
+                y: t ? Math.max(t.y - root.y, root.childWindow.y - 1) : 0
+                readonly property real overlapWidth: t ? Math.max(0, Math.min(t.x - root.x + t.width, root.childWindow.x + root.childWindow.width + 1) - x) : 0
+                readonly property real overlapHeight: t ? Math.max(0, Math.min(t.y - root.y + t.height, root.childWindow.y + root.childWindow.height + 1) - y) : 0
+                // No intersection means no surface on either axis; keeping a
+                // nonzero strip would retain texture demand below the group.
+                width: overlapWidth > 0 && overlapHeight > 0 ? overlapWidth : 0
+                height: overlapWidth > 0 && overlapHeight > 0 ? overlapHeight : 0
+
+                opacity: 0.001
+                // Not rendered at all - the playhead outside it, or it hidden -
+                // unless it comes next: then it is drawn here, unseen, so its
+                // decoder is open and its first frame up before the cut. A hidden
+                // one that a picture was asked of (`extraDemand`) is drawn too.
+                live: t && via ? root._drawsNow(root, via) && (host === root || root._drawsNow(host, t)) : false
+                onLiveChanged: if (live) scheduleUpdate()
+            }
+        }
+    }
+
+    // Whether `el`, held by `group`, is rendered (on, or next), and whether it is seen.
+    function _drawsNow(group, el) {
+        return (group.elementIsPlaying(el) || group.comesNext(el)) && (group.shows(el) || (el.extraDemand?.width ?? 0) > 0)
+    }
+    function _shownNow(group, el) { return group.shows(el) && group.elementIsPlaying(el) }
+
+    // Diffed, as recreating every helper is one cleared compositor frame (a
+    // black flash). Nulling `targetItem` before destroy() unregisters the
+    // dying helper at once. Paint order rides on z.
+    function _syncHelpers() {
+        const want = []
+        for (const t of _composites ? Array.from(targets) : []) {
+            // A target with no picture (a sound effect, Audio Only, a hidden lane) has nothing to draw,
+            // nor has such a part of a group drawn through.
+            if (!t || !t.outputSource) continue
+            if (!_passes(t)) want.push({t: t, host: root, via: t})
+            else for (const c of Array.from(t.outputSource.targets)) if (c && c.outputSource) want.push({t: c, host: t.outputSource, via: t})
+        }
+        const have = Array.from(stack.children)
+        for (const h of have) {
+            if (h.targetItem && !want.some(w => w.t === h.targetItem && w.via === h.via && w.host === h.host)) {
+                h.targetItem = null
+                h.destroy()
+            }
+        }
+        let next = 0
+        for (const w of want) {
+            let h = have.find(c => c.targetItem === w.t && c.via === w.via && c.host === w.host)
+            if (!h) have.push(h = helperComp.createObject(stack, {targetItem: w.t, host: w.host, via: w.via}))
+            h.z = next++
+        }
+        compositor.helpers = have.filter(h => h.targetItem).sort((a, b) => a.z - b.z)
+    }
+    // What decides the helpers beyond `targets`: whether each passes through, and what of its group has a picture.
+    readonly property var _passed: Array.from(targets).map(t => t && _passes(t) ? Array.from(t.outputSource.targets).map(c => c && c.outputSource ? c : null) : null)
+    on_PassedChanged: Qt.callLater(_syncHelpers)
+    readonly property var _pictured: Array.from(targets).map(t => !!t && !!t.outputSource)
+    on_PicturedChanged: Qt.callLater(_syncHelpers)
+    on_CompositesChanged: Qt.callLater(_syncHelpers)
+    onTargetsChanged: Qt.callLater(_syncHelpers)
+    Component.onCompleted: _syncHelpers()
+
+    // Every child through the one compositor, in paint order.
+    BlendCompositor {
+        id: compositor
+        x: Math.max(root.childLeft - root.x, root.childWindow.x - 1)
+        y: Math.max(root.childTop - root.y, root.childWindow.y - 1)
+        width: Math.max(0, Math.min(root.childRight - root.x, root.childWindow.x + root.childWindow.width + 1) - x)
+        height: Math.max(0, Math.min(root.childBottom - root.y, root.childWindow.y + root.childWindow.height + 1) - y)
+
+        // Set by _syncHelpers once a sync is done, not per helper made.
+        property var helpers: []
+        readonly property var drawn: root.sortByY ? helpers.slice().sort((a, b) => (a.t ? a.t.y + a.t.height : 0) - (b.t ? b.t.y + b.t.height : 0) || a.z - b.z) : helpers
+
+        layers: drawn
+        modes: drawn.map(h => h.t && h.t.blendMode !== undefined
+                              ? h.t.blendMode : "normal")
+        opacities: drawn.map(h => h.t && h.t.blendOpacity !== undefined
+                                  ? h.t.blendOpacity : 1)
+        visibles: drawn.map(h => h.t && h.via && root._shownNow(root, h.via) && (h.host === root || root._shownNow(h.host, h.t)))
+        density: root.width > 0 ? root.textureWidth / root.width : 1
+        bitDepth: root.bitDepth
+        exactSize: root.exactTextureSizing
+    }
+}

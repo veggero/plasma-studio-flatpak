@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Text Field
+ * @description One line of text to type; Enter submits it.
+ * @keywords input entry interactive
+ * @typedef {UIControl} UITextField
+ * @category Interface
+ * @icon edit-rename
+ * @weight 94
+ * @param {string} text - Text
+ * @param {string} placeholder - Placeholder
+ * @param {bool} password - Hide text
+ * @param {bool} enabled - Enabled
+ * @param {number} width - Width
+ * @param {number} height - Height
+ * @param {color} accentColor - Accent
+ * @param {color} textColor - Text color
+ * @param {color} backgroundColor - Background
+ * @param {number} cornerRadius - Corner radius
+ * @param {font} fontFamily - Font
+ * @param {number} fontSize - Font size
+ */
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic as Controls
+import Studio as Studio
+
+Studio.UIControl {
+    id: root
+    name: "Text Field"
+    width: 260
+
+    property string text: ""
+    property string placeholder: "Type here"
+    property bool password: false
+
+    control: field
+    typing: true
+    role: "text"
+    accessibleName: placeholder !== "" ? placeholder : name
+
+    readonly property bool hot: pointerOver && enabled
+
+    Controls.TextField {
+        id: field
+        anchors.fill: parent
+        text: root.text
+        placeholderText: root.placeholder
+        echoMode: root.password ? TextInput.Password : TextInput.Normal
+        font.family: root.fontFamily
+        font.pixelSize: root.fontSize
+        color: root.textColor
+        placeholderTextColor: root.quiet
+        renderType: Text.CurveRendering
+        selectionColor: Qt.alpha(root.accentColor, 0.4)
+        selectedTextColor: root.textColor
+        verticalAlignment: TextInput.AlignVCenter
+        leftPadding: Math.round(root.fontSize * 0.8)
+        rightPadding: leftPadding
+        topPadding: 0
+        bottomPadding: 0
+        opacity: root.enabled ? 1 : 0.4
+        Accessible.name: root.accessibleName
+        onTextEdited: { root.text = text; root.edited() }
+        onAccepted: root.submitted()
+
+        persistentSelection: true
+
+        // The caret, drawn here as the field is never the window's focus.
+        Rectangle {
+            x: field.cursorRectangle.x
+            y: field.cursorRectangle.y
+            width: 2
+            height: field.cursorRectangle.height
+            color: root.accentColor
+            visible: root.focused && blink.on
+        }
+        Timer {
+            id: blink
+            property bool on: true
+            running: root.focused
+            interval: 530
+            repeat: true
+            onTriggered: on = !on
+            onRunningChanged: on = true
+        }
+        onCursorPositionChanged: { blink.on = true; blink.restart() }
+
+        background: Rectangle {
+            radius: root.radius
+            color: root.backgroundColor
+            border.width: root.focused ? 2 : 1.5
+            border.color: root.focused ? root.accentColor : root.hot ? root.hairlineHover : root.hairline
+        }
+    }
+}

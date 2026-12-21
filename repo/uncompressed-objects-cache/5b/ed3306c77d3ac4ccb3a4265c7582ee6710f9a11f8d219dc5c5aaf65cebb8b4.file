@@ -1,0 +1,190 @@
+/**
+ * @create Path path
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// The pen: click to place corner nodes, click-drag to pull symmetric handles,
+// click the first node (or Enter, or double-click) to finish.
+Studio.EditorTool {
+    id: tool
+
+    visible: active
+    // What the footer says about how the tool is used.
+    property string hint: i18n("Click for points, drag for curves · Enter to finish")
+    // Working nodes in zero-based group coordinates, so the Path is placed via dropOntoCanvas.
+    property var nodes: []
+    property bool closed: false
+    property int selectedIndex: -1
+    readonly property real hitRadius: 12
+
+    function workToScreen(px, py) { return space.toScreen(px + tool.node.x, py + tool.node.y) }
+    function screenToWork(sx, sy) {
+        let p = space.toElement(sx, sy)
+        return Qt.point(p.x - tool.node.x, p.y - tool.node.y)
+    }
+
+    onActiveChanged: reset()
+
+    // Ctrl locks the segment to a direction a whole number of 15 degree steps off the previous anchor.
+    function constrainWork(w, mods) {
+        if (tool.nodes.length < 1 || !Studio.DragConstraints.hasCtrl(mods)) return w
+        let last = tool.nodes[tool.nodes.length - 1]
+        let d = Studio.DragConstraints.projectToAxis(w.x - last.ax, w.y - last.ay, Math.PI / 12)
+        return Qt.point(last.ax + d.x, last.ay + d.y)
+    }
+
+    function commit() { nodes = nodes.slice() }
+
+    // The bounding origin over anchors and handle tips.
+    function origin() {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+        for (let nd of nodes) {
+            let xs = [nd.ax], ys = [nd.ay]
+            if (nd.hasIn) { xs.push(nd.ax + nd.inDx); ys.push(nd.ay + nd.inDy) }
+            if (nd.hasOut) { xs.push(nd.ax + nd.outDx); ys.push(nd.ay + nd.outDy) }
+            minX = Math.min(minX, ...xs); minY = Math.min(minY, ...ys)
+            maxX = Math.max(maxX, ...xs); maxY = Math.max(maxY, ...ys)
+        }
+        return { minX: minX, minY: minY, maxX: maxX, maxY: maxY }
+    }
+
+    // The nodes shifted so the path is local to its bounding origin.
+    function localNodes(o) {
+        return nodes.map(nd => Object.assign({}, nd, { ax: nd.ax - o.minX, ay: nd.ay - o.minY }))
+    }
+
+    // A drawn path is a line, not a blob: unfilled, with an Outline that makes it visible.
+    function finalizeCreate() {
+        if (nodes.length < 2) { cancel(); return }
+        let o = origin()
+        let d = Studio.PathTools.serialize(localNodes(o), closed)
+        beginEdit(i18n("Draw Path"))
+        let newNode = manager.createNode(toolComponent, 100, 100)
+        let placed = null
+        if (newNode) {
+            setProp(newNode, "path", d)
+            setProp(newNode, "fillColor", "transparent")
+            let outline = manager.createNode("Outline", 350, 100)
+            if (outline) {
+                Studio.NewShapeStyle.dress(manager, outline)
+                manager.connect(newNode, outline, "target")
+                manager.dropOntoCanvas(outline, o.minX, o.minY)
+                placed = outline
+            } else {
+                manager.dropOntoCanvas(newNode, o.minX, o.minY)
+                placed = newNode
+            }
+            tool.timeOnPage(placed)
+        }
+        endEdit()
+        selectCreated(placed)
+        reset()
+        finished()
+    }
+
+    function cancel() { reset(); finished() }
+
+    function reset() {
+        nodes = []
+        closed = false
+        selectedIndex = -1
+    }
+
+    // The segment the next click would place, from the last node to the cursor.
+    function previewPathData() {
+        if (nodes.length < 1) return ""
+        let last = nodes[nodes.length - 1]
+        let a = workToScreen(last.ax, last.ay)
+        let sa = Studio.PathTools.makeNode(a.x, a.y)
+        if (last.hasOut) {
+            let h = workToScreen(last.ax + last.outDx, last.ay + last.outDy)
+            sa.hasOut = true; sa.outDx = h.x - a.x; sa.outDy = h.y - a.y
+        }
+        let cw = tool.constrainWork(tool.screenToWork(bg.hoverX, bg.hoverY), bg.hoverMods)
+        let cp = tool.workToScreen(cw.x, cw.y)
+        return Studio.PathTools.serialize([sa, Studio.PathTools.makeNode(cp.x, cp.y)], false)
+    }
+
+    PathHandles { editor: tool; interactive: false }
+
+    Studio.OverlayShape {
+        visible: tool.nodes.length >= 1 && bg.containsMouse
+        ShapePath {
+            strokeColor: palette.highlight
+            strokeWidth: 1
+            strokeStyle: ShapePath.DashLine
+            fillColor: "transparent"
+            PathSvg { path: tool.previewPathData() }
+        }
+    }
+
+    MouseArea {
+        id: bg
+        anchors.fill: parent
+        enabled: tool.active
+        acceptedButtons: Qt.LeftButton
+        hoverEnabled: true
+        cursorShape: Qt.CrossCursor
+        preventStealing: true
+        property bool draggingNew: false
+        property real pressX: 0
+        property real pressY: 0
+        property bool pendingClose: false
+        property real hoverX: 0
+        property real hoverY: 0
+        property int hoverMods: Qt.NoModifier
+
+        onPressed: (mouse) => {
+            pressX = mouse.x; pressY = mouse.y; hoverMods = mouse.modifiers
+            draggingNew = false
+            pendingClose = false
+            if (tool.nodes.length >= 2) {
+                let first = tool.workToScreen(tool.nodes[0].ax, tool.nodes[0].ay)
+                if (Math.hypot(mouse.x - first.x, mouse.y - first.y) <= tool.hitRadius) { pendingClose = true; return }
+            }
+            let w = tool.constrainWork(tool.screenToWork(mouse.x, mouse.y), mouse.modifiers)
+            tool.nodes.push(Studio.PathTools.makeNode(w.x, w.y))
+            tool.selectedIndex = tool.nodes.length - 1
+            draggingNew = true
+            tool.commit()
+        }
+
+        // Dragging a fresh node pulls symmetric handles out of it.
+        onPositionChanged: (mouse) => {
+            hoverX = mouse.x; hoverY = mouse.y; hoverMods = mouse.modifiers
+            if (!draggingNew || tool.selectedIndex < 0) return
+            if (Math.hypot(mouse.x - pressX, mouse.y - pressY) < 3) return
+            let nd = tool.nodes[tool.selectedIndex]
+            let w = tool.screenToWork(mouse.x, mouse.y)
+            let dx = w.x - nd.ax, dy = w.y - nd.ay
+            nd.hasOut = true; nd.hasIn = true; nd.smooth = true
+            nd.outDx = dx; nd.outDy = dy
+            nd.inDx = -dx; nd.inDy = -dy
+            tool.commit()
+        }
+
+        onReleased: {
+            if (pendingClose) { tool.closed = true; tool.finalizeCreate(); return }
+            draggingNew = false
+        }
+
+        // The second press of the double-click added a stray node.
+        onDoubleClicked: {
+            if (tool.nodes.length > 2) tool.nodes.pop()
+            tool.finalizeCreate()
+        }
+    }
+
+    Shortcut {
+        sequences: Studio.Keymap.keys("path.finish")
+        enabled: tool.active
+        onActivated: tool.finalizeCreate()
+    }
+}

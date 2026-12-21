@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The preview's eyedropper while a colour setting asks for one: a click
+// picks the colour under the pointer, a drag the average over a box. Read
+// from the picture the node works on (or makes, when asked), at its own
+// precision; a fill or a shape reads the composition under it instead.
+Studio.EditorTool {
+    id: tool
+
+    // Whether this view takes the pick.
+    property bool shown: true
+    // What the view shows, read for a node that is handed no picture.
+    property var composition: null
+    readonly property var sampled: Studio.ColorSampling.node
+    readonly property bool armed: tool.shown && !!tool.sampled
+    editTarget: tool.sampled
+
+    visible: tool.armed
+    onArmedChanged: if (tool.armed) area.forceActiveFocus()
+    // Picking for one node; selecting another puts the dropper away.
+    onSelectionChanged: if (tool.armed) Studio.ColorSampling.cancel()
+
+    // The picture `n` is handed: an effect's target, a range's or mask's
+    // content; for anything else (a fill, a shape) the composition on show.
+    function inputOf(n) {
+        const own = Studio.JSDocParser.typeDerivesFrom(Studio.JSDocParser.getComponentName(n), "Effect") ? n.target : n.content
+        return own && own.outputSource !== undefined ? own : null
+    }
+
+    // The screen box from `a` to `b`, in the space of what is read.
+    function boxIn(input, a, b) {
+        const corners = input ? [tool.editToLocal(a.x, a.y), tool.editToLocal(b.x, a.y), tool.editToLocal(a.x, b.y), tool.editToLocal(b.x, b.y)]
+                              : [tool.space.toElement(a.x, a.y), tool.space.toElement(b.x, b.y)]
+        const ox = input ? tool.sampled.x : tool.composition.x, oy = input ? tool.sampled.y : tool.composition.y
+        const xs = corners.map(p => p.x - ox), ys = corners.map(p => p.y - oy)
+        return Qt.rect(Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys))
+    }
+
+    function sample(a, b) {
+        const input = Studio.ColorSampling.own ? tool.sampled : tool.inputOf(tool.sampled)
+        const from = input ? input.outputSource : tool.composition?.outputSource
+        if (!from) return Studio.ColorSampling.cancel()
+        const lo = Qt.point(Math.min(a.x, b.x), Math.min(a.y, b.y)), hi = Qt.point(Math.max(a.x, b.x, lo.x + 1), Math.max(a.y, b.y, lo.y + 1))
+        Studio.TextureSampler.pick(from, tool.boxIn(input, lo, hi), Qt.size(hi.x - lo.x, hi.y - lo.y), (color) => Studio.ColorSampling.pick(color))
+    }
+
+    MouseArea {
+        id: area
+        anchors.fill: parent
+        cursorShape: Qt.CrossCursor
+        hoverEnabled: true
+        // The canvas's own drag handlers would take a box drag away from it.
+        preventStealing: true
+        property point origin
+        property bool boxing: false
+        onPressed: (mouse) => {
+            origin = Qt.point(mouse.x, mouse.y)
+            boxing = false
+            box.current = origin
+        }
+        onPositionChanged: (mouse) => {
+            if (!pressed) return
+            box.current = Qt.point(mouse.x, mouse.y)
+            if (!boxing && Math.hypot(mouse.x - origin.x, mouse.y - origin.y) >= 4) boxing = true
+        }
+        onReleased: (mouse) => {
+            const end = boxing ? Qt.point(mouse.x, mouse.y) : origin
+            boxing = false
+            tool.sample(origin, end)
+        }
+        Keys.onEscapePressed: Studio.ColorSampling.cancel()
+    }
+
+    Rectangle {
+        id: box
+        property point current
+        visible: area.boxing
+        x: Math.min(area.origin.x, current.x)
+        y: Math.min(area.origin.y, current.y)
+        width: Math.abs(current.x - area.origin.x)
+        height: Math.abs(current.y - area.origin.y)
+        color: "transparent"
+        border.width: 1
+        border.color: Kirigami.Theme.highlightColor
+    }
+
+    // Beside the pointer while it is over the picture.
+    Studio.CanvasTip {
+        x: Math.round(Math.min(area.mouseX + 16, tool.width - width - 4))
+        y: Math.round(area.mouseY + 20)
+        shown: area.containsMouse && !area.pressed
+        text: i18nc("@info over the preview", "Click a color or drag over an area")
+    }
+}

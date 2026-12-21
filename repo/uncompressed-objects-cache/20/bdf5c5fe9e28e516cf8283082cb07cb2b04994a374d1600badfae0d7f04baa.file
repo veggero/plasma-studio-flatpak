@@ -1,0 +1,403 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One variable of a page: a grip to drag it by, its name, its type, the value
+// it starts with and, while Try runs, the value it holds now. The grip takes
+// the arrows to move it and Delete to remove it; the name renames it, and
+// every rule and formula that reads it follows.
+Item {
+    id: root
+
+    required property var manager
+    required property var page
+    required property int index
+    required property int count
+    // Being dragged: raised.
+    property bool lifted: false
+
+    readonly property bool running: root.manager.interaction.running
+    // { name, type, initial } as saved.
+    readonly property var variable: root.manager.interaction.logicRevision >= 0 && (root.manager.logic.variables(root.page)[root.index] ?? ({}))
+    readonly property string type: root.variable.type ?? "number"
+    // { text, changed } while Try runs.
+    readonly property var readout: root.manager.interaction.revision >= 0 && root.running ? root.manager.logic.variableReadout(root.page, root.index) : ({})
+    readonly property var types: [
+        { id: "number", text: i18n("Number") },
+        { id: "text", text: i18n("Text") },
+        { id: "bool", text: i18n("Yes/no") },
+        { id: "color", text: i18n("Color") }
+    ]
+    // Why the last name typed was refused.
+    property string problem: ""
+    readonly property alias grip: grip
+
+    signal dragStarted()
+    signal dragMoved(real dy)
+    signal dragEnded()
+    signal dragCancelled()
+    signal moveRequested(int delta)
+    signal deleteRequested()
+
+    function focusName() {
+        name.forceActiveFocus()
+        name.selectAll()
+    }
+    function set(fields) { root.manager.logic.setVariable(root.page, root.index, fields) }
+    function rename(text) {
+        root.problem = root.manager.logic.renameVariable(root.page, root.index, text)
+        if (root.problem !== "") name.text = Qt.binding(() => root.variable.name ?? "")
+    }
+
+    implicitHeight: Studio.SettingStyle.fieldHeight + Math.round(Kirigami.Units.smallSpacing * 0.67)
+    z: root.lifted ? 10 : 0
+
+    Loader {
+        anchors.fill: parent
+        active: root.lifted
+        sourceComponent: Kirigami.ShadowedRectangle {
+            color: Kirigami.Theme.alternateBackgroundColor
+            radius: Kirigami.Units.cornerRadius
+            shadow.size: Kirigami.Units.gridUnit * 0.6
+            shadow.yOffset: 2
+            shadow.color: Qt.rgba(0, 0, 0, 0.28)
+        }
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: Kirigami.Units.smallSpacing
+
+        AbstractButton {
+            id: grip
+            objectName: "variableGrip"
+            implicitWidth: Math.round(Kirigami.Units.gridUnit * 0.8)
+            implicitHeight: Studio.SettingStyle.fieldHeight
+            Layout.alignment: Qt.AlignVCenter
+            hoverEnabled: true
+            activeFocusOnTab: true
+            Accessible.name: i18n("Move %1", root.variable.name ?? "")
+            Accessible.description: i18n("Drag or use the arrow keys to reorder")
+            background: Rectangle {
+                radius: Kirigami.Units.cornerRadius
+                color: grip.visualFocus ? Qt.alpha(Kirigami.Theme.highlightColor, 0.18) : "transparent"
+                border.width: grip.visualFocus ? 1 : 0
+                border.color: Kirigami.Theme.focusColor
+            }
+            contentItem: Item {
+                Grid {
+                    anchors.centerIn: parent
+                    columns: 2
+                    spacing: 2
+                    Repeater {
+                        model: 6
+                        Rectangle {
+                            width: 3
+                            height: 3
+                            radius: 1.5
+                            color: grip.hovered || grip.pressed || grip.visualFocus ? Kirigami.Theme.textColor : Studio.SettingStyle.faint(Kirigami.Theme)
+                        }
+                    }
+                }
+            }
+            ToolTip.text: root.count > 1 ? i18n("Drag to reorder") : ""
+            ToolTip.visible: grip.hovered && root.count > 1 && !dragArea.moved
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            Keys.onShortcutOverride: (event) => event.accepted = [Qt.Key_Up, Qt.Key_Down, Qt.Key_Delete, Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter, Qt.Key_F2].includes(event.key)
+            Keys.onPressed: (event) => {
+                event.accepted = true
+                if (event.key === Qt.Key_Up) root.moveRequested(-1)
+                else if (event.key === Qt.Key_Down) root.moveRequested(1)
+                else if (event.key === Qt.Key_Delete) root.deleteRequested()
+                else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_F2) root.focusName()
+                else if (event.key === Qt.Key_Escape && dragArea.moved) { dragArea.moved = false; root.dragCancelled() }
+                else event.accepted = false
+            }
+
+            MouseArea {
+                id: dragArea
+                anchors.fill: parent
+                preventStealing: true
+                cursorShape: pressed && root.lifted ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                // In the window's coordinates: the row moves under the pointer.
+                property real pressY
+                property bool moved: false
+                function sceneY(mouse) { return dragArea.mapToItem(null, mouse.x, mouse.y).y }
+                onPressed: (mouse) => {
+                    dragArea.pressY = dragArea.sceneY(mouse)
+                    dragArea.moved = false
+                    grip.forceActiveFocus(Qt.MouseFocusReason)
+                }
+                onPositionChanged: (mouse) => {
+                    if (!pressed || root.count < 2) return
+                    const dy = dragArea.sceneY(mouse) - dragArea.pressY
+                    if (!dragArea.moved && Math.abs(dy) < Qt.styleHints.startDragDistance) return
+                    if (!dragArea.moved) { dragArea.moved = true; root.dragStarted() }
+                    root.dragMoved(dy)
+                }
+                onReleased: if (dragArea.moved) { dragArea.moved = false; root.dragEnded() }
+                onCanceled: if (dragArea.moved) { dragArea.moved = false; root.dragCancelled() }
+            }
+        }
+
+        TextField {
+            id: name
+            objectName: "variableName"
+            Layout.fillWidth: true
+            Layout.minimumWidth: Kirigami.Units.gridUnit * 2.2
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 5
+            implicitHeight: Studio.SettingStyle.fieldHeight
+            topPadding: 0
+            bottomPadding: 0
+            leftPadding: Kirigami.Units.smallSpacing * 1.5
+            rightPadding: leftPadding
+            verticalAlignment: TextInput.AlignVCenter
+            // A name longer than the field shows its start until it is edited.
+            autoScroll: activeFocus
+            selectByMouse: true
+            text: root.variable.name ?? ""
+            font.family: Studio.SettingStyle.monoFont.family
+            font.pointSize: Studio.SettingStyle.monoFont.pointSize * 1.04
+            font.weight: Font.DemiBold
+            Accessible.name: i18n("Variable name")
+            placeholderText: i18n("name")
+            background: Rectangle {
+                radius: Studio.SettingStyle.fieldRadius
+                color: name.activeFocus ? Kirigami.Theme.backgroundColor : "transparent"
+                border.width: name.activeFocus || name.hovered || root.problem !== "" ? 1 : 0
+                border.color: root.problem !== "" ? Kirigami.Theme.negativeTextColor
+                            : name.activeFocus ? Kirigami.Theme.highlightColor : Studio.SettingStyle.border(Kirigami.Theme)
+            }
+            onEditingFinished: root.rename(text)
+            onTextEdited: root.problem = ""
+            Keys.onEscapePressed: {
+                name.text = Qt.binding(() => root.variable.name ?? "")
+                root.problem = ""
+                grip.forceActiveFocus()
+            }
+            Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape
+            ToolTip.text: root.problem
+            ToolTip.visible: root.problem !== ""
+            ToolTip.timeout: 6000
+        }
+
+        ComboBox {
+            id: typeBox
+            objectName: "variableType"
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 4.1
+            Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+            leftPadding: Kirigami.Units.smallSpacing
+            font: Studio.SettingStyle.font
+            model: root.types
+            textRole: "text"
+            currentIndex: Math.max(0, root.types.findIndex(t => t.id === root.type))
+            Accessible.name: i18n("Type of %1", root.variable.name ?? "")
+            onActivated: (i) => root.set({ type: root.types[i].id })
+            ToolTip.text: i18n("Type")
+            ToolTip.visible: hovered && !popup.visible
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+
+        Loader {
+            id: start
+            Layout.preferredWidth: Math.round(Kirigami.Units.gridUnit * (root.type === "text" ? 5 : 3))
+            Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+            sourceComponent: root.type === "text" ? textStart : root.type === "bool" ? boolStart : root.type === "color" ? colorStart : numberStart
+        }
+
+        // What it holds now, while Try runs.
+        RowLayout {
+            visible: root.running
+            spacing: Kirigami.Units.smallSpacing
+            Label {
+                text: "→"
+                font: Studio.SettingStyle.smallFont
+                color: Studio.SettingStyle.faint(Kirigami.Theme)
+            }
+            Rectangle {
+                id: pill
+                objectName: "variableLive"
+                readonly property bool changed: root.readout.changed ?? false
+                implicitWidth: Math.round(Kirigami.Units.gridUnit * 3.4)
+                implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.2)
+                radius: height / 2
+                color: changed ? Qt.alpha(Kirigami.Theme.positiveTextColor, 0.14) : Kirigami.Theme.backgroundColor
+                border.width: 1
+                border.color: changed ? Qt.alpha(Kirigami.Theme.positiveTextColor, 0.4) : Studio.SettingStyle.border(Kirigami.Theme)
+                Behavior on color { ColorAnimation { duration: Kirigami.Units.longDuration } }
+                Behavior on border.color { ColorAnimation { duration: Kirigami.Units.longDuration } }
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: Kirigami.Units.smallSpacing * 1.25
+                    anchors.rightMargin: Kirigami.Units.smallSpacing * 1.25
+                    spacing: Math.round(Kirigami.Units.smallSpacing * 0.75)
+                    Rectangle {
+                        id: dot
+                        implicitWidth: Math.round(Kirigami.Units.smallSpacing * 1.2)
+                        implicitHeight: implicitWidth
+                        radius: width / 2
+                        color: pill.changed ? Kirigami.Theme.positiveTextColor : Studio.SettingStyle.faint(Kirigami.Theme)
+                        Behavior on color { ColorAnimation { duration: Kirigami.Units.longDuration } }
+                        // Each change is a small beat.
+                        SequentialAnimation on scale {
+                            id: beat
+                            running: false
+                            NumberAnimation { to: 1.7; duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+                            NumberAnimation { to: 1; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: root.readout.text ?? ""
+                        font: Studio.SettingStyle.monoFont
+                        elide: Text.ElideRight
+                        onTextChanged: if (root.running && pill.changed) beat.restart()
+                    }
+                    Label {
+                        text: i18nc("@label a variable's value while the preview is being tried", "live")
+                        font.pointSize: Studio.SettingStyle.smallFont.pointSize * 0.9
+                        color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    }
+                }
+            }
+        }
+
+        Studio.MiniButton {
+            id: more
+            objectName: "variableMenu"
+            small: true
+            icon.name: "overflow-menu"
+            tip: i18n("More for %1", root.variable.name ?? "")
+            onClicked: varMenuLoader.load().popup(more, 0, more.height)
+        }
+    }
+
+    Studio.MenuLoader {
+        id: varMenuLoader
+        sourceComponent: Menu {
+            id: varMenu
+            MenuItem {
+                text: i18n("Rename")
+                icon.name: "edit-rename"
+                onTriggered: root.focusName()
+            }
+            MenuItem {
+                text: i18n("Move Up")
+                icon.name: "arrow-up"
+                enabled: root.index > 0
+                onTriggered: root.moveRequested(-1)
+            }
+            MenuItem {
+                text: i18n("Move Down")
+                icon.name: "arrow-down"
+                enabled: root.index < root.count - 1
+                onTriggered: root.moveRequested(1)
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: i18n("Delete")
+                icon.name: "edit-delete"
+                onTriggered: root.deleteRequested()
+            }
+        }
+    }
+
+    Component {
+        id: numberStart
+        Studio.DraggableValueBox {
+            manager: root.manager
+            value: Number(root.variable.initial ?? 0)
+            onValueEdited: (v) => root.set({ initial: v })
+            Accessible.name: i18n("Start value of %1", root.variable.name ?? "")
+            ToolTip.text: i18n("Start value")
+            ToolTip.visible: hovered && !dragging && !editing
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+
+    Component {
+        id: textStart
+        TextField {
+            objectName: "variableStart"
+            text: String(root.variable.initial ?? "")
+            font: Studio.SettingStyle.font
+            topPadding: 0
+            bottomPadding: 0
+            verticalAlignment: TextInput.AlignVCenter
+            autoScroll: activeFocus
+            selectByMouse: true
+            Accessible.name: i18n("Start value of %1", root.variable.name ?? "")
+            onEditingFinished: root.set({ initial: text })
+        }
+    }
+
+    Component {
+        id: boolStart
+        Switch {
+            checked: Boolean(root.variable.initial)
+            Accessible.name: i18n("Start value of %1", root.variable.name ?? "")
+            ToolTip.text: checked ? i18n("Starts as yes") : i18n("Starts as no")
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            onToggled: {
+                root.set({ initial: checked })
+                checked = Qt.binding(() => Boolean(root.variable.initial))
+            }
+        }
+    }
+
+    Component {
+        id: colorStart
+        Rectangle {
+            id: swatch
+            radius: Studio.SettingStyle.fieldRadius
+            color: Kirigami.Theme.backgroundColor
+            border.width: 1
+            border.color: swatchHover.hovered || picker.visible || activeFocus ? Kirigami.Theme.highlightColor : Studio.SettingStyle.border(Kirigami.Theme)
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: i18n("Start color of %1", root.variable.name ?? "")
+            Keys.onShortcutOverride: (event) => event.accepted = [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key)
+            Keys.onPressed: (event) => {
+                if (![Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key)) return
+                swatch.open()
+                event.accepted = true
+            }
+            function open() {
+                picker.initialColor = root.variable.initial ?? "#ffffff"
+                picker.open()
+            }
+            Item {
+                anchors.fill: parent
+                anchors.margins: 3
+                AlphaChecker { anchors.fill: parent; cell: 4 }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 3
+                    color: root.variable.initial ?? "#ffffff"
+                    border.width: 1
+                    border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+                }
+            }
+            HoverHandler { id: swatchHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { onTapped: picker.visible ? picker.close() : swatch.open() }
+            ToolTip.text: i18n("Start color")
+            ToolTip.visible: swatchHover.hovered && !picker.visible
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ColorPickerPopup {
+                id: picker
+                parent: swatch
+                x: 0
+                y: swatch.height + Kirigami.Units.smallSpacing
+                manager: root.manager
+                onPicked: (c) => root.set({ initial: c.toString() })
+            }
+        }
+    }
+}

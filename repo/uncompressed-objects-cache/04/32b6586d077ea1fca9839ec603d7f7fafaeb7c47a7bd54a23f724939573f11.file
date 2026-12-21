@@ -1,0 +1,227 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The canvas's right-click menu: for a card, how it is shown - its values,
+// its still, which of its settings take a wire, folded or not - and whether it is
+// bypassed, then zooming, framing, the edit actions and saving as a preset; for
+// empty canvas, the view.
+// Not `id: menu`: inside a MenuItem that name is the item's own `menu` property.
+Controls.Menu {
+    id: graphMenu
+    // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+    Component.onCompleted: contentItem.keyNavigationEnabled = false
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphSelection selection
+    required property Studio.CardShows shows
+    required property Studio.GraphChips chips
+    required property Studio.GraphCommands commands
+    required property Studio.GraphScope scope
+    required property Studio.GraphCamera camera
+    required property Studio.EditActions actions
+    // The card right-clicked, or null for the canvas, and where on the canvas, or null.
+    property var node: null
+    property var at: null
+    readonly property bool onCard: graphMenu.node !== null
+    signal savePresetRequested()
+
+    // `node`'s menu, with it picked as a right-click picks.
+    function openFor(node) {
+        graphMenu.manager.contextSelect(node)
+        graphMenu.at = null
+        graphMenu.node = node
+        graphMenu.popup()
+    }
+    // The canvas's menu; `at`, where it was asked for in canvas units, is where an empty frame goes.
+    function openAt(at) {
+        graphMenu.node = null
+        graphMenu.at = at || null
+        graphMenu.popup()
+    }
+    // The card's settings a wire could drive, and whether it is a modifier opened
+    // into a card, which can go back onto its wire: read again whenever any of it may change.
+    property var params: []
+    property bool foldable: false
+    function refresh() {
+        graphMenu.params = graphMenu.node ? Studio.GraphTypes.wireableParams(graphMenu.manager, graphMenu.node) : []
+        graphMenu.foldable = graphMenu.node !== null && Studio.GraphTypes.isModifier(graphMenu.manager, graphMenu.node)
+    }
+    onNodeChanged: graphMenu.refresh()
+    Connections {
+        target: graphMenu.manager
+        function onExposedParamsChanged() { graphMenu.refresh() }
+    }
+    Connections {
+        target: graphMenu.manager.propertyLinks
+        function onCountChanged() { graphMenu.refresh() }
+    }
+    readonly property bool bypassable: graphMenu.node !== null && graphMenu.node.bypassable === true
+    readonly property bool drawsPicture: graphMenu.node !== null && graphMenu.node.renderSource === graphMenu.node
+                                         && (graphMenu.node.width > 0 || graphMenu.node.height > 0)
+
+    // Align is for several cards picked, as the menu opens.
+    property bool alignable: false
+    onAboutToShow: {
+        graphMenu.refresh()
+        graphMenu.alignable = graphMenu.selection.slots().length > 1
+    }
+    Studio.SubMenuEntry { menu: graphMenu; subMenu: sockets; shown: graphMenu.params.length > 0 }
+    Studio.SubMenuEntry { menu: graphMenu; subMenu: align; shown: graphMenu.alignable }
+
+    Controls.MenuItem {
+        visible: graphMenu.onCard
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Show Values")
+        icon.name: "view-list-details"
+        checkable: true
+        checked: graphMenu.onCard && graphMenu.shows.showsValues(graphMenu.node)
+        onTriggered: graphMenu.shows.setShowsValues(graphMenu.node, checked)
+    }
+    // A still on the card, over the card's own choice; only for a node that draws.
+    Controls.MenuItem {
+        objectName: "graphMenuPreview"
+        visible: graphMenu.drawsPicture
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Show Preview")
+        icon.name: "view-preview"
+        checkable: true
+        enabled: graphMenu.shows.previews
+        checked: graphMenu.drawsPicture && graphMenu.shows.wantsPreview(graphMenu.node)
+        onTriggered: graphMenu.shows.setPreview(graphMenu.node, checked)
+    }
+    Controls.MenuItem {
+        visible: graphMenu.onCard
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Collapse")
+        icon.name: "collapse"
+        checkable: true
+        checked: graphMenu.onCard && graphMenu.shows.isCollapsed(graphMenu.node)
+        onTriggered: graphMenu.shows.setCollapsed(graphMenu.node, checked)
+    }
+    Studio.KeyMenuItem {
+        objectName: "graphMenuBypass"
+        keyAction: "graph.bypass"
+        visible: graphMenu.bypassable
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Bypass")
+        icon.name: "view-hidden"
+        checkable: true
+        checked: graphMenu.bypassable && graphMenu.node.bypassed === true
+        onTriggered: graphMenu.shows.setBypassed(graphMenu.node, checked)
+    }
+    // A checked setting gets a socket on the card's left, which a number or
+    // colour output can be wired into to drive it.
+    Controls.Menu {
+        id: sockets
+        title: i18n("Show Socket For")
+        icon.name: "network-connect"
+    }
+    Instantiator {
+        model: graphMenu.params
+        delegate: Controls.MenuItem {
+            required property var modelData
+            text: modelData.label
+            checkable: true
+            checked: modelData.exposed || modelData.linked
+            // A setting a wire drives keeps its socket while it does.
+            enabled: !modelData.linked
+            onTriggered: graphMenu.manager.setParamExposed(graphMenu.node, modelData.key, checked)
+        }
+        onObjectAdded: (index, object) => sockets.insertItem(index, object)
+        onObjectRemoved: (index, object) => sockets.removeItem(object)
+    }
+    Controls.MenuItem {
+        visible: graphMenu.foldable
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Fold Into Wire")
+        icon.name: "go-up"
+        onTriggered: graphMenu.chips.open(graphMenu.node, false)
+    }
+    Controls.MenuSeparator {}
+    // The selected cards lined up by an edge or their middles, or spread evenly.
+    Controls.Menu {
+        id: align
+        title: i18n("Align")
+        icon.name: "align-horizontal-left"
+    }
+    Instantiator {
+        model: [{ how: "left", text: i18n("Left"), icon: "align-horizontal-left" },
+                { how: "center", text: i18n("Center"), icon: "align-horizontal-center" },
+                { how: "right", text: i18n("Right"), icon: "align-horizontal-right" },
+                { how: "top", text: i18n("Top"), icon: "align-vertical-top" },
+                { how: "middle", text: i18n("Middle"), icon: "align-vertical-center" },
+                { how: "bottom", text: i18n("Bottom"), icon: "align-vertical-bottom" },
+                { how: "across", text: i18n("Spread Across"), icon: "distribute-horizontal-equal" },
+                { how: "down", text: i18n("Spread Down"), icon: "distribute-vertical-equal" }]
+        delegate: Controls.MenuItem {
+            required property var modelData
+            text: modelData.text
+            icon.name: modelData.icon
+            onTriggered: graphMenu.selection.align(modelData.how)
+        }
+        onObjectAdded: (index, object) => align.insertItem(index, object)
+        onObjectRemoved: (index, object) => align.removeItem(object)
+    }
+    Studio.KeyMenuItem {
+        objectName: "graphMenuZoomSelection"
+        keyAction: "graph.zoomSelection"
+        text: i18n("Zoom to Selection")
+        icon.name: "zoom-select"
+        enabled: graphMenu.manager.selectedNode !== null
+        onTriggered: graphMenu.commands.zoomToSelection()
+    }
+    Studio.KeyMenuItem {
+        objectName: "graphMenuPutInFrame"
+        keyAction: "graph.frame"
+        text: graphMenu.manager.selectedNode !== null ? i18n("Put in Frame") : i18n("Add Frame")
+        enabled: graphMenu.manager.selectedNode !== null || graphMenu.scope.group === null
+        icon.name: "object-group"
+        onTriggered: graphMenu.commands.frameSelection(graphMenu.at)
+    }
+    Controls.MenuSeparator {}
+    Controls.MenuItem { action: graphMenu.actions.cutAction; visible: graphMenu.onCard; height: visible ? implicitHeight : 0; activeFocusOnTab: visible }
+    Controls.MenuItem { action: graphMenu.actions.copyAction; visible: graphMenu.onCard; height: visible ? implicitHeight : 0; activeFocusOnTab: visible }
+    Controls.MenuItem { action: graphMenu.actions.copySvgAction; visible: graphMenu.onCard; height: visible ? implicitHeight : 0; activeFocusOnTab: visible }
+    Controls.MenuItem { action: graphMenu.actions.pasteAction }
+    Controls.MenuItem { action: graphMenu.actions.duplicateAction; visible: graphMenu.onCard; height: visible ? implicitHeight : 0; activeFocusOnTab: visible }
+    Controls.MenuItem { action: graphMenu.actions.deleteAction; visible: graphMenu.onCard; height: visible ? implicitHeight : 0; activeFocusOnTab: visible }
+    // The cards picked and what feeds them, kept for Add node to put back.
+    Controls.MenuItem {
+        objectName: "graphMenuSavePreset"
+        visible: graphMenu.onCard
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Save as Preset…")
+        icon.name: "bookmark-new"
+        onTriggered: graphMenu.savePresetRequested()
+    }
+    Controls.MenuItem {
+        visible: !graphMenu.onCard
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Clean Up")
+        icon.name: "distribute-graph-directed"
+        onTriggered: graphMenu.commands.cleanUp()
+    }
+    Studio.KeyMenuItem {
+        objectName: "graphMenuFit"
+        keyAction: "zoom.fit"
+        visible: !graphMenu.onCard
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Fit to View")
+        icon.name: "zoom-fit-best"
+        onTriggered: graphMenu.camera.fitAll(true)
+    }
+}

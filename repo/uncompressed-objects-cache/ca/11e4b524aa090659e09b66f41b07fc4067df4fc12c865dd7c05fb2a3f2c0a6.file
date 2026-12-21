@@ -1,0 +1,446 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One rule, as a sentence in a frame: "When [Clicked] → [Change] [likes] by
+// [+1]". The trigger and every action are chips; more actions stack as more
+// arrow lines, an "only if" formula comes under them with the actions for when
+// it does not hold after "otherwise", and a state that is undone says so. The
+// grip at the left drags the rule to reorder; the ⋮ has the rest.
+FocusScope {
+    id: row
+
+    required property var manager
+    required property var node
+    required property var rules
+    required property var choices
+    required property int index
+    // The row's roles from the model: kind, title, options, condition, actions, enabled, layout, holds, reverts.
+    required property var model
+    // Its title role on its own: it keeps its text while a reset tears the row down.
+    required property string title
+    // Raised while it is dragged.
+    property bool lifted: false
+    // Whether it may move up or down, for the menu and the keys.
+    property bool canMoveUp: false
+    property bool canMoveDown: false
+    // Said to flash for a moment: the sidebar was asked to show it.
+    property bool flashing: false
+    property real lead: Math.round(Kirigami.Units.gridUnit * 2)
+    // The condition line is open while it holds a formula or is being asked for.
+    property bool asking: false
+
+    readonly property bool hot: hover.hovered || row.activeFocus
+    readonly property var options: row.model.options ?? ({})
+    readonly property var spec: row.model.spec
+    readonly property var triggers: row.manager.interaction.triggers
+    readonly property var actions: row.model.actions ?? []
+    // Where the "otherwise" actions start, -1 for none, and the two branches.
+    readonly property int split: row.actions.findIndex(a => a.do === "otherwise")
+    readonly property var main: row.split < 0 ? row.actions : row.actions.slice(0, row.split)
+    readonly property var otherwise: row.split < 0 ? [] : row.actions.slice(row.split + 1)
+    readonly property bool conditioned: (row.model.condition ?? "") !== "" || row.asking || row.split >= 0
+
+    signal dragStarted()
+    signal dragMoved(real dy)
+    signal dragEnded()
+    signal dragCancelled()
+    signal moveRequested(int delta)
+
+    readonly property bool gripFocused: grip.activeFocus
+    // Keeps the keyboard on the row it was moving, once the list has moved it.
+    function focusGrip() { grip.forceActiveFocus() }
+
+    implicitHeight: frame.implicitHeight
+    implicitWidth: Kirigami.Units.gridUnit * 14
+    z: row.lifted ? 10 : 0
+
+    // Opens the trigger's list, for a rule just added.
+    function openFirst() { trigger.forceActiveFocus(); trigger.popup.open() }
+    function setOption(key, value) { row.rules.setOptions(row.index, -1, { [key]: value }) }
+    function flash() { flashAnimation.restart() }
+
+    HoverHandler { id: hover }
+
+    Loader {
+        anchors.fill: parent
+        active: row.lifted
+        sourceComponent: Kirigami.ShadowedRectangle {
+            color: Kirigami.Theme.backgroundColor
+            radius: Kirigami.Units.cornerRadius
+            shadow.size: Kirigami.Units.gridUnit
+            shadow.yOffset: 3
+            shadow.color: Qt.rgba(0, 0, 0, 0.28)
+        }
+    }
+
+    Rectangle {
+        id: frame
+        anchors.fill: parent
+        implicitHeight: content.implicitHeight + Kirigami.Units.smallSpacing * 3
+        radius: Kirigami.Units.cornerRadius
+        color: Kirigami.Theme.alternateBackgroundColor
+        border.width: 1
+        border.color: row.flashing ? Kirigami.Theme.highlightColor : Studio.SettingStyle.separator(Kirigami.Theme)
+        opacity: row.model.enabled ? 1 : 0.55
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+    SequentialAnimation {
+        id: flashAnimation
+        PropertyAction { target: row; property: "flashing"; value: true }
+        PauseAnimation { duration: 900 }
+        PropertyAction { target: row; property: "flashing"; value: false }
+    }
+
+    RowLayout {
+        id: content
+        anchors.fill: parent
+        anchors.margins: Math.round(Kirigami.Units.smallSpacing * 1.5)
+        anchors.leftMargin: 1
+        anchors.rightMargin: 2
+        spacing: 3
+        opacity: row.model.enabled ? 1 : 0.55
+
+        LogicGrip {
+            id: grip
+            objectName: "ruleGrip"
+            Layout.alignment: Qt.AlignTop
+            label: i18n("Interaction %1: %2", row.index + 1, row.title)
+            onDragStarted: row.dragStarted()
+            onDragMoved: (dy) => row.dragMoved(dy)
+            onDragEnded: row.dragEnded()
+            onDragCancelled: row.dragCancelled()
+            onMoveRequested: (delta) => row.moveRequested(delta)
+            onRemoveRequested: row.rules.remove(row.index)
+            onMenuRequested: menuLoader.load().popup(this, 0, height)
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 2
+
+            // When ...
+            RowLayout {
+                spacing: 0
+                Label {
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: row.lead
+                    Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+                    verticalAlignment: Text.AlignVCenter
+                    text: i18nc("@label a rule starts with", "When")
+                    font: Studio.SettingStyle.font
+                    color: Studio.SettingStyle.muted(Kirigami.Theme)
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Math.round(Kirigami.Units.smallSpacing * 1.25)
+
+                    Repeater {
+                        model: (row.spec.options ?? []).filter(o => o.leading)
+                        delegate: OptionChip {
+                            required property var modelData
+                            option: modelData
+                            manager: row.manager
+                            node: row.node
+                            choices: row.choices
+                            value: row.options[modelData.key]
+                            onEdited: (v) => row.setOption(modelData.key, v)
+                        }
+                    }
+
+                    KindCombo {
+                        id: trigger
+                        objectName: "triggerKind"
+                        options: row.triggers.map(t => t.id)
+                        displayOptions: row.triggers.map(t => t.label)
+                        storedIndex: Math.max(0, row.triggers.findIndex(t => t.id === row.model.kind))
+                        onActivated: (i) => row.rules.setId(row.index, row.triggers[i].id)
+                        Accessible.name: i18n("When")
+                        ToolTip.text: row.spec.hint ?? ""
+                        ToolTip.visible: hovered && !popup.visible && !!row.spec.hint
+                        ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+
+                    Repeater {
+                        model: (row.spec.options ?? []).filter(o => !o.leading)
+                        delegate: OptionChip {
+                            required property var modelData
+                            option: modelData
+                            manager: row.manager
+                            node: row.node
+                            choices: row.choices
+                            value: row.options[modelData.key]
+                            onEdited: (v) => row.setOption(modelData.key, v)
+                        }
+                    }
+                }
+            }
+
+            // → what it does, a line each.
+            Repeater {
+                model: row.main
+                delegate: ActionLine {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    manager: row.manager
+                    node: row.node
+                    rules: row.rules
+                    choices: row.choices
+                    ruleIndex: row.index
+                    action: modelData
+                    hot: row.hot
+                    lead: row.lead
+                }
+            }
+
+            // A rule with no action yet says so, and the chip adds the first.
+            RowLayout {
+                visible: row.main.length === 0
+                spacing: 0
+                Item {
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: row.lead
+                    Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+                    Label {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "→"
+                        font: Studio.SettingStyle.font
+                        color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    }
+                }
+                RefChip {
+                    id: firstAction
+                    objectName: "firstAction"
+                    reference: true
+                    placeholder: i18n("Choose what happens…")
+                    entries: row.manager.interaction.actions.map(a => ({ name: a.label, hint: a.hint ?? "", id: a.id }))
+                    onPicked: (entry) => row.rules.addAction(row.index, entry.id)
+                }
+            }
+
+            // only if ...
+            RowLayout {
+                visible: row.conditioned
+                spacing: 0
+                Label {
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: row.lead
+                    Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+                    verticalAlignment: Text.AlignVCenter
+                    text: i18nc("@label a rule that runs only when a formula holds", "only if")
+                    font: Studio.SettingStyle.smallFont
+                    color: Studio.SettingStyle.muted(Kirigami.Theme)
+                }
+                ColumnLayout {
+                    spacing: 2
+                    Layout.fillWidth: true
+                    Studio.FormulaEditor {
+                        id: condition
+                        objectName: "ruleCondition"
+                        Layout.fillWidth: true
+                        manager: row.manager
+                        node: row.node
+                        text: row.model.condition ?? ""
+                        placeholder: i18n("a condition, like score > 3")
+                        property string draft: text
+                        onTextChanged: draft = text
+                        onEdited: (typed) => condition.draft = typed
+                        onAccepted: row.rules.setCondition(row.index, condition.draft)
+                        onEditingChanged: if (!editing) { row.rules.setCondition(row.index, condition.draft); row.asking = condition.draft !== "" }
+                    }
+                    Studio.FormulaResult {
+                        visible: condition.text.trim() !== ""
+                        editor: condition
+                    }
+                }
+            }
+
+            // otherwise ...
+            RowLayout {
+                visible: row.split >= 0
+                spacing: 0
+                Label {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+                    verticalAlignment: Text.AlignVCenter
+                    text: i18nc("@label the actions of a rule for when its condition does not hold", "otherwise")
+                    font: Studio.SettingStyle.smallFont
+                    color: Studio.SettingStyle.muted(Kirigami.Theme)
+                }
+                Studio.MiniButton {
+                    objectName: "addOtherwiseAction"
+                    icon.name: "list-add-symbolic"
+                    small: true
+                    opacity: row.hot ? 1 : 0
+                    tip: i18n("Add an action")
+                    onClicked: { const m = addActionMenuLoader.load(); m.otherwise = true; m.popup(this, 0, height) }
+                }
+                Studio.MiniButton {
+                    objectName: "removeOtherwise"
+                    icon.name: "list-remove-symbolic"
+                    small: true
+                    opacity: row.hot ? 1 : 0
+                    tip: i18n("Remove “otherwise”")
+                    onClicked: row.rules.setOtherwise(row.index, false)
+                }
+            }
+            Repeater {
+                model: row.otherwise
+                delegate: ActionLine {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    manager: row.manager
+                    node: row.node
+                    rules: row.rules
+                    choices: row.choices
+                    ruleIndex: row.index
+                    offset: row.split + 1
+                    action: modelData
+                    hot: row.hot
+                    lead: row.lead
+                }
+            }
+            RowLayout {
+                visible: row.split >= 0 && row.otherwise.length === 0
+                spacing: 0
+                Item {
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: row.lead
+                    Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+                    Label {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "→"
+                        font: Studio.SettingStyle.font
+                        color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    }
+                }
+                RefChip {
+                    id: firstOtherwise
+                    objectName: "firstOtherwise"
+                    reference: true
+                    placeholder: i18n("Choose what happens…")
+                    entries: row.manager.interaction.actions.map(a => ({ name: a.label, hint: a.hint ?? "", id: a.id }))
+                    onPicked: (entry) => row.rules.addAction(row.index, entry.id, true)
+                }
+            }
+
+            // What a state does, said once: it is not kept.
+            Label {
+                visible: row.model.reverts
+                Layout.leftMargin: row.lead
+                Layout.fillWidth: true
+                text: i18nc("@info a rule under hovered, pressed or held that undoes itself", "while %1 · reverts after", row.title.toLowerCase())
+                font.pointSize: Studio.SettingStyle.smallFont.pointSize
+                font.italic: true
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                wrapMode: Text.WordWrap
+                ToolTip.text: i18n("Reverts when it ends")
+                ToolTip.visible: noteHover.hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                HoverHandler { id: noteHover }
+            }
+        }
+
+        ColumnLayout {
+            Layout.alignment: Qt.AlignTop
+            spacing: 0
+            Studio.MiniButton {
+                id: menuButton
+                objectName: "ruleMenu"
+                icon.name: "overflow-menu"
+                tip: row.index >= 0 && (!!menuLoader.item && menuLoader.item.visible) ? "" : i18n("More for this interaction")
+                down: (!!menuLoader.item && menuLoader.item.visible)
+                onClicked: menuLoader.load().popup(menuButton, 0, menuButton.height)
+            }
+            Studio.MiniButton {
+                objectName: "addAction"
+                icon.name: "list-add-symbolic"
+                small: true
+                opacity: row.hot ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                tip: i18n("Add an action")
+                onClicked: { const m = addActionMenuLoader.load(); m.otherwise = false; m.popup(this, 0, height) }
+            }
+        }
+    }
+
+    Studio.MenuLoader {
+        id: menuLoader
+        sourceComponent: Menu {
+            id: menu
+            MenuItem {
+                text: i18n("Duplicate")
+                icon.name: "edit-copy"
+                onTriggered: row.rules.duplicate(row.index)
+            }
+            MenuItem {
+                text: row.model.enabled ? i18n("Disable") : i18n("Enable")
+                icon.name: row.model.enabled ? "view-hidden" : "view-visible"
+                onTriggered: row.rules.setEnabled(row.index, !row.model.enabled)
+            }
+            MenuItem {
+                text: row.conditioned ? i18n("Remove “Only If”") : i18n("Only If…")
+                icon.name: "view-filter"
+                onTriggered: {
+                    if (!row.conditioned) { row.asking = true; Qt.callLater(condition.forceFocus); return }
+                    row.asking = false
+                    row.rules.removeCondition(row.index)
+                }
+            }
+            MenuItem {
+                text: row.split >= 0 ? i18n("Remove “otherwise”") : i18n("Otherwise…")
+                icon.name: "branch"
+                enabled: row.split >= 0 || (row.model.condition ?? "") !== ""
+                onTriggered: {
+                    if (row.split >= 0) return row.rules.setOtherwise(row.index, false)
+                    row.rules.setOtherwise(row.index, true)
+                    Qt.callLater(() => { firstOtherwise.forceActiveFocus(); firstOtherwise.open() })
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: i18n("Move Up")
+                icon.name: "go-up"
+                enabled: row.canMoveUp
+                onTriggered: row.moveRequested(-1)
+            }
+            MenuItem {
+                text: i18n("Move Down")
+                icon.name: "go-down"
+                enabled: row.canMoveDown
+                onTriggered: row.moveRequested(1)
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: i18n("Delete")
+                icon.name: "edit-delete"
+                onTriggered: row.rules.remove(row.index)
+            }
+        }
+    }
+
+    // The actions to add one of, to the "otherwise" ones or the others.
+    Studio.MenuLoader {
+        id: addActionMenuLoader
+        sourceComponent: Menu {
+            id: addActionMenu
+            property bool otherwise: false
+            Instantiator {
+                model: row.manager.interaction.actions
+                delegate: MenuItem {
+                    required property var modelData
+                    text: modelData.label
+                    onTriggered: row.rules.addAction(row.index, modelData.id, addActionMenu.otherwise)
+                }
+                onObjectAdded: (index, object) => addActionMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => addActionMenu.removeItem(object)
+            }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Amplify
+ * @description Raises or lowers the level in decibels.
+ * @keywords gain boost volume loudness decibels db
+ * @typedef {AudioEffect} AudioAmplify
+ * @category Audio Effects
+ * @icon audio-volume-high
+ * @weight 47
+ * @group Dynamics
+ * @param {slider<-24, 24>} gain - Gain
+ */
+import Studio
+
+AudioEffect {
+    property real gain: 0
+
+    effectName: "amplify"
+}

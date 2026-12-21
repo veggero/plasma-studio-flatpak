@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Echo
+ * @description Repeats the sound, each echo quieter than the last.
+ * @keywords delay repeat
+ * @typedef {AudioEffect} AudioEcho
+ * @category Audio Effects
+ * @icon media-repeat-all
+ * @weight 14
+ * @group Space
+ * @param {slider<10, 2000>} delay - Delay
+ * @param {slider<0, 0.95>} decay - Decay
+ */
+import Studio
+
+AudioEffect {
+    effectName: "echo"
+
+    property real delay: 300
+    property real decay: 0.5
+}

@@ -1,0 +1,213 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Gradient
+ * @description Fills a shape with a color, a gradient or a texture.
+ * @keywords fill color texture
+ * @typedef {Path} Gradient
+ * @category Vector Graphics
+ * @icon color-gradient
+ * @weight 45
+ * @param {combobox<Solid,Linear,Radial,Texture>} fillType - Type
+ * @param {color} first - First
+ * @param {color} second - Second
+ * @param {widget} angleControl - Angle
+ * @param {Element2D} texture - Texture
+ * @param {Path} target - Target
+ * @internal {slider<0,1>} firstAt - First at
+ * @internal {slider<0,1>} secondAt - Second at
+ * @internal {string} middleStops - Stops between
+ * @internal {number} startX - Start X
+ * @internal {number} startY - Start Y
+ * @internal {number} endX - End X
+ * @internal {number} endY - End Y
+ * @internal {number} aspect - Aspect
+ * @internal {number} focusX - Focus X
+ * @internal {number} focusY - Focus Y
+ * @hide path
+ * @hide fillColor
+ * @hide fillRule
+ */
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+
+Studio.Path {
+    id: root
+
+    property var target
+    // Solid fills with the first colour alone; Texture with what `texture` draws.
+    property string fillType: "Linear"
+    property string first: "red"
+    property string second: "blue"
+    // Where the two ends sit along the gradient, 0..1, and the stops between
+    // them as "0.55 #f67400; 0.8 #e93a9a".
+    property real firstAt: 0
+    property real secondAt: 1
+    property string middleStops: ""
+    property Item texture
+
+    // Endpoints as offsets from the shape's bounding origin, in local units:
+    // a linear gradient runs from one to the other, a radial one is centred
+    // on the start and reaches the end.
+    property real startX: 0
+    property real startY: 0
+    property real endX: width
+    property real endY: height
+    // A radial gradient's width across the line from start to end, as a share
+    // of its length along it: 1 draws circles, less an ellipse.
+    property real aspect: 1
+    // Where a radial gradient's colours spread from, as an offset from its start.
+    property real focusX: 0
+    property real focusY: 0
+
+    readonly property var unusedSettings: root.fillType === "Solid" ? ["second", "angleControl", "texture"]
+        : root.fillType === "Texture" ? ["first", "second", "angleControl"] : ["texture"]
+
+    path: target?.path ?? ""
+    fillRule: target?.fillRule ?? "Even-odd"
+    // A blend between colours is drawn at the working precision, or it bands once graded.
+    bitDepth: root.fillType === "Solid" ? 8 : Math.max(root.tileSource?.bitDepth ?? 8, Studio.RenderPrecision.effectDepth)
+    strokeNode: target?.strokeNode ?? null
+    parts: target?.parts ?? []
+    partStates: target?.partStates ?? []
+    pictures: target?.pictures ?? []
+    picturesShown: target?.picturesShown ?? true
+
+    // Every stop in position order, as GradientMath lists them.
+    readonly property var stopList: Studio.GradientMath.stops(root.first, root.firstAt, root.second, root.secondAt, root.middleStops)
+
+    // Computed here, as bindings on the gradient object itself can be dropped
+    // by the Shape's mid-layout geometry churn.
+    readonly property real gradX1: x + startX
+    readonly property real gradY1: y + startY
+    readonly property real gradX2: x + endX
+    readonly property real gradY2: y + endY
+
+    // One GradientStop per stop, made again only when their number changes.
+    // A stop tells the gradient it belongs to of a change through its
+    // parent, so it is made as a child of the gradient that paints with it:
+    // one parented elsewhere moves without the picture following.
+    property list<GradientStop> stopObjects
+    readonly property int stopCount: root.stopList.length
+    readonly property QtObject stopsHost: root.fillType === "Radial" ? radial : linear
+    onStopCountChanged: root.makeStops()
+    onStopsHostChanged: root.makeStops()
+    Component.onCompleted: root.makeStops()
+    function makeStops() {
+        let made = []
+        for (let i = 0; i < root.stopCount; ++i)
+            made.push(stopComponent.createObject(root.stopsHost, { position: Qt.binding(() => root.stopList[i]?.position ?? 0),
+                                                                   color: Qt.binding(() => root.stopList[i]?.color ?? "transparent") }))
+        let old = [...root.stopObjects]
+        root.stopObjects = made
+        for (const s of old) s.destroy()
+    }
+    Component {
+        id: stopComponent
+        GradientStop {}
+    }
+
+    gradientItem: root.fillType === "Solid" ? solid : root.fillType === "Radial" ? radial : linear
+
+    LinearGradient {
+        id: linear
+        x1: root.gradX1
+        y1: root.gradY1
+        x2: root.gradX2
+        y2: root.gradY2
+        stops: root.stopsHost === linear ? root.stopObjects : []
+    }
+    RadialGradient {
+        id: radial
+        centerX: root.gradX1
+        centerY: root.gradY1
+        focalX: root.gradX1 + root.focusX
+        focalY: root.gradY1 + root.focusY
+        centerRadius: Math.hypot(root.endX - root.startX, root.endY - root.startY)
+        stops: root.stopsHost === radial ? root.stopObjects : []
+        // Read by the shape drawing with this gradient, wherever along the chain it is.
+        readonly property matrix4x4 fillMatrix: Studio.GradientMath.squash(root.gradX1, root.gradY1, root.gradX2, root.gradY2, root.aspect)
+    }
+    LinearGradient {
+        id: solid
+        GradientStop { position: 0; color: root.first }
+        GradientStop { position: 1; color: root.first }
+    }
+
+    // The texture as a tile, repeated across the shape from its corner as a
+    // pattern fills: a texture node has a size of its own.
+    readonly property Item tileSource: root.fillType === "Texture" ? root.texture : null
+    fillTexture: root.fillType === "Texture" ? (tile.sourceItem ? tile : null) : root.fillType === "Solid" ? null
+               : root.fillType === "Radial" ? radialFill : ramp
+    // A Shape lays a fill item a texel to a unit of the shape's own coordinates, whatever it is drawn at.
+    // The radial blend and the tile are drawn `density` texels to the unit, as sharp as the shape, so
+    // they are laid back over their size in units: else only their corner shows, `density` times larger.
+    function unitsPerTexel(units, texels) { return units > 0 && texels > 0 ? units / texels : 1 }
+    readonly property size texelInUnits: root.fillTexture === radialFill || root.fillTexture === tile
+        ? Qt.size(root.unitsPerTexel(root.fillTexture.width, root.fillTexture.textureSize.width),
+                  root.unitsPerTexel(root.fillTexture.height, root.fillTexture.textureSize.height))
+        : Qt.size(1, 1)
+    fillTransform: root.fillTexture === ramp ? ramp.fillTransform
+        : Qt.matrix4x4(root.texelInUnits.width, 0, 0, root.x, 0, root.texelInUnits.height, 0, root.y, 0, 0, 1, 0, 0, 0, 0, 1)
+
+    // The blend in float: Qt Quick's own gradients hold it at eight bits, and band once graded.
+    Studio.GradientRamp {
+        id: ramp
+        stops: root.fillType === "Linear" || root.fillType === "Radial" ? root.stopList : []
+        radial: root.fillType === "Radial"
+        start: Qt.point(root.gradX1, root.gradY1)
+        end: Qt.point(root.gradX2, root.gradY2)
+        visible: false
+    }
+    // A radial blend worked out at every pixel of the shape's surface, as sharp as the shape is drawn.
+    ShaderEffectSource {
+        id: radialFill
+        width: root.width
+        height: root.height
+        visible: false
+        hideSource: true
+        textureSize: Qt.size(Math.max(1, Math.ceil(root.width * root.density)), Math.max(1, Math.ceil(root.height * root.density)))
+        format: root.bitDepth > 16 ? ShaderEffectSource.RGBA32F : ShaderEffectSource.RGBA16F
+        sourceItem: root.fillType === "Radial" ? radialBlend : null
+        readonly property var gradientRamp: ramp
+    }
+    ShaderEffect {
+        id: radialBlend
+        width: root.width
+        height: root.height
+        visible: root.fillType === "Radial"
+        readonly property rect box: Qt.rect(root.x, root.y, root.width, root.height)
+        readonly property matrix4x4 toCircle: Studio.GradientMath.toUnitCircle(root.gradX1, root.gradY1, root.gradX2, root.gradY2, root.aspect)
+        readonly property point focal: Studio.GradientMath.focusInCircle(root.focusX, root.focusY, root.gradX1, root.gradY1, root.gradX2, root.gradY2)
+        readonly property real rowLength: ramp.length
+        readonly property var row: ramp
+        fragmentShader: "qrc:/shaders/radialgradient.frag.qsb"
+    }
+    Studio.TextureHelper {
+        id: tile
+        rootItem: root
+        targetItem: root.tileSource
+        x: root.tileSource ? root.tileSource.x - root.x : 0
+        y: root.tileSource ? root.tileSource.y - root.y : 0
+        width: root.tileSource ? root.tileSource.width : 0
+        height: root.tileSource ? root.tileSource.height : 0
+        // As sharp as the shape is drawn; `texelInUnits` lays it back over its size in units.
+        textureSize: Qt.size(Math.max(1, Math.ceil(tile.width * root.density)), Math.max(1, Math.ceil(tile.height * root.density)))
+        wrapMode: ShaderEffectSource.Repeat
+        visible: false
+    }
+
+    // The tile runs on this node's clock, as the target of any node does.
+    function pushTileState() {
+        if (!root.tileSource) return
+        root.tileSource.playing = root.playing
+        root.tileSource.speed = root.speed
+        root.updateTimestampOf(root.tileSource)
+    }
+    onTimestampChanged: pushTileState()
+    onPlayingChanged: pushTileState()
+    onSpeedChanged: pushTileState()
+    onTileSourceChanged: pushTileState()
+}

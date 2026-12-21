@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Rectangle Mask
+ * @description Keeps the grades above it inside a rectangle.
+ * @keywords box window square
+ * @typedef {MaskBase} RectangleMask
+ * @category Color Grading
+ * @icon draw-rectangle
+ * @weight 8
+ * @group Mask
+ * @groupicon edit-select-all
+ */
+import QtQuick
+import Studio
+
+MaskBase {}

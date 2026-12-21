@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// Typing in place: a TextEdit with transparent text laid over a node's own
+// drawing, through the module's placement, to take the keys so that only its
+// caret and selection show. What is typed is the node's `key` property.
+Item {
+    id: field
+
+    required property var tool
+    property var target: null
+    property string key: "text"
+    // When set, a run of typing is one undo step of this name, ended by
+    // commit() or cancel(), by the keys going elsewhere, or by another edit
+    // the module begins (a handle dragged).
+    property string undoText: ""
+    property bool typing: false
+    // Whether the edit has the keys: Enter accepts it ("enter"), or Ctrl+Enter where Enter breaks lines ("ctrlEnter"), and Escape cancels it.
+    property string accepting: ""
+    signal accepted()
+    signal cancelled()
+
+    // The box the text is laid out in, in the node's own coordinates; a height of -1 is as tall as the text.
+    property alias boxX: edit.x
+    property alias boxY: edit.y
+    property real boxWidth: edit.implicitWidth * textScale
+    property real boxHeight: -1
+    // How much smaller the text is drawn than `font` sets it, for a node laid out large and scaled down.
+    property real textScale: 1
+    property alias font: edit.font
+    property alias wrapMode: edit.wrapMode
+    property alias horizontalAlignment: edit.horizontalAlignment
+    property alias verticalAlignment: edit.verticalAlignment
+    property alias selectedTextColor: edit.selectedTextColor
+    readonly property real contentWidth: edit.contentWidth * textScale
+    // The laid-out height, which TextEdit keeps current where its contentHeight can lag a relayout.
+    readonly property real contentHeight: edit.implicitHeight * textScale
+
+    // The local-to-screen mapping as one matrix, so the TextEdit is transformed whole.
+    readonly property matrix4x4 editMatrix: {
+        let ox = target ? target.x : 0, oy = target ? target.y : 0
+        let toOrigin = Qt.matrix4x4()
+        toOrigin.translate(Qt.vector3d(-ox, -oy, 0))
+        let back = Qt.matrix4x4()
+        back.translate(Qt.vector3d(ox, oy, 0))
+        let view = Qt.matrix4x4()
+        view.scale(Qt.vector3d(tool.space.scaleX, tool.space.scaleY, 1))
+        view.translate(Qt.vector3d(-tool.viewRect.x, -tool.viewRect.y, 0))
+        return view.times(tool.scopeXform).times(back).times(tool.xform).times(toOrigin)
+    }
+
+    // What the node holds, followed as it changes elsewhere.
+    readonly property string value: target && target[key] !== undefined ? String(target[key]) : ""
+    onValueChanged: if (edit.text !== value) edit.text = value
+
+    // The target may arrive after completion. Text still reading as it came is
+    // picked whole: typing replaces it.
+    function refresh() {
+        if (!target) return
+        if (edit.text !== value) edit.text = value
+        edit.cursorPosition = edit.text.length
+        if (tool.manager && edit.text === String(tool.manager.defaultValue(target, key))) edit.selectAll()
+        edit.forceActiveFocus()
+    }
+
+    function commit() {
+        if (!typing) return
+        typing = false
+        tool.endEdit()
+    }
+
+    // Back to what the node held when the run began.
+    function cancel() {
+        if (!typing) return
+        typing = false
+        tool.cancelEdit()
+    }
+
+    onTargetChanged: refresh()
+    Component.onCompleted: refresh()
+    Connections {
+        target: field.tool
+        function onManagerChanged() { field.refresh() }
+        function onEditBeginning() { field.commit() }
+    }
+
+    transform: Matrix4x4 { matrix: field.editMatrix }
+
+    TextEdit {
+        id: edit
+        width: field.boxWidth / field.textScale
+        height: field.boxHeight >= 0 ? field.boxHeight / field.textScale : undefined
+        scale: field.textScale
+        transformOrigin: Item.TopLeft
+        color: "transparent"
+        selectByMouse: true
+        selectionColor: palette.highlight
+        selectedTextColor: palette.text
+        onActiveFocusChanged: if (!activeFocus) field.commit()
+        cursorDelegate: Rectangle { width: 2 / field.textScale; radius: width / 2; color: palette.highlight; visible: edit.cursorVisible }
+        onTextChanged: {
+            if (!field.target || String(field.target[field.key]) === text) return
+            // Typing only once its step is open: opening it closes an earlier run, not this one.
+            if (field.undoText !== "" && !field.typing) {
+                field.tool.beginEdit(field.undoText)
+                field.typing = true
+            }
+            field.tool.setProp(field.target, field.key, text)
+        }
+        // Escape is the edit's, not the window's, while the edit has the keys.
+        Keys.onShortcutOverride: (event) => event.accepted = field.accepting !== "" && event.key === Qt.Key_Escape
+        Keys.onPressed: (event) => {
+            let enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            event.accepted = field.accepting !== "" && (event.key === Qt.Key_Escape
+                || (enter && (field.accepting === "enter" || !!(event.modifiers & Qt.ControlModifier))))
+            if (!event.accepted) return
+            if (enter) field.accepted()
+            else field.cancelled()
+        }
+    }
+}

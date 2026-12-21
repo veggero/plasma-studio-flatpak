@@ -1,0 +1,205 @@
+/**
+ * @edit Relight
+ * @select Relight
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A Relight node's lights on the picture: the point light as a dot in its
+// colour, dragged where it should shine from; the key light as a dot on a dial
+// round the middle - its angle is where the light comes from, and the nearer
+// the middle, the higher it stands over the picture. A light narrowed into a
+// spot gains an aim handle: the way from the light to it is where the spot
+// points, and the farther out, the more it tilts from straight in.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var relight: editTarget
+
+    function clamp01(v) { return Math.max(0, Math.min(1, v)) || 0 }
+
+    // A point given in fractions of the element, on screen.
+    function fractionToScreen(fx, fy) {
+        return relight ? editToScreen(relight.x + relight.width * fx, relight.y + relight.height * fy) : Qt.point(0, 0)
+    }
+
+    // The dial's radius, in element units: a third of the short side.
+    readonly property real dialRadius: relight ? Math.min(relight.width, relight.height) / 3 : 0
+    readonly property point centreScreen: fractionToScreen(0.5, 0.5)
+    readonly property real dialScreenRadius: {
+        if (!relight) return 0
+        const edge = editToScreen(relight.x + relight.width / 2 + dialRadius, relight.y + relight.height / 2)
+        return Math.hypot(edge.x - centreScreen.x, edge.y - centreScreen.y)
+    }
+
+    // Where the key light's dot sits: along its angle, nearer the middle the higher it is.
+    readonly property point keyScreen: {
+        if (!relight) return Qt.point(0, 0)
+        const a = relight.keyAngle * Math.PI / 180
+        const reach = dialRadius * (1 - relight.keyElevation / 90)
+        return editToScreen(relight.x + relight.width / 2 + Math.sin(a) * reach,
+                            relight.y + relight.height / 2 - Math.cos(a) * reach)
+    }
+
+    // The spot's aim handle: this far from the light when aimed straight in,
+    // out to a dial radius more at its greatest tilt.
+    readonly property real aimInset: 26
+    readonly property bool spot: relight !== null && relight.lightSpread < 179
+    readonly property point lightScreen: relight ? fractionToScreen(relight.lightX, relight.lightY) : Qt.point(0, 0)
+    readonly property point aimScreen: {
+        if (!relight) return Qt.point(0, 0)
+        const a = relight.spotAngle * Math.PI / 180
+        const reach = aimInset + dialScreenRadius * relight.spotTilt / 80
+        return Qt.point(lightScreen.x + Math.sin(a) * reach, lightScreen.y - Math.cos(a) * reach)
+    }
+
+    function setAimFrom(sx, sy) {
+        const dx = sx - lightScreen.x, dy = sy - lightScreen.y
+        const reach = Math.max(0, Math.hypot(dx, dy) - aimInset)
+        tool.setProp(relight, "spotAngle", Math.round(Math.atan2(dx, -dy) * 180 / Math.PI))
+        tool.setProp(relight, "spotTilt", Math.round(80 * Math.min(1, reach / Math.max(1, dialScreenRadius))))
+    }
+
+    function setKeyFrom(sx, sy) {
+        const p = editToLocal(sx, sy)
+        const dx = p.x - (relight.x + relight.width / 2), dy = p.y - (relight.y + relight.height / 2)
+        const reach = Math.min(1, Math.hypot(dx, dy) / Math.max(1, dialRadius))
+        tool.setProp(relight, "keyAngle", Math.round(Math.atan2(dx, -dy) * 180 / Math.PI))
+        tool.setProp(relight, "keyElevation", Math.round(90 * (1 - reach)))
+    }
+
+    // The dial, and the key light's arm from its middle.
+    Rectangle {
+        visible: tool.relight !== null
+        z: 3
+        width: tool.dialScreenRadius * 2
+        height: width
+        radius: width / 2
+        x: Math.round(tool.centreScreen.x - width / 2)
+        y: Math.round(tool.centreScreen.y - height / 2)
+        color: "transparent"
+        border.color: palette.highlight
+        border.width: 1
+        opacity: 0.45
+    }
+    Rectangle {
+        visible: tool.relight !== null
+        z: 3
+        readonly property real length: Math.hypot(tool.keyScreen.x - tool.centreScreen.x, tool.keyScreen.y - tool.centreScreen.y)
+        width: length
+        height: 1
+        x: tool.centreScreen.x
+        y: tool.centreScreen.y
+        transformOrigin: Item.Left
+        rotation: Math.atan2(tool.keyScreen.y - tool.centreScreen.y, tool.keyScreen.x - tool.centreScreen.x) * 180 / Math.PI
+        antialiasing: true
+        color: palette.highlight
+        opacity: 0.7
+    }
+
+    DragHandle {
+        objectName: "relightKeyHandle"
+        tool: tool
+        visible: tool.relight !== null
+        pos: tool.keyScreen
+        editText: i18n("Move Key Light")
+        dragged: p => tool.setKeyFrom(p.x, p.y)
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 20
+            height: 20
+            radius: width / 2
+            color: tool.relight ? tool.relight.keyColor : "white"
+            border.color: palette.highlight
+            border.width: 2
+            Kirigami.Icon {
+                anchors.centerIn: parent
+                width: 12
+                height: 12
+                source: "brightness-high-symbolic"
+                color: "#232629"
+                isMask: true
+            }
+        }
+    }
+
+    // The spot's beam, from the light to its aim.
+    Rectangle {
+        visible: tool.spot
+        z: 3
+        readonly property real length: Math.hypot(tool.aimScreen.x - tool.lightScreen.x, tool.aimScreen.y - tool.lightScreen.y)
+        width: length
+        height: 1
+        x: tool.lightScreen.x
+        y: tool.lightScreen.y
+        transformOrigin: Item.Left
+        rotation: Math.atan2(tool.aimScreen.y - tool.lightScreen.y, tool.aimScreen.x - tool.lightScreen.x) * 180 / Math.PI
+        antialiasing: true
+        color: palette.highlight
+        opacity: 0.7
+    }
+
+    DragHandle {
+        objectName: "relightAimHandle"
+        tool: tool
+        visible: tool.spot
+        pos: tool.aimScreen
+        editText: i18n("Aim Spot")
+        dragged: p => tool.setAimFrom(p.x, p.y)
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 14
+            height: 14
+            radius: width / 2
+            color: palette.base
+            border.color: palette.highlight
+            border.width: 2
+            Rectangle {
+                anchors.centerIn: parent
+                width: 4
+                height: 4
+                radius: 2
+                color: palette.highlight
+            }
+        }
+    }
+
+    DragHandle {
+        objectName: "relightPointHandle"
+        tool: tool
+        visible: tool.relight !== null
+        pos: tool.relight ? tool.fractionToScreen(tool.relight.lightX, tool.relight.lightY) : Qt.point(0, 0)
+        editText: i18n("Move Light")
+        dragged: p => {
+            const l = tool.editToLocal(p.x, p.y)
+            tool.setProp(tool.relight, "lightX", tool.clamp01((l.x - tool.relight.x) / tool.relight.width))
+            tool.setProp(tool.relight, "lightY", tool.clamp01((l.y - tool.relight.y) / tool.relight.height))
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 24
+            height: 24
+            radius: width / 2
+            color: tool.relight ? tool.relight.lightColor : "white"
+            border.color: palette.highlight
+            border.width: 2
+            Kirigami.Icon {
+                anchors.centerIn: parent
+                width: 14
+                height: 14
+                source: "flashlight-on-symbolic"
+                color: "#232629"
+                isMask: true
+            }
+        }
+    }
+}

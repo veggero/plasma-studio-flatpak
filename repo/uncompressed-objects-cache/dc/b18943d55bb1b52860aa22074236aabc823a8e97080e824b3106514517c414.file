@@ -1,0 +1,38 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Checkerboard
+ * @description Alternating squares in two colors.
+ * @keywords checker pattern squares
+ * @typedef {TexturePattern} Checkerboard
+ * @category Multimedia
+ * @icon games-config-board
+ * @weight 70
+ * @group Texture
+ * @groupicon texture
+ * @param {color} colorA - First color
+ * @param {color} colorB - Second color
+ * @param {number} cellSize - Cell size
+ * @param {slider<0,10>} animationSpeed - Scroll speed
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.TexturePattern {
+    id: root
+
+    property string colorA: "white"
+    property string colorB: "black"
+    property real cellSize: 64
+
+    Studio.TexturePattern.Frame {
+
+        property color colorA: root.colorA
+        property color colorB: root.colorB
+        property real cellSize: Math.max(1, root.cellSize)
+        property real scroll: root.patternSeconds * root.cellSize
+
+        fragmentShader: "qrc:/shaders/tex_checkerboard.frag.qsb"
+    }
+}

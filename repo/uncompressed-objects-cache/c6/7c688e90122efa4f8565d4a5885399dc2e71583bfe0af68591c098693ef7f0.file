@@ -1,0 +1,86 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Export saveOthersControl
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Other photos saved with the edit this still is of, a whole folder of them
+// picked at once: the button that picks them, then how far it has come and
+// the button that stops it.
+SettingRow {
+    id: root
+
+    readonly property var node: root.sourceItem
+    readonly property bool saving: !!root.node && root.node.savingOthers
+    readonly property int done: root.saving ? root.node.othersSaved + root.node.othersProblems.length : 0
+
+    Button {
+        objectName: "saveOthers"
+        visible: !root.saving
+        Layout.fillWidth: true
+        text: i18nc("@action:button other photos saved with this edit", "Choose and Save…")
+        icon.name: "document-save-all"
+        onClicked: chooser.open()
+        ToolTip.text: i18n("Save more photos with this edit, each beside the File under its own name. The project keeps its own photo.")
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+    ProgressBar {
+        objectName: "saveOthersProgress"
+        visible: root.saving
+        Layout.fillWidth: true
+        from: 0
+        to: Math.max(1, root.node?.othersTotal ?? 1)
+        value: root.done
+    }
+    Label {
+        objectName: "saveOthersFacts"
+        visible: root.saving
+        Layout.maximumWidth: root.width / 2
+        text: root.saving ? i18nc("@info %1 the place of the photo being saved among the photos picked, %2 how many were picked, %3 its file name", "%1 of %2: %3",
+                                  root.done + 1, root.node.othersTotal, root.node.fileName(root.node.othersCurrent)) : ""
+        font: Studio.SettingStyle.font
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+        elide: Text.ElideMiddle
+    }
+    ToolButton {
+        objectName: "saveOthersStop"
+        visible: root.saving
+        icon.name: "dialog-cancel"
+        display: AbstractButton.IconOnly
+        text: i18nc("@action:button stop saving the other photos", "Stop")
+        onClicked: root.node.stopSavingOthers()
+        ToolTip.text: i18n("Stop after the photo being saved")
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    FileDialog {
+        id: chooser
+        title: i18nc("@title:window", "Choose the Photos to Save")
+        fileMode: FileDialog.OpenFiles
+        currentFolder: root.node && root.node.photoFile ? Studio.MediaResolver.folderOf(root.node.photoFile) : Studio.LastFolder.folder
+        // A Raw Photo node also passes a developed picture through; an Image node reads no raw.
+        nameFilters: root.node?.photoNode()?.isRaw !== undefined ? Studio.MediaResolver.openFilters(["Image", "RawImage"])
+                                                                 : Studio.MediaResolver.nameFiltersFor("Image")
+        onAccepted: root.saveChosen(selectedFiles.map(f => String(f)))
+    }
+    // With no File yet, it asks for one, which says where they go and as what.
+    function saveChosen(files) {
+        if (root.node.exportPath) return root.node.saveOthers(files)
+        fileDialog.openFor(root.node, i18nc("@title:window", "Save the Photos Beside This File"), n => n.saveOthers(files))
+    }
+    readonly property alias fileDialog: fileDialog
+    Studio.ExportFileDialog {
+        id: fileDialog
+        manager: root.manager
+    }
+}

@@ -1,0 +1,265 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// The preview's camera: which rectangle of the previewed node is on screen,
+// and everything that moves it - zoom, pan, resize and a switch of node.
+QtObject {
+    id: camera
+
+    property var node: null
+    property real containerWidth: 0
+    property real containerHeight: 0
+    // Maps screen pixels to element ones.
+    property var space: null
+    property var manager: null
+
+    // The crop window in the node's own units; zoomLevel is derived from it.
+    property real viewCropWidth: 0
+    property real viewCropHeight: 0
+    property real panX: 0
+    property real panY: 0
+    // Whether the user has zoomed or panned since the last resetZoom(), so a resize keeps their framing.
+    property bool userFramed: false
+    // Air around a fitted node in screen pixels, so the outermost handles and
+    // the chips above and below the page have room.
+    readonly property real fitMarginPx: 48
+    // What the rulers take along the left and top edges; a fitted page centres in the rest.
+    property real insetLeft: 0
+    property real insetTop: 0
+    onInsetLeftChanged: refitIfNotZoomed()
+    onInsetTopChanged: refitIfNotZoomed()
+
+    // A function: a derived property read inside its own dependency's change handler is stale.
+    function aspect() { return camera.containerHeight ? camera.containerWidth / camera.containerHeight : 1 }
+
+    // What a fit frames: the node's bounds, or a group's as they were when it settled.
+    function boundsOf(node) {
+        if (node && node === camera.node && camera.boxFollowsContent && camera.fitBox.width > 0) return camera.fitBox
+        return node ? Qt.rect(node.x, node.y, node.width, node.height) : Qt.rect(0, 0, 0, 0)
+    }
+
+    // The zoom-1 window: the node's bounds fitted inside the margin, padded to the container's aspect.
+    function baseCropFor(node) {
+        let b = boundsOf(node)
+        let cw = camera.containerWidth, ch = camera.containerHeight
+        if (!b.width || !b.height || cw <= 0 || ch <= 0) return Qt.size(0, 0)
+        let m = Math.min(fitMarginPx, cw / 6, ch / 6)
+        let s = Math.min((cw - insetLeft - 2 * m) / b.width, (ch - insetTop - 2 * m) / b.height)
+        return Qt.size(cw / s, ch / s)
+    }
+
+    // The fitted window's origin: the node's middle on the middle of the space the rulers leave.
+    function basePanFor(node, base) {
+        let b = boundsOf(node)
+        if (!node || !base.width || camera.containerWidth <= 0) return Qt.point(0, 0)
+        let perPx = base.width / camera.containerWidth
+        return Qt.point((b.x - node.x) + b.width / 2 - (insetLeft + (camera.containerWidth - insetLeft) / 2) * perPx,
+                        (b.y - node.y) + b.height / 2 - (insetTop + (camera.containerHeight - insetTop) / 2) * perPx)
+    }
+
+    readonly property real baseCropWidth: baseCropFor(camera.node).width
+    readonly property real baseCropHeight: baseCropFor(camera.node).height
+    readonly property real zoomLevel: baseCropWidth > 0 && viewCropWidth > 0 ? baseCropWidth / viewCropWidth : 1
+    // The window in the node's coordinates, including the node's own x/y.
+    readonly property rect viewRect: camera.node ? Qt.rect(camera.node.x + panX, camera.node.y + panY, viewCropWidth, viewCropHeight) : Qt.rect(0, 0, 0, 0)
+
+    function resetZoom() {
+        glide.stop()
+        userFramed = false
+        let base = baseCropFor(camera.node)
+        let pan = basePanFor(camera.node, base)
+        viewCropWidth = base.width
+        viewCropHeight = base.height
+        // panX/panY count from the node's own origin, as a Crop's cropX/cropY do.
+        panX = pan.x
+        panY = pan.y
+        trackNodeOrigin()
+    }
+
+    // A framing the user chose, kept per node id so coming back restores it.
+    property var framingById: ({})
+
+    function framingKey(node) { return node && camera.manager ? camera.manager.nodeIdOf(node) : -1 }
+
+    function rememberFraming(node) {
+        let key = framingKey(node)
+        if (key < 0 || viewCropWidth <= 0 || viewCropHeight <= 0) return
+        let live = {}
+        for (let k in framingById) if (camera.manager && camera.manager.nodeById(parseInt(k))) live[k] = framingById[k]
+        framingById = live
+        framingById[key] = { panX: panX, panY: panY, cropWidth: viewCropWidth, cropHeight: viewCropHeight, userFramed: userFramed }
+    }
+
+    // Whether a window lands on the node at all, as a fraction of the smaller of the two.
+    function framingShowsContent(node, px, py, w, h) {
+        if (!node || w <= 0 || h <= 0 || !node.width || !node.height) return false
+        let l = Math.max(0, px), t = Math.max(0, py), r = Math.min(node.width, px + w), b = Math.min(node.height, py + h)
+        return r > l && b > t && (r - l) * (b - t) / Math.min(w * h, node.width * node.height) >= 0.02
+    }
+
+    function restoreFraming(node) {
+        let saved = framingById[framingKey(node)]
+        if (!saved || !saved.userFramed || !framingShowsContent(node, saved.panX, saved.panY, saved.cropWidth, saved.cropHeight)) return false
+        viewCropWidth = saved.cropWidth
+        viewCropHeight = saved.cropHeight
+        panX = saved.panX
+        panY = saved.panY
+        userFramed = true
+        trackNodeOrigin()
+        reconcileCropAspect()
+        return true
+    }
+
+    function refitIfNotZoomed() {
+        if (!userFramed) resetZoom()
+        else reconcileCropAspect()
+    }
+
+    // A window whose aspect no longer matches the container's is drawn
+    // stretched: rescale it about its centre, preserving area.
+    function reconcileCropAspect() {
+        if (!camera.node || viewCropWidth <= 0 || viewCropHeight <= 0) return
+        let ca = aspect()
+        if (ca <= 0 || Math.abs(viewCropWidth / viewCropHeight - ca) < 1e-6) return
+        let newWidth = Math.sqrt(viewCropWidth * viewCropHeight * ca), newHeight = newWidth / ca
+        panX += (viewCropWidth - newWidth) / 2
+        panY += (viewCropHeight - newHeight) / 2
+        viewCropWidth = newWidth
+        viewCropHeight = newHeight
+    }
+
+    property real lastNodeX: 0
+    property real lastNodeY: 0
+    property var lastActiveNode: null
+    // Set from NodeManager.activeNodeWrapped: the next node change is the same node gaining a parent.
+    property var pendingWrapGroup: null
+    // And what holds the node there: a Crop goes on through a placement sliding it to the page's corner.
+    property var pendingWrapHeld: null
+
+    onNodeChanged: {
+        if (lastActiveNode && lastActiveNode !== camera.node) rememberFraming(lastActiveNode)
+        takeFitBox()
+        if (camera.node && camera.node === pendingWrapGroup) carryFramingOver()
+        else if (!camera.node || !restoreFraming(camera.node)) resetZoom()
+        pendingWrapGroup = null
+        pendingWrapHeld = null
+        arriving.restart()
+    }
+
+    // A group's box follows what is in it, keyed or played: once the group has
+    // been on show a moment, a fit frames the box it had then, and its growing
+    // or shrinking leaves the view where it is. A page's size is its own.
+    readonly property bool boxFollowsContent: !!camera.node
+        && Studio.JSDocParser.typeDerivesFrom(Studio.JSDocParser.getComponentName(camera.node), "BaseGroup")
+        && !("width" in Studio.JSDocParser.getNodeSettingNames(camera.node))
+    property rect fitBox
+    property Timer arriving: Timer { interval: 2000 }
+    function takeFitBox() { camera.fitBox = camera.node ? Qt.rect(camera.node.x, camera.node.y, camera.node.width, camera.node.height) : Qt.rect(0, 0, 0, 0) }
+    function boundsChanged() {
+        if (camera.boxFollowsContent && !camera.arriving.running && camera.fitBox.width > 0 && camera.fitBox.height > 0) return
+        camera.takeFitBox()
+        camera.refitIfNotZoomed()
+    }
+
+    // A group's x/y follow its children, so the pan compensates by the delta the origin moved;
+    // what was on show stays put on screen, where the group now holds it.
+    function carryFramingOver() {
+        const held = pendingWrapHeld
+        panX += (held ? held.x : lastNodeX) - camera.node.x
+        panY += (held ? held.y : lastNodeY) - camera.node.y
+        trackNodeOrigin()
+    }
+
+    property Connections nodeGeometry: Connections {
+        target: camera.node
+        function onXChanged() { camera.panX -= camera.node.x - camera.lastNodeX; camera.lastNodeX = camera.node.x }
+        function onYChanged() { camera.panY -= camera.node.y - camera.lastNodeY; camera.lastNodeY = camera.node.y }
+        function onWidthChanged() { camera.boundsChanged() }
+        function onHeightChanged() { camera.boundsChanged() }
+    }
+
+    onContainerWidthChanged: refitIfNotZoomed()
+    onContainerHeightChanged: refitIfNotZoomed()
+
+    function trackNodeOrigin() {
+        lastNodeX = camera.node ? camera.node.x : 0
+        lastNodeY = camera.node ? camera.node.y : 0
+        lastActiveNode = camera.node
+    }
+
+    // A framing reached smoothly: the zoom menu, the fit button, the keys.
+    property ParallelAnimation glide: ParallelAnimation {
+        NumberAnimation { id: glideW; target: camera; property: "viewCropWidth"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+        NumberAnimation { id: glideH; target: camera; property: "viewCropHeight"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+        NumberAnimation { id: glideX; target: camera; property: "panX"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+        NumberAnimation { id: glideY; target: camera; property: "panY"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+        onFinished: camera.trackNodeOrigin()
+    }
+
+    function glideTo(w, h, px, py) {
+        glide.stop()
+        glideW.to = w
+        glideH.to = h
+        glideX.to = px
+        glideY.to = py
+        glide.start()
+    }
+
+    // Back to the fitted framing, gliding there.
+    function fit() {
+        if (!camera.node) return
+        takeFitBox()
+        let base = baseCropFor(camera.node)
+        let pan = basePanFor(camera.node, base)
+        userFramed = false
+        glideTo(base.width, base.height, pan.x, pan.y)
+    }
+
+    // `s` screen pixels per page unit, about the middle of the view. The node's
+    // origin lands on a whole screen pixel, so at 100% each pixel of the page
+    // is one on screen rather than sampled between two.
+    function zoomToScale(s) {
+        if (!camera.node || !(s > 0) || camera.containerWidth <= 0) return
+        let w = camera.containerWidth / s, h = camera.containerHeight / s
+        let cx = panX + viewCropWidth / 2, cy = panY + viewCropHeight / 2
+        userFramed = true
+        glideTo(w, h, Math.round((cx - w / 2) * s) / s, Math.round((cy - h / 2) * s) / s)
+    }
+
+    // One step along `levels` from the present scale, in (+1) or out (-1).
+    function zoomStep(levels, direction) {
+        let now = camera.space ? camera.space.scaleX : 1
+        let next = direction > 0 ? levels.find(l => l > now * 1.001) : levels.slice().reverse().find(l => l < now / 1.001)
+        if (next !== undefined) zoomToScale(next)
+    }
+
+    // Unbounded: resetZoom() is the way back.
+    function panBy(dxScreen, dyScreen) {
+        if (!camera.node || !camera.space.scaleX || !camera.space.scaleY) return
+        glide.stop()
+        userFramed = true
+        panX += dxScreen / camera.space.scaleX
+        panY += dyScreen / camera.space.scaleY
+    }
+
+    // Zooms by `factor`, keeping the point under (screenX, screenY) still.
+    function zoomBy(factor, screenX, screenY) {
+        if (!camera.node || !camera.space.scaleX || !camera.space.scaleY) return
+        let under = camera.space.toElement(screenX, screenY)
+        let newZoom = Math.max(0.1, Math.min(32, zoomLevel * factor))
+        if (newZoom === zoomLevel) return
+        glide.stop()
+        userFramed = true
+        // The new scales, read before the crop moves `space` on.
+        let ratio = newZoom / zoomLevel
+        let newScaleX = camera.space.scaleX * ratio, newScaleY = camera.space.scaleY * ratio
+        viewCropWidth = baseCropWidth / newZoom
+        viewCropHeight = baseCropHeight / newZoom
+        panX = under.x - camera.node.x - screenX / newScaleX
+        panY = under.y - camera.node.y - screenY / newScaleY
+    }
+}

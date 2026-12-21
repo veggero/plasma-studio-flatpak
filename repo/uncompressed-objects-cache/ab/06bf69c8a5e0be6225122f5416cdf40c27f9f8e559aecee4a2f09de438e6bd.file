@@ -1,0 +1,60 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Light
+ * @description Base for the lights of a 3D scene - color, brightness and the shadows they throw. Aim one with a 3D Transform and wire it into the same 3D Camera as the objects it should fall on.
+ * @typedef {Object3D} Light3D
+ * @param {color} color - Color
+ * @param {slider<0,10>} brightness - Brightness
+ * @param {slider<0,1>} ambient - Ambient fill
+ * @param {bool} castsShadow - Cast shadows
+ * @param {slider<0,100>} shadowStrength - Shadows
+ * @param {slider<0,20>} shadowSoftness - Softness
+ * @param {slider<0,50>} shadowBias - Bias
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Object3D {
+    id: root
+
+    // One of "Directional", "Point" or "Spot", set by the concrete node.
+    property string kind: "Directional"
+
+    property color color: "white"
+    property real brightness: 1
+    property real ambient: 0.2
+
+    property bool castsShadow: true
+    property real shadowStrength: 75
+    property real shadowSoftness: 4
+    // How far a surface is pushed from the light before it is measured, which
+    // stops it shadowing itself into stripes, as a round shape's shaded edge would.
+    property real shadowBias: 30
+
+    // Only a Spot has a cone: how wide, and how much of it is the soft edge.
+    property real coneAngle: 40
+    property real coneSoftness: 0.3
+
+    // How fast a Point or a Spot dies with distance: 0 never, 1 inverse square.
+    property real falloff: 1
+
+    lights: [{
+        originId: root.originId,
+        kind: root.kind,
+        color: root.color,
+        brightness: root.brightness,
+        fill: Qt.rgba(root.ambient, root.ambient, root.ambient, 1),
+        castsShadow: root.castsShadow,
+        shadowStrength: root.shadowStrength,
+        shadowSoftness: root.shadowSoftness,
+        shadowBias: root.shadowBias,
+        coneAngle: root.coneAngle,
+        innerCone: root.coneAngle * (1 - root.coneSoftness),
+        falloff: root.falloff,
+        pos: Qt.vector3d(0, 0, 0),
+        rot: Qt.quaternion(1, 0, 0, 0),
+        scale: 1
+    }]
+}

@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Rendering Delay
+ * @description Holds back only the picture, to put it in sync with the sound.
+ * @keywords sync offset lip
+ * @typedef {InheritElement} RenderingDelay
+ * @category Video Elements
+ * @icon media-seek-backward
+ * @weight 38
+ * @group Time
+ * @param {number} lookBehind - Delay
+ */
+import QtQuick
+import Studio
+
+PassThrough {
+    property real lookBehind: 0
+
+    t: target?.t ?? 0
+    contentDuration: target?.duration ?? 0
+
+    function mapTimeToElement(t, el) { return t }
+    function mapTimeFromElement(t, el) { return t + lookBehind }
+
+    // Held at its start for the first `lookBehind`, as Element's version holds a time: never what
+    // comes before it, which a Clip under it has cut off.
+    function timestampFor(el) { return Math.max(el?.t ?? 0, mapTimeToElement(timestamp - lookBehind, el)) }
+    // Held, it stands still rather than plays: a target playing at its start would move the
+    // playhead on to where that start shows, a `lookBehind` ahead.
+    function elementIsPlaying(el) {
+        if (!el) return false
+        if (el.duration === 0) return true
+        const at = Math.min(timestamp, t + duration - 0.001) - lookBehind
+        return at >= el.t && el.showsAt(at)
+    }
+    // Its target's start is still shown while it stands there.
+    pictureOn: !target || target.pictureOn !== false
+}

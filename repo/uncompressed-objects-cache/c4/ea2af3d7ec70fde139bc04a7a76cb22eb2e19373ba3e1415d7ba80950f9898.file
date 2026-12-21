@@ -1,0 +1,79 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// A Gaussian blur of a texture in two passes, across and then down. Once the
+// blur is wide, each pass writes a smaller texture than it reads, a power of
+// two smaller, keeping two to four texels per sigma: a wide blur is then no
+// slower than a narrow one, and every texel under it is still read.
+// `output` covers the same UV space as `source`; with nothing to blur it is
+// `source` itself.
+Item {
+    id: root
+
+    required property var source
+    // The source texture's size, in texels.
+    required property size sourceSize
+    // How far the blur reaches on each axis, in source texels: there each
+    // texel weighs in at 4% of the middle one, sigma being two fifths of it.
+    required property vector2d reach
+    // A tap past these (left, top, right, bottom, in source UV) reads the
+    // texel on them instead, so the blur repeats those edges.
+    property vector4d bounds: Qt.vector4d(-1e9, -1e9, 1e9, 1e9)
+    property int format: ShaderEffectSource.RGBA16F
+    property bool wanted: true
+
+    readonly property bool blurring: wanted && (reach.x >= 0.5 || reach.y >= 0.5)
+                                     && sourceSize.width > 0 && sourceSize.height > 0
+    readonly property var output: blurring ? down.output : source
+
+    // How much smaller each pass writes than it reads, on each axis.
+    function shrinkFor(reach) {
+        const sigma = reach / 2.5
+        return sigma < 4 ? 1 : Math.pow(2, Math.floor(Math.log2(sigma / 2)))
+    }
+    // Not blurring, each pass keeps a single texel: a level Linear Blur would
+    // read but Blur does not, or a bypassed blur's, would otherwise hold a
+    // texture the size of the picture.
+    readonly property size acrossSize: blurring ? Qt.size(Math.ceil(sourceSize.width / shrinkFor(reach.x)), sourceSize.height)
+                                                : Qt.size(1, 1)
+    readonly property size downSize: blurring ? Qt.size(acrossSize.width, Math.ceil(sourceSize.height / shrinkFor(reach.y)))
+                                              : Qt.size(1, 1)
+
+    component Pass: ShaderEffect {
+        id: pass
+        required property var source
+        required property size size
+        required property real reach
+        // One texel of `source` along the pass, in its UV.
+        required property vector2d dir
+        readonly property vector4d bounds: root.bounds
+        width: size.width
+        height: size.height
+        blending: false
+        fragmentShader: "qrc:/shaders/blurpass.frag.qsb"
+        readonly property var output: ShaderEffectSource {
+            sourceItem: pass
+            hideSource: true
+            visible: false
+            live: root.blurring
+            format: root.format
+            textureSize: pass.size
+        }
+    }
+    Pass {
+        id: across
+        source: root.source
+        size: root.acrossSize
+        reach: root.reach.x
+        dir: Qt.vector2d(1 / Math.max(1, root.sourceSize.width), 0)
+    }
+    Pass {
+        id: down
+        source: across.output
+        size: root.downSize
+        reach: root.reach.y
+        dir: Qt.vector2d(0, 1 / Math.max(1, root.sourceSize.height))
+    }
+}

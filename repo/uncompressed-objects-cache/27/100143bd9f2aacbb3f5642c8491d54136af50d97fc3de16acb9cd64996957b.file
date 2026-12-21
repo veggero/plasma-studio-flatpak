@@ -1,0 +1,236 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The box a point curve is drawn and dragged in: a quarter grid, the
+// identity line dashed, the channels not being edited faint behind, the
+// playhead on a time curve, and one handle per point of the edited curve.
+Rectangle {
+    id: plot
+
+    required property var curves
+    required property var channelNames
+    // -1 is every channel together, drawn as `points`.
+    required property int channel
+    required property var points
+    property bool editable: true
+    required property int selected
+    property var manager
+    // The element whose clock the x axis is, on a time curve; null otherwise.
+    property Item element
+    // The value range both axes share, and where the ends of the data are.
+    required property real domainMin
+    required property real domainMax
+    required property real rawMin
+    required property real rawMax
+    // What a curve changing nothing holds, dashed across: NaN for the identity line y = x.
+    property real neutral: NaN
+    // An axis of hues rather than tones: the hues run along its foot.
+    property bool hueAxis: false
+    // How the curve runs between its points, a Studio.CurveMath.Shape.
+    property int shape: Studio.CurveMath.Smooth
+
+    signal pointMoved(int index, real x, real y)
+    signal pointAdded(real x)
+    signal pointPicked(int index)
+    signal seekRequested(real time)
+    signal draggingChanged(bool dragging)
+    signal removeRequested()
+
+    readonly property real span: Math.max(1e-9, domainMax - domainMin)
+    // Inset by half a handle, so a point on the edge of the range draws whole.
+    readonly property real inset: Math.round(Kirigami.Units.gridUnit * 0.35)
+    readonly property real plotWidth: Math.max(1, width - 2 * inset)
+    readonly property real plotHeight: Math.max(1, height - 2 * inset)
+
+    function toX(v) { return inset + (v - domainMin) / span * plotWidth }
+    function toY(v) { return height - inset - (v - domainMin) / span * plotHeight }
+    function fromX(px) { return domainMin + (px - inset) / plotWidth * span }
+    function fromY(py) { return domainMin + (height - inset - py) / plotHeight * span }
+    function nearest(v, candidates, threshold) { return candidates.find(c => Math.abs(v - c) < threshold) ?? v }
+
+    // Snapping in the value's own units: the ends, the playhead, and y == x first.
+    function snapX(v) {
+        let candidates = [rawMin, rawMax]
+        if (element) candidates.push(element.timestamp)
+        return plot.nearest(v, candidates, 8 / plotWidth * span)
+    }
+    function snapY(v, x) { return plot.nearest(v, [isNaN(plot.neutral) ? x : plot.neutral, rawMin, rawMax], 8 / plotHeight * span) }
+    function snappedX(px) { return snapX(fromX(px)) }
+    function snappedY(py, x) { return snapY(fromY(py), x) }
+
+    // Red, green and blue in their own colours; the rest, and all together, in the text colour.
+    function channelColor(i) {
+        let name = (plot.channelNames[i] || "").toLowerCase()
+        return name.startsWith("red") ? "#e05252" : name.startsWith("green") ? "#3bb33b"
+             : name.startsWith("blue") ? "#4a8fe0" : Kirigami.Theme.textColor
+    }
+    readonly property color curveColor: plot.channel >= 0 ? plot.channelColor(plot.channel) : Kirigami.Theme.textColor
+
+    implicitHeight: Kirigami.Units.gridUnit * 7
+    radius: Kirigami.Units.cornerRadius
+    color: Kirigami.Theme.alternateBackgroundColor
+    border.width: 1
+    border.color: activeFocus ? Kirigami.Theme.highlightColor : Studio.SettingStyle.border(Kirigami.Theme)
+    clip: true
+    activeFocusOnTab: true
+    Keys.onDeletePressed: plot.removeRequested()
+    Keys.onBackPressed: plot.removeRequested()
+    // Escape lets the picked point go, and its row with it.
+    Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape && plot.selected >= 0
+    Keys.onEscapePressed: plot.pointPicked(-1)
+
+    // What the curve is applied to, faint behind it; nothing on a time curve.
+    property var picture: null
+    ToneBackdrop {
+        x: plot.inset
+        y: plot.inset
+        width: plot.plotWidth
+        height: plot.plotHeight
+        visible: !!plot.picture
+        picture: plot.picture
+        manager: plot.manager
+    }
+
+    Canvas {
+        visible: plot.hueAxis
+        x: plot.inset
+        y: plot.height - plot.inset - height
+        width: plot.plotWidth
+        height: Math.round(Kirigami.Units.smallSpacing * 1.5)
+        onPaint: {
+            let ctx = getContext("2d")
+            let ramp = ctx.createLinearGradient(0, 0, width, 0)
+            for (let h = 0; h <= 360; h += 30) ramp.addColorStop(h / 360, Studio.GradeMath.fromOklch(0.75, 0.12, h))
+            ctx.fillStyle = ramp
+            ctx.fillRect(0, 0, width, height)
+        }
+        onWidthChanged: requestPaint()
+    }
+
+    Canvas {
+        id: canvas
+        anchors.fill: parent
+
+        function strokePath(ctx, pts, color, width) {
+            if (pts.length < 2) return
+            ctx.beginPath()
+            for (let i = 0; i < pts.length; ++i)
+                i ? ctx.lineTo(plot.toX(pts[i][0]), plot.toY(pts[i][1])) : ctx.moveTo(plot.toX(pts[i][0]), plot.toY(pts[i][1]))
+            ctx.strokeStyle = color
+            ctx.lineWidth = width
+            ctx.stroke()
+        }
+        // The curve the effect applies, a sample every two pixels across the box.
+        function strokeCurve(ctx, pts, color, width) {
+            strokePath(ctx, Studio.CurveMath.trace(pts, plot.shape, plot.domainMin, plot.domainMax, Math.ceil(plot.plotWidth / 2) + 1), color, width)
+        }
+
+        onPaint: {
+            let ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            ctx.strokeStyle = Studio.SettingStyle.separator(Kirigami.Theme)
+            ctx.lineWidth = 1
+            for (let i = 1; i < 4; ++i) {
+                let x = Math.round(plot.inset + plot.plotWidth * i / 4) + 0.5
+                let y = Math.round(plot.inset + plot.plotHeight * i / 4) + 0.5
+                ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke()
+                ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke()
+            }
+            ctx.save()
+            ctx.setLineDash([3, 3])
+            strokePath(ctx, isNaN(plot.neutral) ? [[plot.domainMin, plot.domainMin], [plot.domainMax, plot.domainMax]]
+                                                 : [[plot.domainMin, plot.neutral], [plot.domainMax, plot.neutral]], Studio.SettingStyle.border(Kirigami.Theme), 1)
+            ctx.restore()
+            ctx.globalAlpha = 0.5
+            for (let c = 0; c < plot.curves.length; ++c)
+                if (c !== plot.channel && plot.curves.length > 1) strokeCurve(ctx, plot.curves[c], plot.channelColor(c), 1.2)
+            ctx.globalAlpha = 1
+            strokeCurve(ctx, plot.points, plot.curveColor, 1.8)
+        }
+    }
+
+    onCurvesChanged: canvas.requestPaint()
+    onPointsChanged: canvas.requestPaint()
+    onChannelChanged: canvas.requestPaint()
+    onShapeChanged: canvas.requestPaint()
+    onSpanChanged: canvas.requestPaint()
+    onDomainMinChanged: canvas.requestPaint()
+    onPlotWidthChanged: canvas.requestPaint()
+    onPlotHeightChanged: canvas.requestPaint()
+    Kirigami.Theme.onTextColorChanged: canvas.requestPaint()
+
+    // Behind the handles, so a press on a point drags that instead. On a
+    // fixed range a press puts a point where it lands and drags it, as any
+    // curves tool does; on a time curve it moves the playhead, and a
+    // double-click adds a point.
+    MouseArea {
+        id: background
+        objectName: "curveBackground"
+        anchors.fill: parent
+        preventStealing: true
+        readonly property bool places: plot.editable && !plot.element
+        property bool placing: false
+        cursorShape: places ? Qt.CrossCursor : Qt.ArrowCursor
+
+        function place(mouse) {
+            let x = plot.snappedX(mouse.x)
+            plot.pointMoved(plot.selected, x, plot.snappedY(mouse.y, x))
+        }
+        function finish(cancelled) {
+            if (!placing) return
+            placing = false
+            plot.draggingChanged(false)
+            if (plot.manager) cancelled ? plot.manager.journal.cancelGesture() : plot.manager.journal.endGesture()
+        }
+
+        onPressed: (mouse) => {
+            plot.forceActiveFocus()
+            // Off the points, on a curve keyed in time: the picked point goes, the playhead comes.
+            if (!places) { plot.pointPicked(-1); plot.seekRequested(plot.fromX(mouse.x)); return }
+            placing = true
+            plot.draggingChanged(true)
+            if (plot.manager) plot.manager.journal.beginGesture(i18n("Add Curve Point"))
+            plot.pointAdded(plot.snappedX(mouse.x))
+            place(mouse)
+        }
+        onPositionChanged: (mouse) => {
+            if (placing) place(mouse)
+            else if (pressed) plot.seekRequested(plot.fromX(mouse.x))
+        }
+        onReleased: finish(false)
+        onCanceled: finish(true)
+        onDoubleClicked: (mouse) => { if (plot.editable && plot.element) plot.pointAdded(plot.fromX(mouse.x)) }
+    }
+
+    Component.onDestruction: background.finish(false)
+
+    Rectangle {
+        width: 2
+        height: plot.height
+        color: Kirigami.Theme.neutralTextColor
+        visible: !!plot.element && plot.element.timestamp >= plot.domainMin && plot.element.timestamp <= plot.domainMax
+        x: (plot.element ? plot.toX(plot.element.timestamp) : 0) - width / 2
+    }
+
+    Repeater {
+        model: plot.editable ? plot.points.length : 0
+        PointCurveHandle {
+            point: plot.points[index]
+            current: index === plot.selected
+            color: plot.curveColor
+            manager: plot.manager
+            x: plot.toX(point[0]) - width / 2
+            y: plot.toY(point[1]) - height / 2
+            placeX: plot.snappedX
+            placeY: plot.snappedY
+            onMoved: (i, x, y) => plot.pointMoved(i, x, y)
+            onDraggingChanged: (d) => plot.draggingChanged(d)
+            onPicked: (i) => { plot.forceActiveFocus(); plot.pointPicked(i) }
+        }
+    }
+}

@@ -1,0 +1,239 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A lane picked in the timeline, in the sidebar's place: its name and what
+// it holds, and the nodes on its Group - its effects, volume, mute and
+// hiding - a section each, with Add effect at the foot.
+FocusScope {
+    id: root
+
+    required property var manager
+    // The TimelineView the lane is picked in.
+    property var timeline: null
+    signal addEffectRequested()
+
+    readonly property var lane: root.timeline ? root.timeline.selectedLaneInfo : null
+    readonly property int laneIndex: root.lane ? root.lane.index : -1
+    readonly property var edits: root.timeline ? root.timeline.edits : null
+    readonly property var effects: effectList.effects
+    readonly property Studio.LaneEffectList effectList: Studio.LaneEffectList { manager: root.manager; edits: root.edits; lane: root.laneIndex }
+    readonly property bool takesEffects: !!root.lane && root.lane.count > 0 && !root.lane.locked
+    // Auto Subtitles hearing the lane, which sit on a Captions lane of their own: named here, so the
+    // lane does not look as if adding them did nothing.
+    readonly property var captions: {
+        // Read again as the lanes change: captions added from here land on a lane of their own.
+        const group = root.timeline && root.timeline.tracks.lanes.length > 0 && root.laneIndex >= 0 ? root.timeline.tracks.laneGroup(root.laneIndex) : null
+        if (!group) return []
+        let out = []
+        for (const heard of [group].concat(root.effects.map(e => e.node)))
+            for (const n of root.manager.consumersOf(heard))
+                if (Studio.JSDocParser.getComponentName(n) === "AutoSubtitles" && n.soundSource === heard && !out.includes(n)) out.push(n)
+        return out
+    }
+    function laneNameOf(node) {
+        const tracks = root.timeline.tracks
+        const clip = tracks.clips.find(c => Studio.SourceChain.from(c.targetRef).includes(node))
+        const lane = clip ? tracks.lanes.find(l => l.index === clip.lane) : null
+        return lane ? lane.name : ""
+    }
+
+    // What a lane takes: anything that works on the picture or sound handed to it, bar what retimes it.
+    function offers(comp) {
+        return Studio.JSDocParser.getNodeInputs(comp).some(p => p.name === "target") && !Studio.JSDocParser.isPinned(comp)
+            && !["BaseGroup", "MaskBase", "RangeBase"].some(base => Studio.JSDocParser.typeDerivesFrom(comp, base))
+            && !["Delay", "Clip", "PlaybackSpeed", "Reverse", "TimeRemapping"].includes(comp)
+    }
+    function add(comp) { if (root.takesEffects) root.edits.addLaneEffect(root.laneIndex, comp) }
+
+    // Sections closed by hand, by token; the others are open.
+    property var closed: ({})
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    Rectangle {
+        anchors.fill: parent
+        color: Kirigami.Theme.backgroundColor
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+        visible: !!root.lane
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.smallSpacing * 2
+            spacing: Math.round(Kirigami.Units.smallSpacing * 2.25)
+
+            Rectangle {
+                Layout.alignment: Qt.AlignTop
+                implicitWidth: Math.round(Kirigami.Units.gridUnit * 1.65)
+                implicitHeight: implicitWidth
+                radius: 7
+                color: root.lane && root.timeline ? root.timeline.look.kindColor(root.lane.kind) : "transparent"
+                Kirigami.Icon {
+                    anchors.centerIn: parent
+                    width: Math.round(parent.width * 0.6)
+                    height: width
+                    source: "view-list-details"
+                    color: "white"
+                    isMask: true
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 0
+                Label {
+                    objectName: "laneInspectorName"
+                    Layout.fillWidth: true
+                    text: root.lane ? root.lane.name : ""
+                    font.weight: Font.DemiBold
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.08
+                    elide: Text.ElideRight
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: !root.lane ? "" : root.lane.locked ? i18np("Lane · %1 clip · locked", "Lane · %1 clips · locked", root.lane.count)
+                        : i18np("Lane · %1 clip", "Lane · %1 clips", root.lane.count)
+                    color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    font: Kirigami.Theme.smallFont
+                    elide: Text.ElideRight
+                }
+            }
+
+            ToolButton {
+                icon.name: "window-close"
+                display: AbstractButton.IconOnly
+                text: i18n("Back to the selection")
+                ToolTip.text: i18n("Close the lane (Escape)")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                onClicked: root.timeline.selectedLane = -1
+            }
+        }
+
+        Repeater {
+            model: root.captions
+            delegate: RowLayout {
+                required property var modelData
+                objectName: "laneCaptionsRow"
+                Layout.fillWidth: true
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                Layout.rightMargin: Kirigami.Units.smallSpacing * 2
+                Layout.bottomMargin: Kirigami.Units.smallSpacing
+                spacing: Kirigami.Units.smallSpacing * 2
+                Kirigami.Icon {
+                    implicitWidth: Kirigami.Units.iconSizes.small
+                    implicitHeight: implicitWidth
+                    source: "tools-check-spelling"
+                }
+                Label {
+                    Layout.fillWidth: true
+                    readonly property string where: root.laneNameOf(modelData)
+                    text: where !== "" ? i18nc("@info a lane's Auto Subtitles, on a lane of their own", "Subtitled on %1", where)
+                                       : i18nc("@info a lane's Auto Subtitles", "Subtitled")
+                    elide: Text.ElideRight
+                }
+                Button {
+                    text: i18nc("@action:button pick the lane's Auto Subtitles", "Show")
+                    onClicked: {
+                        root.timeline.selectedLane = -1
+                        root.manager.selectedNode = modelData
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: Studio.SettingStyle.separator(Kirigami.Theme)
+        }
+
+        Flickable {
+            id: flick
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: width
+            contentHeight: sections.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: Studio.GutterScrollBar { id: vbar }
+
+            Column {
+                id: sections
+                width: flick.width - vbar.room
+
+                Repeater {
+                    model: root.effects
+                    delegate: Studio.EffectSection {
+                        id: laneSection
+                        required property var modelData
+                        width: sections.width
+                        manager: root.manager
+                        node: modelData.node
+                        expanded: !root.closed[modelData.token]
+                        onToggleExpanded: root.closed = Object.assign({}, root.closed, { [modelData.token]: expanded })
+                        onMenuRequested: (anchor) => {
+                            const menu = laneMenuLoader.load()
+                            menu.token = modelData.token
+                            menu.section = laneSection
+                            if (anchor) menu.popup(anchor, 0, anchor.height)
+                            else menu.popup()
+                        }
+                    }
+                }
+            }
+
+            // In the middle of the view: what holds it is the flickable's content, as tall as the
+            // sections, which is nothing while there are none.
+            Kirigami.PlaceholderMessage {
+                x: (flick.width - width) / 2
+                y: Math.max(0, (flick.height - height) / 2)
+                width: flick.width - Kirigami.Units.largeSpacing * 4
+                visible: root.effects.length === 0
+                icon.name: "document-properties"
+                text: !root.lane || root.lane.count > 0 ? i18n("No effects on this lane") : i18n("This lane is empty")
+            }
+        }
+
+        Studio.AddEffectFooter {
+            Layout.fillWidth: true
+            manager: root.manager
+            paletteAvailable: true
+            enabled: root.takesEffects
+            onRequested: root.addEffectRequested()
+        }
+    }
+
+    Studio.MenuLoader {
+        id: laneMenuLoader
+        sourceComponent: Menu {
+            id: laneMenu
+            property string token
+            property var section: null
+            MenuItem {
+                text: laneMenu.section && laneMenu.section.bypassed ? i18n("Turn On") : i18n("Turn Off")
+                icon.name: "view-visible"
+                enabled: !!laneMenu.section && laneMenu.section.bypassable
+                onTriggered: laneMenu.section.setBypassed(!laneMenu.section.bypassed)
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: i18n("Remove from Lane")
+                icon.name: "edit-delete"
+                onTriggered: root.edits.removeLaneEffect(root.laneIndex, laneMenu.token)
+            }
+        }
+    }
+}

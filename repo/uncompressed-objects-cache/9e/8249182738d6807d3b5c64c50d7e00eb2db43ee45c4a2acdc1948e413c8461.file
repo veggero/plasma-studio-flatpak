@@ -1,0 +1,16 @@
+/**
+ * @create UIControl
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// Draw-to-create for the interface controls: the drag draws the control's box,
+// never under a usable size, and a click makes one at its usual size.
+PlaceableCreateTool {
+    minimumSize: controlMinimum(null)
+
+    function clickSize(made) { return null }
+}

@@ -1,0 +1,160 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The Keyframes panel's header: the transport over the property column, then
+// the filter and which properties are rows, and on the right keying, snapping
+// (the timeline's own) and the zoom. Short of room the filter narrows, then
+// Key all and Snap keep only their icons.
+Item {
+    id: header
+
+    required property Studio.Dopesheet sheet
+    required property Studio.TimeAxis axis
+    required property var groupItem
+    required property real columnWidth
+    required property bool playing
+    property bool loop: false
+    // The document's frame rate, for a clock in frames; 0 counts hundredths.
+    property real fps: 0
+
+    signal playToggled()
+    signal seekRequested(real time)
+    signal loopToggled(bool on)
+    signal zoomRequested(real factor)
+
+    implicitHeight: 42
+
+    Kirigami.Separator {
+        anchors.bottom: parent.bottom
+        width: parent.width
+        opacity: 0.6
+    }
+
+    Studio.WidthFit {
+        id: fit
+        // The filter narrowing is the layout's own doing, before any label goes.
+        needed: row.implicitWidth - filter.Layout.preferredWidth + filter.Layout.minimumWidth
+        available: header.width
+    }
+
+    RowLayout {
+        id: row
+        anchors.fill: parent
+        anchors.bottomMargin: 1
+        spacing: Kirigami.Units.smallSpacing
+
+        // The same width as the property column, so the clock sits over the names it times.
+        Item {
+            Layout.preferredWidth: header.columnWidth
+            Layout.fillHeight: true
+
+            Studio.TransportControls {
+                objectName: "keyframesTransport"
+                anchors.verticalCenter: parent.verticalCenter
+                x: Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing
+                node: header.groupItem
+                playing: header.playing
+                loop: header.loop
+                fps: header.fps
+                onPlayToggled: header.playToggled()
+                onSeekRequested: (t) => header.seekRequested(t)
+                onLoopToggled: (on) => header.loopToggled(on)
+            }
+        }
+
+        Kirigami.Separator {
+            Layout.preferredHeight: Kirigami.Units.gridUnit * 1.1
+            Layout.rightMargin: Kirigami.Units.smallSpacing
+        }
+
+        // Elements and properties both match; a matching element keeps all its rows.
+        Kirigami.SearchField {
+            id: filter
+            objectName: "keyframesFilter"
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 9.5
+            Layout.minimumWidth: Kirigami.Units.gridUnit * 5
+            Layout.fillWidth: true
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 9.5
+            placeholderText: i18n("Filter properties")
+            onTextChanged: header.sheet.filter = text
+        }
+
+        Studio.JoinedButtons {
+            objectName: "keyframesMode"
+            compact: true
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+            model: [
+                { text: i18nc("@option which properties the keyframes panel lists", "All") },
+                { text: i18nc("@option which properties the keyframes panel lists", "Selected"), tip: i18n("Properties of the selection") },
+                { text: i18nc("@option which properties the keyframes panel lists", "Animated"), tip: i18n("Only animated properties") },
+            ]
+            currentIndex: header.sheet.mode
+            onActivated: (index) => header.sheet.mode = index
+        }
+
+        Item { Layout.fillWidth: true }
+
+        ToolButton {
+            objectName: "keyAllButton"
+            icon.name: "keyframe-add"
+            text: i18nc("@action:button set a keyframe on every animated property", "Key all")
+            display: fit.level > 0 ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+            Accessible.name: text
+            enabled: header.sheet.hasRows
+            onClicked: header.sheet.keyAll()
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: Studio.Keymap.tip(i18n("Key all animated properties"), "keys.setAll")
+        }
+
+        ToolButton {
+            objectName: "snapFramesButton"
+            icon.name: "snap-bounding-box"
+            text: i18nc("@action:button timeline snapping", "Snap")
+            display: fit.level > 0 ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+            Accessible.name: text
+            checkable: true
+            checked: Studio.TimePrefs.snapping
+            onToggled: Studio.TimePrefs.snapping = checked
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18nc("%1 Snap and its key", "%1. Ctrl drags freely.", Studio.Keymap.tip(i18n("Snap"), "timeline.snap"))
+        }
+
+        Kirigami.Separator {
+            Layout.preferredHeight: Kirigami.Units.gridUnit * 1.1
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+            Layout.rightMargin: Kirigami.Units.smallSpacing
+        }
+
+        ToolButton {
+            Accessible.name: ToolTip.text
+            icon.name: "zoom-out"
+            display: AbstractButton.IconOnly
+            enabled: header.axis.zoom > header.axis.minZoom
+            onClicked: header.zoomRequested(1 / 1.5)
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18n("Zoom out (Ctrl+scroll)")
+        }
+
+        ToolButton {
+            Accessible.name: ToolTip.text
+            icon.name: "zoom-in"
+            display: AbstractButton.IconOnly
+            Layout.rightMargin: Kirigami.Units.smallSpacing
+            enabled: header.axis.zoom < header.axis.maxZoom
+            onClicked: header.zoomRequested(1.5)
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18n("Zoom in (Ctrl+scroll)")
+        }
+    }
+}

@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Relight depthModel
+ */
+import QtQuick
+import Studio as Studio
+
+// Where a Relight node's depth comes from; an approximation stands in until
+// the model is here.
+NetworkModelSetting {
+    map: node ? node.depth : null
+    models: Studio.DepthModels
+    probingText: i18n("Looking for a depth engine…")
+    cannotRunText: i18n("Approximate depth. Real depth needs ONNX Runtime or OpenVINO.")
+    missingText: i18n("Approximate depth.")
+    sandboxedText: i18n("Approximate depth. Nothing is downloaded in a sandbox.")
+    downloadText: (name, plan) => i18n("Approximate depth. %1 needs a download: %2.", name, plan)
+    readingText: i18n("Reading depth…")
+    fasterText: (gpuKind, plan) => i18n("Depth runs on the CPU. The GPU engine for %1 is faster: %2.", gpuKind, plan)
+}

@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Normalize
+ * @description Brings the whole sound to a set loudness or peak.
+ * @keywords loudness lufs level peak ebu r128 podcast streaming broadcast
+ * @typedef {AudioEffect} AudioNormalize
+ * @category Audio Effects
+ * @icon format-align-vertical-top
+ * @weight 46
+ * @group Dynamics
+ * @param {combobox<Loudness,Peak>} mode - Mode
+ * @param {combobox<@presets>} preset - Target
+ * @param {slider<-36, -6>} loudness - Loudness
+ * @param {slider<-24, 0>} peak - Peak
+ * @param {progress} measuring - Measuring
+ * @param {label} measured - Measured
+ * @param {label} applied - Gain
+ * @unit loudness LUFS
+ * @unit peak dBTP
+ */
+import QtQuick
+import Studio
+
+AudioEffect {
+    id: root
+    effectName: "normalize"
+
+    property string mode: "Loudness"
+    property string preset: "Streaming"
+    // LUFS, the target of a Custom preset.
+    property real loudness: -14
+    // dBTP: the peak to bring it to, or the ceiling over a loudness.
+    property real peak: -1
+
+    readonly property var presets: [
+        { value: "Streaming", text: i18n("Streaming, -14 LUFS") },
+        { value: "Podcast", text: i18n("Podcast, -16 LUFS") },
+        { value: "Broadcast", text: i18n("Broadcast, -23 LUFS") },
+        { value: "Custom", text: i18n("Custom") }
+    ]
+    readonly property real targetLoudness: ({ Streaming: -14, Podcast: -16, Broadcast: -23 })[root.preset] ?? root.loudness
+    readonly property var unusedSettings: root.mode === "Peak" ? ["preset", "loudness"] : root.preset === "Custom" ? [] : ["loudness"]
+
+    // Measured on the whole of what comes in.
+    NormalizeAnalysis {
+        id: analysis
+        audioPart: root.target ? root.target.audioPart : null
+        duration: root.target ? root.target.t + root.target.duration : 0
+        peakMode: root.mode === "Peak"
+        target: peakMode ? root.peak : root.targetLoudness
+        ceiling: root.peak
+    }
+
+    // What the DSP reads: the measured gain, then a true-peak limiter at the peak.
+    readonly property real gain: isFinite(analysis.gain) ? analysis.gain : 0
+    readonly property real ceiling: root.peak
+
+    readonly property real measuring: analysis.progress
+    // Signed with a real minus, as the panel's fields are.
+    function signed(value, plus) {
+        const digits = Math.abs(value).toFixed(1)
+        return (digits === "0.0" ? "" : value < 0 ? "\u2212" : plus ? "+" : "") + digits
+    }
+    readonly property string measured: analysis.ready && analysis.loudness > -70
+        ? i18n("%1 LUFS, peak %2 dBTP", root.signed(analysis.loudness), root.signed(analysis.peak)) : analysis.ready ? i18n("Silent") : ""
+    readonly property string applied: analysis.ready ? root.signed(root.gain, true) + " dB" : ""
+}

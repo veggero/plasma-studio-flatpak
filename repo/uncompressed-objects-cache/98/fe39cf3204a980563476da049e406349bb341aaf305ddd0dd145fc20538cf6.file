@@ -1,0 +1,223 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting colorwheel
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A vector3d colour for grading - lift, gamma, gain - as a small wheel: hue
+// round it, saturation out from the centre, and under it the name and the
+// value, which drags like any field. Double-click the wheel for neutral again.
+// A wheel whose neutral is 1 (gamma, gain) scales the hue's colour by the
+// value; one whose neutral is 0 (lift, offset, a tone's EV) adds the tint
+// around the value, so it can be tinted at 0 and below.
+ColumnLayout {
+    id: root
+
+    property Item sourceItem
+    property string propKey
+    property string visibleName: propKey
+    property var propertyType
+    property var manager
+    property var peers: []
+
+    property real h: 0.0
+    property real s: 0.0
+    property real v: propertyType ? propertyType.min : 0.0
+    readonly property var stored: root.sourceItem ? root.sourceItem[root.propKey] : undefined
+    onStoredChanged: readFromSource()
+
+    // Whether the tint is added around the value rather than scaled by it: a
+    // neutral of 0 scaled would be black whatever the hue.
+    readonly property bool additive: {
+        const neutral = root.manager && root.sourceItem ? root.manager.defaultValue(root.sourceItem, root.propKey) : null
+        return !!neutral && neutral.x === 0 && neutral.y === 0 && neutral.z === 0
+    }
+    // How far apart the channels are with the handle at the rim, for an added tint.
+    readonly property real tintReach: root.propertyType ? (root.propertyType.max - root.propertyType.min) / 4 : 0.5
+
+    // Scaled: V is the largest component, hue and saturation come off the colour
+    // normalised by it. Added: V is the mean, the tint what is left around it.
+    function readFromSource() {
+        let vec = root.stored
+        if (vec === undefined || vec === null) return
+        if (root.additive) {
+            const mean = (vec.x + vec.y + vec.z) / 3
+            const low = Math.min(vec.x, vec.y, vec.z), spread = Math.max(vec.x, vec.y, vec.z) - low
+            root.v = mean
+            root.s = Math.min(1, spread / root.tintReach)
+            if (spread > 1e-6) {
+                const c = Qt.rgba((vec.x - low) / spread, (vec.y - low) / spread, (vec.z - low) / spread, 1.0)
+                if (c.hsvSaturation > 0) root.h = c.hsvHue
+            }
+            return
+        }
+        let maxV = Math.max(vec.x, vec.y, vec.z)
+        root.v = maxV
+        if (maxV !== 0) {
+            let c = Qt.rgba(Math.min(1, vec.x / maxV), Math.min(1, vec.y / maxV), Math.min(1, vec.z / maxV), 1.0)
+            root.s = c.hsvSaturation
+            if (c.hsvSaturation > 0 && c.hsvValue > 0) root.h = c.hsvHue
+        }
+    }
+
+    // The value on this node and its peers, as one undo step.
+    function setAll(value, what) {
+        if (root.manager) root.manager.journal.beginGesture(what)
+        for (const node of [root.sourceItem, ...root.peers]) {
+            if (!node) continue
+            if (root.manager) root.manager.setNodeProperty(node, root.propKey, value)
+            else node[root.propKey] = value
+        }
+        if (root.manager) root.manager.journal.endGesture()
+    }
+
+    function write(h, s, v) {
+        if (!root.sourceItem) return
+        if (root.additive) {
+            const hue = Qt.hsva(h, 1.0, 1.0, 1.0), k = s * root.tintReach
+            const mean = (hue.r + hue.g + hue.b) / 3
+            root.setAll(Qt.vector3d(v + k * (hue.r - mean), v + k * (hue.g - mean), v + k * (hue.b - mean)), i18n("Grade %1", root.visibleName))
+            return
+        }
+        let base = Qt.hsva(h, s, 1.0, 1.0)
+        root.setAll(Qt.vector3d(base.r * v, base.g * v, base.b * v), i18n("Grade %1", root.visibleName))
+    }
+
+    function reset() {
+        let neutral = root.manager ? root.manager.defaultValue(root.sourceItem, root.propKey) : null
+        if (neutral) root.setAll(neutral, i18n("Reset %1", root.visibleName))
+    }
+
+    Component.onCompleted: readFromSource()
+    Component.onDestruction: sweep.finish(false)
+    spacing: 0
+
+    Item {
+        id: wheel
+        Layout.alignment: Qt.AlignHCenter
+        implicitWidth: Math.round(Kirigami.Units.gridUnit * 3.65)
+        implicitHeight: implicitWidth
+
+        ShaderEffect {
+            anchors.fill: parent
+            property real brightness: 0.95
+            fragmentShader: "qrc:/shaders/colorwheel.frag.qsb"
+        }
+        // Grey at the centre, as a grade with no tint.
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: "transparent"
+                fillGradient: RadialGradient {
+                    centerX: wheel.width / 2
+                    centerY: wheel.height / 2
+                    centerRadius: wheel.width * 0.35
+                    focalX: centerX
+                    focalY: centerY
+                    GradientStop { position: 0; color: Qt.rgba(0.5, 0.5, 0.5, 1) }
+                    GradientStop { position: 1; color: Qt.rgba(0.5, 0.5, 0.5, 0) }
+                }
+                PathAngleArc {
+                    centerX: wheel.width / 2
+                    centerY: wheel.height / 2
+                    radiusX: wheel.width / 2
+                    radiusY: wheel.height / 2
+                    startAngle: 0
+                    sweepAngle: 360
+                }
+            }
+        }
+        Rectangle {
+            anchors.fill: parent
+            radius: width / 2
+            color: "transparent"
+            border.width: 1
+            border.color: Qt.rgba(0, 0, 0, 0.25)
+        }
+
+        Rectangle {
+            width: Math.round(Kirigami.Units.gridUnit * 0.6)
+            height: width
+            radius: width / 2
+            border.color: "white"
+            border.width: 2
+            color: "transparent"
+            x: wheel.width / 2 * (1 + root.s * Math.cos(root.h * 2 * Math.PI)) - width / 2
+            y: wheel.height / 2 * (1 + root.s * Math.sin(root.h * 2 * Math.PI)) - height / 2
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -1
+                radius: width / 2
+                color: "transparent"
+                border.width: 1
+                border.color: Qt.rgba(0, 0, 0, 0.4)
+            }
+        }
+
+        // A sweep across the wheel is one undo step; Escape puts it back.
+        MouseArea {
+            id: sweep
+            anchors.fill: parent
+            preventStealing: true
+            cursorShape: Qt.CrossCursor
+            hoverEnabled: true
+            property bool gestureOpen: false
+            function place(mouseX, mouseY) {
+                let dx = (mouseX - width / 2) / (width / 2)
+                let dy = (mouseY - height / 2) / (height / 2)
+                let hue = Math.atan2(dy, dx) / (2 * Math.PI)
+                root.write(hue < 0 ? hue + 1 : hue, Math.min(1, Math.sqrt(dx * dx + dy * dy)), root.v)
+            }
+            function finish(cancelled) {
+                if (!gestureOpen) return
+                gestureOpen = false
+                cancelled ? root.manager.journal.cancelGesture() : root.manager.journal.endGesture()
+            }
+            onPressed: (mouse) => {
+                wheel.forceActiveFocus()
+                if (root.manager) { root.manager.journal.beginGesture(i18n("Grade %1", root.visibleName)); gestureOpen = true }
+                place(mouse.x, mouse.y)
+            }
+            onPositionChanged: (mouse) => { if (pressed && gestureOpen) place(mouse.x, mouse.y) }
+            onReleased: finish(false)
+            onCanceled: finish(true)
+            onDoubleClicked: root.reset()
+        }
+        Keys.onEscapePressed: sweep.finish(true)
+        Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape && sweep.gestureOpen
+
+        ToolTip.text: i18n("Drag to tint %1; double-click for neutral", root.visibleName.toLowerCase())
+        ToolTip.visible: sweep.containsMouse && !sweep.pressed
+        ToolTip.delay: Kirigami.Units.toolTipDelay * 2
+    }
+
+    Label {
+        Layout.alignment: Qt.AlignHCenter
+        Layout.topMargin: Kirigami.Units.smallSpacing
+        text: root.visibleName
+        font: Studio.SettingStyle.smallFont
+    }
+
+    DraggableValueBox {
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredWidth: wheel.width
+        flat: true
+        Accessible.name: root.visibleName
+        manager: root.manager
+        from: root.propertyType ? root.propertyType.min : 0.0
+        to: root.propertyType ? root.propertyType.max : 1.0
+        format: ({ decimals: 2, showSign: false })
+        font: Studio.SettingStyle.monoFont
+        value: root.v
+        onValueEdited: (newValue) => root.write(root.h, root.s, newValue)
+    }
+}

@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * A VST3 effect installed on this computer, run on the sound as it plays and
+ * in an export (helpers/audio/Vst3Plugins.h). The project keeps which plugin,
+ * by its class id, its name for when it is not installed, and the values set
+ * on its parameters; a plugin missing here passes the sound through untouched.
+ *
+ * @name Audio Plugin
+ * @description Runs a VST3 effect installed on this computer.
+ * @keywords vst vst3 plugin effect lsp calf dragonfly airwindows
+ * @typedef {AudioEffect} AudioPlugin
+ * @category Audio Effects
+ * @icon plugins
+ * @weight 70
+ * @param {widget} pluginControl - Plugin
+ * @internal {string} plugin - Plugin
+ * @internal {string} pluginName - Plugin name
+ * @internal {string} pluginValues - Plugin values
+ * @reset pluginValues
+ * @compared plugin
+ * @compared pluginValues
+ */
+import Studio
+
+AudioEffect {
+    effectName: "plugin"
+
+    // Its class id, 32 hex digits; "" for none chosen yet.
+    property string plugin: ""
+    // "Vendor: Name", said when it is not installed.
+    property string pluginName: ""
+    // The values set on its parameters, normalised: "id=value;id=value".
+    property string pluginValues: ""
+}

@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The lightning bolt of an element that has rules, at the top left of its
+// bounds in the preview: for the selected element and the one the pointer is
+// over while editing, so the picture is not crowded with them.
+Item {
+    id: badges
+
+    required property var manager
+    // The PreviewCanvas, whose hit test says what is under the pointer.
+    required property Item canvas
+    required property CanvasSpace space
+    // The active node: the page the elements are placed in.
+    property Item node: null
+    // How the group in scope is placed in the picture (EditorHost.scopeXform).
+    property matrix4x4 scopeXform: Qt.matrix4x4()
+    // The pointer, in canvas coordinates, and whether editing is on at all.
+    property point pointer: Qt.point(0, 0)
+    property bool shown: false
+    // The element of the page the selection belongs to.
+    property Item selected: null
+    property bool pointed: false
+
+    readonly property Item hovered: badges.shown && badges.pointed && badges.node ? badges.canvas.targetAt(badges.pointer.x, badges.pointer.y) : null
+    readonly property var items: {
+        const out = []
+        if (badges.shown && badges.selected) out.push(badges.selected)
+        if (badges.hovered && !out.includes(badges.hovered)) out.push(badges.hovered)
+        return out
+    }
+
+    Repeater {
+        model: badges.items
+        delegate: Studio.RuleBadge {
+            id: badge
+            required property Item modelData
+            readonly property var element: badgeChain.element
+            readonly property vector4d placed: badges.scopeXform.times(Qt.vector4d(modelData.x, modelData.y, 0, 1))
+            readonly property point at: badges.space.toScreen(placed.x / placed.w, placed.y / placed.w)
+            framed: true
+            count: badges.manager.interaction.logicRevision >= 0 && element ? badges.manager.logic.ruleCount(element) : 0
+            visible: count > 0
+            // Above the corner, or inside it when the element starts at the top of the picture.
+            x: Math.round(at.x)
+            y: Math.round(at.y < height + 4 ? at.y + 3 : at.y - height - 3)
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+            Studio.ElementChain {
+                id: badgeChain
+                manager: badges.manager
+                node: badge.modelData
+            }
+        }
+    }
+}

@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Where the node canvas is looking: the canvas point at the view's top-left
+// and the scale, how view and scene points map to canvas units, and the
+// eased moves between two such places.
+QtObject {
+    id: camera
+
+    required property Item view
+    required property Studio.GraphCardIndex cards
+
+    property real zoom: 1
+    property real viewX: 0
+    property real viewY: 0
+    readonly property real maxZoom: 2
+    // The view's pixels along its top and bottom that floating chrome covers
+    // (the find field and the toolbar; the legend and the minimap): what is
+    // framed goes between them, `frameMargin` pixels further in.
+    property real topInset: 0
+    property real bottomInset: 0
+    // A canvas the chrome fills, or nearly, frames on the whole of it instead.
+    readonly property bool insetsFit: camera.view.height - camera.topInset - camera.bottomInset >= 2 * camera.frameMargin.y
+    readonly property real clearTop: camera.insetsFit ? camera.topInset : 0
+    readonly property real clearHeight: camera.insetsFit ? camera.view.height - camera.topInset - camera.bottomInset : Math.max(1, camera.view.height)
+    readonly property point frameMargin: Qt.point(80, 40)
+    // As far out as a quarter, or as the whole graph needs to be seen at once (`cards.contentBox()`).
+    function minZoom() {
+        const box = camera.cards.contentBox()
+        if (box.width <= 0 || box.height <= 0) return 0.25
+        const fits = Math.min((camera.view.width - camera.frameMargin.x) / box.width, (camera.clearHeight - camera.frameMargin.y) / box.height)
+        return Math.max(0.01, Math.min(0.25, fits))
+    }
+    readonly property real viewWidth: camera.view.width / camera.zoom
+    readonly property real viewHeight: camera.view.height / camera.zoom
+    readonly property rect viewport: Qt.rect(camera.viewX, camera.viewY, camera.viewWidth, camera.viewHeight)
+    // The scale bitmaps (icons) are rasterized for: the zoom stepped up to the
+    // next quarter of an octave, so a pinch redraws them a dozen times end to end.
+    readonly property real rasterZoom: camera.rasterStep(camera.zoom)
+    function rasterStep(z) { return Math.pow(2, Math.ceil(Math.log2(z) * 4 - 1e-6) / 4) }
+
+    function worldFromView(x, y) { return Qt.point(camera.viewX + x / camera.zoom, camera.viewY + y / camera.zoom) }
+    function worldFromScene(p) {
+        let q = camera.view.mapFromItem(null, p.x, p.y)
+        return camera.worldFromView(q.x, q.y)
+    }
+    // How far a pointer handler's point has moved since its press, in canvas units.
+    function dragDelta(centroid) {
+        return Qt.point((centroid.scenePosition.x - centroid.scenePressPosition.x) / camera.zoom,
+                        (centroid.scenePosition.y - centroid.scenePressPosition.y) / camera.zoom)
+    }
+
+    // Zoom about a view point: what is under it stays under it.
+    function zoomAbout(z, vx, vy) {
+        let c = camera.worldFromView(vx, vy)
+        camera.zoom = Math.min(camera.maxZoom, Math.max(camera.minZoom(), z))
+        camera.viewX = c.x - vx / camera.zoom
+        camera.viewY = c.y - vy / camera.zoom
+    }
+
+    // The same, eased: a mouse notch or a key rather than a pinch. A notch
+    // during the ease adds to where it was going.
+    property point zoomAnchor: Qt.point(0, 0)
+    property real easedZoom: 1
+    onEasedZoomChanged: if (camera.zoomEase.running) camera.zoomAbout(camera.easedZoom, camera.zoomAnchor.x, camera.zoomAnchor.y)
+    readonly property real zoomTarget: camera.zoomEase.running ? camera.zoomEase.to : camera.zoom
+    function zoomSmoothly(z, vx, vy) {
+        camera.glideEase.stop()
+        camera.zoomEase.stop()
+        camera.zoomAnchor = Qt.point(vx, vy)
+        camera.easedZoom = camera.zoom
+        camera.zoomEase.from = camera.zoom
+        camera.zoomEase.to = Math.min(camera.maxZoom, Math.max(camera.minZoom(), z))
+        camera.zoomEase.start()
+    }
+    property NumberAnimation zoomEase: NumberAnimation {
+        target: camera
+        property: "easedZoom"
+        duration: Kirigami.Units.longDuration
+        easing.type: Easing.OutCubic
+    }
+
+    // Straight to a place, or gliding there.
+    function glide(x, y, z, animated) {
+        camera.zoomEase.stop()
+        camera.glideEase.stop()
+        if (!animated) { camera.zoom = z; camera.viewX = x; camera.viewY = y; return }
+        camera.glideEase.toX = x
+        camera.glideEase.toY = y
+        camera.glideEase.toZoom = z
+        camera.glideEase.start()
+    }
+    function centreOn(x, y, animated) {
+        camera.glide(x - camera.viewWidth / 2, y - camera.viewHeight / 2, camera.zoom, animated)
+    }
+    // Canvas point (x, y) in the middle of what the chrome leaves clear, at zoom `z`.
+    function centreClear(x, y, z, animated) {
+        camera.glide(x - camera.view.width / z / 2, y - (camera.clearTop + camera.clearHeight / 2) / z, z, animated)
+    }
+    // Whether `box` is on screen between the chrome, `margin` pixels in from what it leaves clear.
+    function showsClear(box, margin) {
+        const m = margin / camera.zoom
+        return box.x > camera.viewX + m && box.x + box.width < camera.viewX + camera.viewWidth - m
+            && box.y > camera.viewY + camera.clearTop / camera.zoom + m
+            && box.y + box.height < camera.viewY + (camera.clearTop + camera.clearHeight) / camera.zoom - m
+    }
+    // Where the view is going: a glide's end while it runs, else where it is.
+    readonly property point destination: camera.glideEase.running ? Qt.point(camera.glideEase.toX, camera.glideEase.toY)
+                                                                  : Qt.point(camera.viewX, camera.viewY)
+    readonly property real destinationZoom: camera.glideEase.running ? camera.glideEase.toZoom : camera.zoom
+    // `box` whole on screen between the chrome along the top and the bottom, no closer than 1:1.
+    function frame(box, animated) {
+        if (box.width <= 0) return
+        let z = Math.min(1, Math.max(camera.minZoom(), Math.min((camera.view.width - camera.frameMargin.x) / box.width,
+                                                                (camera.clearHeight - camera.frameMargin.y) / box.height)))
+        camera.glide(box.x + box.width / 2 - camera.view.width / z / 2,
+                     box.y + box.height / 2 - (camera.clearTop + camera.clearHeight / 2) / z, z, animated)
+    }
+    // Everything on screen, clear of the chrome floating at the edges.
+    function fitAll(animated) { camera.frame(camera.cards.contentBox(), animated) }
+    property ParallelAnimation glideEase: ParallelAnimation {
+        property real toX: 0
+        property real toY: 0
+        property real toZoom: 1
+        NumberAnimation { target: camera; property: "viewX"; to: camera.glideEase.toX; duration: Kirigami.Units.veryLongDuration; easing.type: Easing.InOutCubic }
+        NumberAnimation { target: camera; property: "viewY"; to: camera.glideEase.toY; duration: Kirigami.Units.veryLongDuration; easing.type: Easing.InOutCubic }
+        NumberAnimation { target: camera; property: "zoom"; to: camera.glideEase.toZoom; duration: Kirigami.Units.veryLongDuration; easing.type: Easing.InOutCubic }
+    }
+}

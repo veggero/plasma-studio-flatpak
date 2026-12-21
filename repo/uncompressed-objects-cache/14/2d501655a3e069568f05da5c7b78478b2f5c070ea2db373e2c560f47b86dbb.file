@@ -1,0 +1,14 @@
+/**
+ * @edit LensDistortion
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// The lens's axis, as fractions of the picture it bends rather than of the box it bends it into.
+CenterEditTool {
+    centerEditText: i18n("Move Lens Center")
+    frame: editTarget && editTarget.target ? Qt.rect(editTarget.target.x, editTarget.target.y, editTarget.target.width, editTarget.target.height) : Qt.rect(0, 0, 0, 0)
+}

@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * A paused frame is lit from its own depth alone, so it looks the same however
+ * you got to it. Playing, and in an export, each frame's depth is steadied by
+ * the eight before it, so there the light can sit slightly differently than on
+ * the same frame paused.
+ *
+ * @name Relight
+ * @description Relights the picture with lights you place.
+ * @keywords light lighting
+ * @typedef {Effect} Relight
+ * @category Graphical Effects
+ * @icon flashlight-on
+ * @weight 20
+ * @param {widget} depthModel - Depth
+ * @param {combobox<Relight,Grade>} apply - Apply as
+ * @param {slider<0,1>} lightX - Light X
+ * @param {slider<0,1>} lightY - Light Y
+ * @param {slider<0,1>} lightHeight - Light height
+ * @param {color} lightColor - Light color
+ * @param {slider<0,4>} lightIntensity - Light strength
+ * @param {slider<0,1>} lightFalloff - Falloff
+ * @param {slider<10,180>} lightSpread - Spread
+ * @unit lightSpread °
+ * @param {slider<-180,180>} spotAngle - Spot direction
+ * @param {slider<0,80>} spotTilt - Spot tilt
+ * @unit spotTilt °
+ * @param {slider<-180,180>} keyAngle - Key direction
+ * @param {slider<0,90>} keyElevation - Key elevation
+ * @unit keyElevation °
+ * @param {color} keyColor - Key color
+ * @param {slider<0,2>} keyIntensity - Key strength
+ * @param {slider<0,1.5>} ambient - Ambient
+ * @param {slider<0,1>} keepShading - Original shading
+ * @param {slider<0,1>} softness - Softness
+ * @param {slider<0,1>} shine - Shine
+ * @param {slider<0,1>} shadows - Shadows
+ * @param {slider<0,1>} occlusion - Occlusion
+ * @param {slider<0,3>} depthScale - Depth
+ * @param {slider<0,1>} smoothing - Smoothing
+ * @param {combobox<Auto,Draft,Preview,Full>} quality - Preview quality
+ * @param {combobox<Result,Depth,Normals,Light>} view - Show
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    // "Relight" puts the lights on an albedo with the picture's own shading
+    // taken out; "Grade" puts them on the picture as it is, adding light where
+    // they reach - truer to the picture, keeping its old light too.
+    property string apply: "Relight"
+    // The movable point light, in fractions of the element; its height is
+    // over the farthest point of the scene, in element heights.
+    property real lightX: 0.3
+    property real lightY: 0.3
+    property real lightHeight: 0.45
+    property color lightColor: "#ffd9a8"
+    property real lightIntensity: 1.2
+    property real lightFalloff: 0.35
+    // The cone's full angle in degrees; 180 lights every way.
+    property real lightSpread: 180
+    // Where a spot points: tilted `spotTilt` degrees from straight into the
+    // picture, toward `spotAngle` degrees clockwise from the top. Kept
+    // relative to the light, so moving the light keeps its aim's direction.
+    property real spotAngle: 0
+    property real spotTilt: 0
+    // The key light comes from `keyAngle` degrees clockwise from the top,
+    // `keyElevation` degrees above the picture's plane.
+    property real keyAngle: -40
+    property real keyElevation: 35
+    property color keyColor: "#dfe8ff"
+    property real keyIntensity: 0.35
+    property real ambient: 0.55
+    property real keepShading: 0.7
+    // 1 wraps the light round to half-Lambert and softens shadows and highlights.
+    property real softness: 0.35
+    property real shine: 0.15
+    // Shadows cast through the depth toward each light, and the darkening of creases.
+    property real shadows: 0.6
+    property real occlusion: 0.4
+    property real depthScale: 1
+    // Smoother normals, and a video's depth held steadier from frame to frame.
+    property real smoothing: 0.45
+    property string quality: "Auto"
+    property string view: "Result"
+
+    fragmentShader: "qrc:/shaders/relight.frag.qsb"
+
+    readonly property var unusedSettings: (root.apply === "Grade" ? ["ambient", "keepShading"] : [])
+                                          .concat(root.lightSpread >= 179 ? ["spotAngle", "spotTilt"] : [])
+
+    // How many pixels across the short side the depth is worked out at: an
+    // export always takes the model's full size; Auto drops to the smallest
+    // while playing on the CPU, so the map keeps up. A GPU prepares each size once.
+    readonly property var qualitySides: ({ "Draft": 266, "Preview": 308, "Full": 518 })
+    readonly property int depthSide: root.exactTextureSizing ? qualitySides.Full
+                                   : root.quality !== "Auto" ? (qualitySides[root.quality] ?? qualitySides.Preview)
+                                   : root.playing && DepthModels.gpuEngine === "" ? qualitySides.Draft
+                                   : qualitySides.Preview
+
+    // Read from the target as this effect samples it.
+    DepthMap {
+        id: depthItem
+        source: root.source
+        pictureSize: Qt.size(root.width * root.srcRect.z, root.height * root.srcRect.w)
+        shortSide: root.depthSide
+        exact: root.exactTextureSizing
+        playing: root.playing
+        active: !root.bypassed && !!root.target
+        time: root.timestamp
+        smoothing: 0.65 + root.smoothing * 0.3
+        normalSmoothing: root.smoothing
+    }
+    onTimestampChanged: depthItem.refresh()
+
+    // What the settings and the shader read.
+    readonly property DepthMap depth: depthItem
+    // The frames before one its depth takes from, which an export starting part way draws first.
+    readonly property int framesBefore: depthItem.framesBefore
+    property variant depthMap: depthItem
+    readonly property vector2d depthTexel: Qt.vector2d(1 / Math.max(1, depthItem.resolution.width),
+                                                       1 / Math.max(1, depthItem.resolution.height))
+    readonly property real aspect: root.height > 0 ? root.width / root.height : 1
+    readonly property vector3d lightPosition: Qt.vector3d(root.lightX, root.lightY, root.lightHeight)
+    readonly property real lightCosCone: root.lightSpread >= 179 ? -2 : Math.cos(root.lightSpread / 2 * Math.PI / 180)
+    readonly property vector3d spotAxis: {
+        const a = root.spotAngle * Math.PI / 180, t = root.spotTilt * Math.PI / 180
+        return Qt.vector3d(Math.sin(a) * Math.sin(t), -Math.cos(a) * Math.sin(t), -Math.cos(t))
+    }
+    readonly property vector3d keyDirection: {
+        const a = root.keyAngle * Math.PI / 180, e = root.keyElevation * Math.PI / 180
+        return Qt.vector3d(Math.sin(a) * Math.cos(e), -Math.cos(a) * Math.cos(e), Math.sin(e))
+    }
+    readonly property real relief: root.depthScale
+    readonly property real gradeMode: root.apply === "Grade" ? 1 : 0
+    readonly property real viewMode: Math.max(0, ["Result", "Depth", "Normals", "Light"].indexOf(root.view))
+}

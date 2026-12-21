@@ -1,0 +1,214 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A permanent, cheap stand-in for one node on the canvas: it owns the
+// position, the drag and the hit area, and builds the real card only while
+// the view says it is worth having. A modifier the graph draws as a chip on
+// a wire keeps its slot, hidden.
+Item {
+    id: slot
+
+    required property var sourceItem
+    required property real nodeX
+    required property real nodeY
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphCamera camera
+    required property Studio.GraphSelection selection
+    required property Studio.GraphChips chips
+    required property Studio.GraphScope scope
+    required property Studio.GraphFind find
+    required property Studio.WireDrag wireDrag
+    required property Studio.CardShows shows
+    required property Studio.GraphLook look
+    required property Studio.GraphWireEdits edits
+    // A right-click on it; and it going while drawn, which leaves a ghost.
+    signal menuRequested()
+    signal leaving()
+    // Its card's problem came or went.
+    signal problemChanged()
+
+    // How far it is from the screen, as GraphCardIndex.distanceOf() says: a card
+    // is built near the screen, kept alive a little further, drawn only on it.
+    // Far until told, so a graph opening builds only the cards it shows.
+    property int distance: 3
+    // A turn late: a card built, shown or measured as the distance
+    // changes changes the size it is worked out from.
+    Binding on distance {
+        value: slot.cards.distanceOf(Qt.rect(slot.x, slot.y, slot.width, slot.measuredHeight), slot.camera.viewport, slot.camera.zoom)
+        delayed: true
+    }
+    readonly property bool inView: slot.distance <= 1
+    readonly property bool nearView: slot.distance <= 2
+    property bool cardWanted: false
+    // A card is built only while the canvas is shown: a document opens with the Nodes view hidden.
+    property bool shown: true
+    readonly property bool buildable: slot.inView && slot.shown
+    // Whether the first cards have been placed, after which new ones grow in.
+    property bool populated: false
+    // Whether the view is running a layout transition, which must not be written back.
+    property bool gliding: false
+    // The canvas worked from the keyboard: the selected card wears a focus outline.
+    property bool showsFocus: false
+    readonly property bool dragging: slot.selection.dragSet.includes(slot)
+    readonly property bool selected: slot.picked.selected
+    readonly property Studio.NodeSelection picked: Studio.NodeSelection { manager: slot.manager; node: slot.sourceItem }
+    readonly property bool chip: slot.chips.isChip(slot.sourceItem)
+    // Inside the group the canvas has entered, or on a canvas that entered none.
+    readonly property bool inScope: slot.scope.inScope(slot.sourceItem)
+    // On the canvas as far as finding, fitting and picking go.
+    readonly property bool present: !slot.chip && slot.inScope
+    // Fades out as the canvas enters a group it is not in, and back in on the way out.
+    property real presence: slot.inScope ? 1 : 0
+    Behavior on presence { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+    readonly property var card: cardLoader.item
+    readonly property bool hasProblem: !!slot.card && slot.card.hasProblem
+    // Once a card has been built its height sticks, so scrolling away and back does not reflow.
+    property real measuredHeight: 120
+    property bool constructed: false
+    property bool fromModel: false
+    property int slotId: -1
+
+    function retain() {
+        if (slot.buildable) slot.cardWanted = true
+        else if (!slot.nearView) slot.cardWanted = false
+    }
+    onBuildableChanged: slot.retain()
+    onNearViewChanged: slot.retain()
+
+    width: slot.card ? slot.card.width : slot.look.cardWidth
+    height: slot.card ? slot.card.height : slot.measuredHeight
+    x: Math.round(nodeX)
+    y: Math.round(nodeY)
+    // A card opened to its values grows over its neighbours, so it sits above them.
+    z: slot.dragging ? 5 : slot.hasProblem ? 4 : !!slot.card && slot.card.showValues ? 3 : slot.selected ? 2 : 1
+    visible: !slot.chip && slot.presence > 0
+    enabled: slot.inScope
+
+    // Lifted while dragged, and settled back down on the drop.
+    scale: slot.dragging ? 1.02 : 1
+    Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+
+    // A node made while the graph is on screen grows in; the first build does not.
+    opacity: 1
+    ParallelAnimation {
+        id: appear
+        NumberAnimation { target: slot; property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.longDuration }
+        NumberAnimation { target: slot; property: "scale"; from: 0.9; to: 1; duration: Kirigami.Units.longDuration; easing.type: Easing.OutBack }
+    }
+
+    Component.onCompleted: {
+        slot.constructed = true
+        slot.retain()
+        slot.syncRegistration()
+        if (slot.populated && !slot.chip) appear.start()
+    }
+    Component.onDestruction: {
+        if (slot.dragging) slot.selection.endDrag()
+        if (slot.visible && slot.card) slot.leaving()
+        slot.unregister()
+    }
+
+    onChipChanged: if (!slot.chip && slot.constructed && slot.populated) appear.start()
+    onNodeXChanged: slot.applyFromModel()
+    onNodeYChanged: slot.applyFromModel()
+    function applyFromModel() {
+        if (!slot.constructed || slot.dragging) return
+        const was = slot.fromModel
+        slot.fromModel = true
+        slot.x = Math.round(slot.nodeX)
+        slot.y = Math.round(slot.nodeY)
+        slot.fromModel = was
+    }
+
+    // Movement that started here, past construction, is told to the model.
+    readonly property bool writesBack: slot.constructed && !slot.fromModel && (!slot.gliding || slot.dragging)
+    onXChanged: if (slot.writesBack) slot.manager.layout.moveNode(slot.sourceItem, slot.x, slot.nodeY)
+    onYChanged: if (slot.writesBack) slot.manager.layout.moveNode(slot.sourceItem, slot.nodeX, slot.y)
+
+    function syncRegistration() {
+        let id = slot.sourceItem ? slot.manager.nodeIdOf(slot.sourceItem) : -1
+        if (id === slot.slotId) return
+        slot.unregister()
+        slot.slotId = id
+        if (id >= 0) slot.cards.addCard(id, slot)
+    }
+    function unregister() {
+        if (slot.slotId >= 0) slot.cards.removeCard(slot.slotId, slot)
+        slot.slotId = -1
+    }
+    onSourceItemChanged: if (slot.constructed) slot.syncRegistration()
+
+    // The press: select on the way down, so a drag moves what was pressed.
+    TapHandler {
+        id: tap
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        gesturePolicy: TapHandler.DragThreshold
+        onPressedChanged: {
+            if (tap.pressed && !slot.selection.onSocket(slot, tap.point.scenePosition)) slot.selection.press(slot, tap.point.modifiers)
+        }
+        onTapped: (eventPoint, button) => {
+            if (button === Qt.RightButton) slot.menuRequested()
+            else slot.selection.click(slot, tap.point.modifiers)
+        }
+        onDoubleTapped: (eventPoint, button) => {
+            if (button !== Qt.LeftButton || slot.selection.onSocket(slot, eventPoint.scenePosition)) return
+            if (slot.card && slot.card.title.hovered) slot.card.title.beginRename()
+            else slot.manager.activeNode = slot.sourceItem
+        }
+    }
+
+    DragHandler {
+        id: drag
+        target: null
+        acceptedButtons: Qt.LeftButton
+        dragThreshold: Kirigami.Units.smallSpacing
+        onActiveChanged: {
+            if (drag.active) slot.selection.beginDrag(slot, drag.centroid.modifiers, drag.centroid.scenePressPosition)
+            else slot.selection.endDrag()
+        }
+        onTranslationChanged: if (drag.active) slot.selection.moveDrag(slot.camera.dragDelta(drag.centroid))
+    }
+
+    Loader {
+        id: cardLoader
+        active: slot.cardWanted && !slot.chip
+        // Off screen it is neither drawn nor walked by every pointer event.
+        visible: slot.distance === 0 || slot.dragging
+        opacity: slot.presence
+        scale: 0.96 + 0.04 * slot.presence
+        sourceComponent: Studio.NodeCard {
+            node: slot.sourceItem
+            manager: slot.manager
+            cards: slot.cards
+            wireDrag: slot.wireDrag
+            shows: slot.shows
+            look: slot.look
+            edits: slot.edits
+            rasterZoom: slot.camera.rasterZoom
+            showsFocus: slot.showsFocus
+            selected: slot.selected
+            dragging: slot.dragging
+            collapsed: slot.shows.isCollapsed(slot.sourceItem)
+            showValues: slot.shows.showsValues(slot.sourceItem)
+            showPreview: slot.shows.wantsPreview(slot.sourceItem)
+            revealLinkable: slot.wireDrag.hoverSlot === slot && slot.wireDrag.linksProperty
+            dimmed: slot.find.text !== "" && !slot.find.matches.includes(slot.sourceItem)
+            found: slot.find.current === slot.sourceItem
+            onHasProblemChanged: slot.problemChanged()
+        }
+        // Measured while shown: hidden, a card's stills fold away, and the
+        // slot's place must not change with whether it is drawn.
+        Binding {
+            target: slot
+            property: "measuredHeight"
+            value: cardLoader.item ? cardLoader.item.height : slot.measuredHeight
+            when: cardLoader.item !== null && cardLoader.visible
+        }
+    }
+}

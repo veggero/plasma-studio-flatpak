@@ -1,0 +1,372 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Base of the preview's editor modules, each declaring the type it handles
+// in its leading JSDoc block (@edit, @create or @scope). Everything defaults
+// rather than being required: the host assigns through Bindings after the
+// Loader creates the item. Editors touch the graph only through `manager`.
+Item {
+    id: editorTool
+
+    property var manager: null
+    // The group being previewed, whose children the module edits.
+    property var node: null
+    // The Canvas it is on, whose unit and resolution the lengths a module reads out are written in.
+    readonly property var page: toolPage.page
+    Studio.NodePage {
+        id: toolPage
+        manager: editorTool.manager
+        node: editorTool.node
+    }
+    // The least interface control `n` may be drawn or resized to: a box its text and handle still fit in.
+    function controlMinimum(n) {
+        const k = (n?.fontSize ?? 16) / 16
+        return Qt.size(Math.round(40 * k), Math.round(24 * k))
+    }
+    // The part of `node`'s space the preview shows.
+    property rect viewRect: node ? Qt.rect(node.x, node.y, node.width, node.height) : Qt.rect(0, 0, 0, 0)
+    // The primary selected node, a direct child of `node`.
+    property var selection: null
+    property bool snapEnabled: true
+    property var snapGuides: []
+    // Which kinds of target snapping offers (SnapPreferences.targets), and its pull in screen pixels.
+    property var snapTargets: null
+    property real snapDistance: 8
+    // Snapping to whole pixels: a length a drag writes past the snap resolver
+    // (a crop's edges, a text's width) is rounded to one as well.
+    readonly property bool wholePixels: snapEnabled && !!snapTargets && !!snapTargets.wholePixels
+    function whole(v) { return wholePixels ? Math.round(v) : v }
+    // Whether double-click edit sessions are open over this module.
+    property bool sessionOpen: false
+    // How much of the top of the view the rulers take, for chips placed along it.
+    property real topInset: 0
+    // How far in from the left the view's own chips reach along that top edge, for chips centered there to keep clear.
+    property real leftInset: 0
+    // The boxes of the view's chips over the page's top-left corner (where the selection sits, the motion chip), those on show.
+    property var cornerChips: []
+    // How much of the bottom of the view its own chips take (snapping, rulers, zoom).
+    property real bottomInset: 0
+    // For @edit modules: the node in the selection's chain this module was resolved against.
+    property var editTarget: null
+    // For @edit modules: opened by a double-click on what it edits, rather than by selecting or
+    // adding it; a module with words to type then gives its box the keyboard, as a text's does.
+    property bool openedByTap: false
+    // For @create modules: the component name of the armed tool.
+    property string toolComponent: ""
+    property bool active: true
+    // How the group in scope is placed in the picture on screen (EditorHost.scopeXform).
+    property matrix4x4 scopeXform: Qt.matrix4x4()
+    // Whether `node` is a group stepped into, rather than the one previewed.
+    property bool entered: false
+
+    // Emitted when the armed tool should disarm.
+    signal finished()
+    // Drags that Escape can take back, through cancelDrag().
+    signal dragStarted()
+    signal dragEnded()
+    // Hands a node straight off to its own @edit module.
+    signal requestEdit(var editNode)
+    // An edit session that has done its work (Enter in a field): the host closes it. Emit it last, as the module is then deleted.
+    signal closeRequested()
+    // Every plain tap an editor's own input absorbs, with the direct child hit.
+    signal viewTapped(var child)
+
+    function cancelDrag() { return false }
+
+    function inScope(el) {
+        if (!el || !node) return false
+        return node.targets === undefined ? el === node : Studio.SourceChain.pickable(node).includes(el)
+    }
+
+    // The direct child whose chain holds `el`: a link picked in the sidebar or
+    // the tree (a gradient, an Along Path) stands for the element it is part of.
+    // A click sees through a lane to its clips; the lane itself, picked in the
+    // timeline, is the group's own child. A document of one element (a photo
+    // opened as it is) is that element's chain, any link of it standing for its top.
+    function childHolding(el) {
+        if (!el || !node) return null
+        if (node.targets === undefined) return Studio.SourceChain.contains(node, el) ? node : null
+        const holds = t => t && Studio.SourceChain.contains(t, el)
+        return Studio.SourceChain.pickable(node).find(holds) ?? Array.from(node.targets).find(holds) ?? null
+    }
+
+    // Whether `el` is on screen right now: a clip the playhead is outside is painted at zero opacity.
+    function elementShows(el) {
+        if (!node || !el) return false
+        return node.elementIsPlaying !== undefined ? node.elementIsPlaying(el) : true
+    }
+
+    // Freezes the previewed group's derived bounds for a drag: its box frames
+    // the view and would chase its children. A group stepped into is only ever
+    // slid (SelectionScope.chainIsPositional), so its box moves nothing on
+    // screen, and holding it would cut off a child dragged past its edge.
+    property Studio.FrozenBounds frozen: Studio.FrozenBounds {
+        node: editorTool.node
+        holding: !editorTool.entered
+    }
+    function setInteracting(on) { if (!on) flushDrag(); frozen.active = on }
+
+    // Gestures begun here and not yet closed: a module torn down mid-drag closes them, or the undo stack stays open.
+    property int openEdits: 0
+    // Emitted as a gesture is about to open here: a run of typing held open closes first.
+    signal editBeginning()
+    function beginEdit(text) { if (manager) { editBeginning(); if (openEdits === 0) written = []; manager.journal.beginGesture(text); openEdits++ } }
+    function endEdit() {
+        flushDrag()
+        if (openEdits === 1 && manager && typeof manager.keyBeside === "function") keyBesideKeyed()
+        if (openEdits > 0 && manager) { openEdits--; manager.journal.endGesture() }
+    }
+    function cancelEdit() { dropDrag(); if (openEdits > 0 && manager) { openEdits--; manager.journal.cancelGesture() } }
+
+    // What the open gesture wrote, each as it was before: [{ node, key, before }].
+    property var written: []
+    // A drag that keys some of what it writes (an animated Size or Scale) and
+    // moves what is not animated with it (the Position a left-edge resize
+    // shifts) put the Position's new value at every moment, so the element
+    // jumped at its other keys. What is not animated is keyed beside them
+    // instead: as it was at their moments, as it is now at the playhead.
+    function keyBesideKeyed() {
+        const keyed = written.filter(w => manager.isAnimated(w.node, w.key)).map(w => ({ node: w.node, property: w.key }))
+        if (keyed.length > 0)
+            for (const w of written)
+                if (!manager.isAnimated(w.node, w.key) && !unchanged(w.before, w.node[w.key], 1e-9)) manager.keyBeside(w.node, w.key, w.before, keyed)
+        written = []
+    }
+    Component.onDestruction: {
+        while (openEdits > 0 && manager) { openEdits--; manager.journal.endGesture() }
+    }
+
+    // A shape or a title made here lasts as a clip would, from the playhead,
+    // on a page cut from footage.
+    function timeOnPage(made) {
+        let page = made && manager ? manager.containerOf(made) : null
+        if (page) manager.timeLikeAClip(made, page, page.timestamp || 0)
+    }
+
+    // Drag input coalesced to the frame rate: only the last move before a frame runs.
+    property var pendingDrag: null
+    function scheduleDrag(fn) { pendingDrag = fn; dragTick.running = true }
+    function applyPending() {
+        let fn = pendingDrag
+        pendingDrag = null
+        if (fn) fn()
+    }
+    function flushDrag() { applyPending(); dragTick.running = false }
+    function dropDrag() { pendingDrag = null; dragTick.running = false }
+    FrameAnimation { id: dragTick; running: false; onTriggered: editorTool.applyPending() }
+
+    // The group's direct child whose chain holds `newNode`, which is what the selection points at.
+    function directChildFor(newNode) {
+        if (!newNode || !node || node.targets === undefined) return newNode
+        return Array.from(node.targets).find(t => Studio.SourceChain.contains(t, newNode)) || newNode
+    }
+
+    function selectCreated(newNode) {
+        if (newNode && manager && manager.selectedNode !== undefined) manager.selectedNode = directChildFor(newNode)
+    }
+
+    // A write that changes nothing is left out: on an animated property it
+    // would set a key at the playhead, and a handle's drag writes back every
+    // part of a placement, the ones it leaves alone too.
+    function setProp(node, key, value) {
+        if (!node || unchanged(node[key], value, 1e-9)) return
+        if (openEdits > 0 && manager && !written.some(w => w.node === node && w.key === key)) {
+            // A copy: a matrix read off the node would follow the write.
+            const was = node[key]
+            written.push({ node: node, key: key, before: was && was.times !== undefined ? was.times(1) : was })
+        }
+        if (manager) manager.setNodeProperty(node, key, value)
+        else node[key] = value
+    }
+    // Numbers within `tolerance` of each other, relative to the larger, or matrices as near.
+    function unchanged(was, now, tolerance) {
+        if (typeof was === "number" && typeof now === "number")
+            return Math.abs(was - now) <= tolerance * Math.max(1, Math.abs(was), Math.abs(now))
+        return !!was && !!now && was.fuzzyEquals !== undefined && was.fuzzyEquals(now, tolerance)
+    }
+
+    // SVG path data closing the outline through `corner(0, 0)`, `(1, 0)`, `(1, 1)` and `(0, 1)`.
+    function quadPath(corner) {
+        let q = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)]
+        return "M " + q.map(v => v.x + " " + v.y).join(" L ") + " Z"
+    }
+    // The resize cursor of a grip at fractions (ax, ay) of a box: a side's or a corner's.
+    function gripCursor(ax, ay) {
+        return ax === 0.5 ? Qt.SizeVerCursor : ay === 0.5 ? Qt.SizeHorCursor : ax === ay ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor
+    }
+
+    // Where a node's drawn size is written, and the least it may be: a
+    // Placeable's place size, an interface control's own box; null for the rest.
+    function sizeSpec(n) {
+        let comp = Studio.JSDocParser.getComponentName(n)
+        if (Studio.JSDocParser.typeDerivesFrom(comp, "Placeable")) return { width: "placeWidth", height: "placeHeight", minimum: Qt.size(1, 1) }
+        if (Studio.JSDocParser.typeDerivesFrom(comp, "UIControl")) return { width: "width", height: "height", minimum: controlMinimum(n) }
+        return null
+    }
+
+    // `r` grown to at least `least`, away from `pivot`, the point that stays where it is.
+    function grownFrom(r, pivot, least) {
+        if (r.width >= least.width && r.height >= least.height) return r
+        let w = Math.max(least.width, r.width), h = Math.max(least.height, r.height)
+        let fx = r.width > 0 ? (pivot.x - r.x) / r.width : 0, fy = r.height > 0 ? (pivot.y - r.y) / r.height : 0
+        return Qt.rect(pivot.x - fx * w, pivot.y - fy * h, w, h)
+    }
+
+    function isParametricPlacement(n) { return !!n && Studio.JSDocParser.getComponentName(n) === "Transform" }
+
+    // The params of a Transform that reproduce `m`. A collapsed axis holds the
+    // previous value, and the rotation is unwrapped so a turn past 180 does not jump.
+    function decomposePlacement(node, m, hints) {
+        let cx = node.centerX, cy = node.centerY
+        let a11 = m.m11, a12 = m.m12, a21 = m.m21, a22 = m.m22
+        let hy = hints && hints.shearY !== undefined ? hints.shearY : node.shearY
+        let u = a11 + hy * a21, v = a21 - hy * a11
+        let r = Math.hypot(u, v)
+        let ok = r > 1e-9
+        let rot = ok ? Math.atan2(v, u) * 180 / Math.PI : node.rotation
+        rot += 360 * Math.round((node.rotation - rot) / 360)
+        let c = ok ? u / r : 1, s = ok ? v / r : 0
+        let sx = ok ? c * a11 + s * a21 : node.scaleX
+        let sy = ok ? c * a22 - s * a12 : node.scaleY
+        let shx = ok && Math.abs(sy) > 1e-9 ? (c * a12 + s * a22) / sy : node.shearX
+        return {
+            rotation: rot, shearX: shx, shearY: hy, scaleX: sx, scaleY: sy,
+            translationX: m.m14 - cx + (a11 * cx + a12 * cy),
+            translationY: m.m24 - cy + (a21 * cx + a22 * cy)
+        }
+    }
+
+    // Make `node` apply exactly `m`: the one funnel every transform write goes through.
+    function setPlacementMatrix(node, m, hints) {
+        if (!node) return
+        if (!isParametricPlacement(node)) { setProp(node, "matrix", m); return }
+        let p = decomposePlacement(node, m, hints)
+        // A part the matrix leaves as it was comes back off it with a hair of float drift.
+        for (let key in p) if (!unchanged(node[key], p[key], 1e-6)) setProp(node, key, p[key])
+    }
+
+    // Put a translate-only placement at exactly (tx, ty).
+    function setPlacementTranslation(node, tx, ty) {
+        if (!node) return
+        if (isParametricPlacement(node)) {
+            setProp(node, "translationX", tx)
+            setProp(node, "translationY", ty)
+            return
+        }
+        let m = Qt.matrix4x4()
+        m.translate(Qt.vector3d(tx, ty, 0))
+        setProp(node, "matrix", m)
+    }
+
+    // Slide a placement by (dx, dy) in the group's space, leaving its rotation and scale alone.
+    function translatePlacementBy(node, dx, dy) {
+        if (!node) return
+        if (isParametricPlacement(node)) {
+            setProp(node, "translationX", node.translationX + dx)
+            setProp(node, "translationY", node.translationY + dy)
+            return
+        }
+        let t = Qt.matrix4x4()
+        t.translate(Qt.vector3d(dx, dy, 0))
+        setProp(node, "matrix", t.times(node.matrix))
+    }
+
+    // The node under (px, py) that the armed tool's own @edit module handles,
+    // so a click with the tool armed edits it rather than making another.
+    function editableUnder(px, py) {
+        if (toolComponent === "" || !node) return null
+        let editUrl = Studio.EditorFiles.getEditorComponentUrl(toolComponent, "edit")
+        if (editUrl === "" || editUrl === Studio.EditorFiles.getEditorComponentUrl("Element", "edit")) return null
+        let p = space.toElement(px, py)
+        let child = hitTest.childAt(p.x - node.x, p.y - node.y)
+        return child ? Studio.SourceChain.from(child).find(n => Studio.EditorFiles.getEditorComponentUrl(n, "edit") === editUrl) ?? null : null
+    }
+
+    readonly property QtObject space: Studio.CanvasSpace {
+        view: editorTool
+        node: editorTool.node
+        viewRect: editorTool.viewRect
+    }
+    readonly property QtObject hitTest: Studio.PreviewHitTest { node: editorTool.node; manager: editorTool.manager }
+
+    // How editTarget sits in the group: `xform` pivots about the origin node's
+    // bounding origin, so a local point maps as o + xform * (p - o).
+    // Walked from the element's top, whichever link of it is selected.
+    property PlacementResolver resolver: PlacementResolver {
+        selection: editorTool.childHolding(editorTool.selection) ?? editorTool.selection
+        editNode: editorTool.editTarget
+    }
+    property matrix4x4 xform: resolver.xform
+    property var xformNode: resolver.xformNode
+
+    function scopedToScreen(px, py) {
+        let s = scopeXform.times(Qt.vector4d(px, py, 0, 1))
+        return space.toScreen(s.x / s.w, s.y / s.w)
+    }
+
+    function scopedToElement(sx, sy) {
+        let e = space.toElement(sx, sy)
+        let l = scopeXform.inverted().times(Qt.vector4d(e.x, e.y, 0, 1))
+        return Qt.point(l.x / l.w, l.y / l.w)
+    }
+
+    function placementToScreen(originNode, px, py) {
+        let ox = originNode ? originNode.x : 0, oy = originNode ? originNode.y : 0
+        let g = xform.times(Qt.vector4d(px - ox, py - oy, 0, 1))
+        return scopedToScreen(g.x / g.w + ox, g.y / g.w + oy)
+    }
+
+    // The edited node's own space to the screen and back.
+    function editToScreen(px, py) { return placementToScreen(editTarget, px, py) }
+    function editToLocal(sx, sy) { return placementToLocal(editTarget, sx, sy) }
+
+    function placementToLocal(originNode, sx, sy) {
+        let ox = originNode ? originNode.x : 0, oy = originNode ? originNode.y : 0
+        let e = scopedToElement(sx, sy)
+        let l = xform.inverted().times(Qt.vector4d(e.x - ox, e.y - oy, 0, 1))
+        return Qt.point(l.x / l.w + ox, l.y / l.w + oy)
+    }
+
+    // How editTarget's frame maps into the group, copied and frozen for a drag whose own writes move it.
+    function freezeFrame() {
+        let m = xform.times(Qt.matrix4x4())
+        return { ox: editTarget ? editTarget.x : 0, oy: editTarget ? editTarget.y : 0, m: m, inv: m.inverted() }
+    }
+    function frozenToGroup(f, px, py) {
+        let g = f.m.times(Qt.vector4d(px - f.ox, py - f.oy, 0, 1))
+        return Qt.point(g.x / g.w + f.ox, g.y / g.w + f.oy)
+    }
+    function frozenToLocal(f, sx, sy) {
+        let e = scopedToElement(sx, sy)
+        let l = f.inv.times(Qt.vector4d(e.x - f.ox, e.y - f.oy, 0, 1))
+        return Qt.point(l.x / l.w + f.ox, l.y / l.w + f.oy)
+    }
+
+    // The Transform the element starts with, which a module slides to keep a point still.
+    readonly property var outerPlacement: {
+        let top = resolver.selection
+        return top && top !== editTarget && Studio.JSDocParser.isPlacementType(Studio.JSDocParser.getComponentName(top)) ? top : null
+    }
+    // Slides it so (px, py) of editTarget's frame is back at `was` in the group, after a write moved it; one is made when there is none.
+    function holdAt(was, px, py) {
+        let now = frozenToGroup(freezeFrame(), px, py)
+        if (Math.abs(was.x - now.x) <= 1e-9 && Math.abs(was.y - now.y) <= 1e-9) return
+        let place = outerPlacement ?? (manager && editTarget ? manager.ensurePlacement(editTarget, node) : null)
+        if (!place) return
+        let d = matrixAbove(place).inverted().times(Qt.vector4d(was.x - now.x, was.y - now.y, 0, 0))
+        translatePlacementBy(place, d.x, d.y)
+    }
+    // The matrices between the group and `place`, which turn and scale a slide of it.
+    function matrixAbove(place) {
+        let m = Qt.matrix4x4()
+        for (let n of Studio.SourceChain.from(childHolding(place) ?? place, place))
+            if (Studio.JSDocParser.typeDerivesFrom(Studio.JSDocParser.getComponentName(n), "MatrixTransform")) m = m.times(n.matrix)
+        return m
+    }
+
+    anchors.fill: parent
+}

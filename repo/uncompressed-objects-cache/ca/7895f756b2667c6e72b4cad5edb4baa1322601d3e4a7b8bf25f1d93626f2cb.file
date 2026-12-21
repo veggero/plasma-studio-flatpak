@@ -1,0 +1,91 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One Keyframes row: its name column and its lane. A property row opened
+// into its graph grows to three rows' height.
+Item {
+    id: keyRow
+
+    required property Studio.Dopesheet sheet
+    required property Studio.TimeAxis axis
+    required property real labelWidth
+    required property real cellHeight
+    required property real graphHeight
+    required property real inset
+    required property var hover
+    required property var held
+
+    required property int index
+    required property string rowKey
+    required property string kind
+    required property string name
+    required property string owner
+    required property color rowColor
+    required property int depth
+    required property bool expanded
+    required property bool graph
+    required property var node
+    required property var animation
+    required property string propertyName
+    required property string valueKind
+
+    signal menuRequested(int row, point pos)
+
+    readonly property alias lane: lane
+
+    height: graph ? graphHeight : cellHeight
+    Behavior on height { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+    clip: true
+
+    KeyRowLabel {
+        width: keyRow.labelWidth
+        height: keyRow.height
+        sheet: keyRow.sheet
+        row: keyRow.index
+        kind: keyRow.kind
+        name: keyRow.name
+        owner: keyRow.owner
+        rowColor: keyRow.rowColor
+        depth: keyRow.depth
+        expanded: keyRow.expanded
+        graph: keyRow.graph
+        rowKey: keyRow.rowKey
+        node: keyRow.node
+        animation: keyRow.animation
+        propertyName: keyRow.propertyName
+        valueKind: keyRow.valueKind
+        cellHeight: keyRow.cellHeight
+        onMenuRequested: (pos) => keyRow.menuRequested(keyRow.index, pos)
+    }
+
+    KeyLane {
+        id: lane
+        x: keyRow.labelWidth + 1
+        width: keyRow.width - x
+        height: keyRow.height
+        sheet: keyRow.sheet
+        axis: keyRow.axis
+        row: keyRow.index
+        kind: keyRow.kind
+        graph: keyRow.graph
+        rowColor: keyRow.rowColor
+        animation: keyRow.animation
+        valueKind: keyRow.valueKind
+        expanded: keyRow.expanded
+        inset: keyRow.inset
+        hover: keyRow.hover
+        heldRange: keyRow.held.row === keyRow.index ? keyRow.held : null
+    }
+
+    Rectangle {
+        anchors.bottom: parent.bottom
+        width: parent.width
+        height: 1
+        color: Qt.alpha(Kirigami.Theme.textColor, 0.09)
+    }
+}

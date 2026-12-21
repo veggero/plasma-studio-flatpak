@@ -1,0 +1,158 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// Safe Mode, said where it matters: which scripts of this project are held
+// back and why, a way to look at them, and the one click that runs them.
+// Slides in over the top of the editor rather than blocking the open.
+Rectangle {
+    id: root
+
+    // What Safe Mode held back: [{ startLine, endLine, kind }].
+    property var blocks: []
+    property bool shown: false
+    // The site the project was downloaded from, when the file says so.
+    property string origin: ""
+
+    signal reviewRequested()
+    signal trustRequested()
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+    clip: true
+    implicitHeight: shown ? message.implicitHeight + 14 : 0
+    Behavior on implicitHeight { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+    readonly property var scripts: blocks.filter(b => b.kind === "script")
+    readonly property var settings: blocks.filter(b => b.kind === "setting")
+    // Nodes nothing here makes, a misspelt one or one from a newer version: trusting does not bring them back.
+    readonly property var unknown: blocks.filter(b => b.kind === "type" && b.unknown)
+    readonly property int others: blocks.length - scripts.length - settings.length - unknown.length
+    readonly property bool hasLocked: blocks.some(b => b.locked)
+
+    function lines(list) {
+        let spans = list.slice(0, 3).map(b => b.startLine === b.endLine ? String(b.startLine) : `${b.startLine}–${b.endLine}`)
+        let one = list.length === 1 && list[0].startLine === list[0].endLine
+        return (one ? i18nc("where in the file", "line %1", spans[0]) : i18nc("where in the file", "lines %1", spans.join(", ")))
+            + (list.length > 3 ? "…" : "")
+    }
+
+    // Each setting by name and node, counted: "fillColor on Difference ×2".
+    function names(list) {
+        let counts = {}
+        for (const b of list) { const key = i18nc("a setting on a node", "%1 on %2", b.what, b.on); counts[key] = (counts[key] || 0) + 1 }
+        const keys = Object.keys(counts)
+        return keys.slice(0, 3).map(k => counts[k] > 1 ? k + " ×" + counts[k] : k).join(", ") + (keys.length > 3 ? "…" : "")
+    }
+
+    // Each type by name, counted, and where: "“Vidoe” ×2 (lines 19–23, 30–34)".
+    function typeNames(list) {
+        let counts = {}
+        for (const b of list) counts[b.what] = (counts[b.what] || 0) + 1
+        const keys = Object.keys(counts)
+        return keys.slice(0, 3).map(k => i18nc("a node type's name, quoted", "“%1”", k) + (counts[k] > 1 ? " ×" + counts[k] : "")).join(", ")
+            + (keys.length > 3 ? "…" : "") + " (" + lines(list) + ")"
+    }
+
+    readonly property string sentence: {
+        let n = scripts.length
+        let what = n > 0
+            ? i18np("its %1 script (%2) is off", "its %1 scripts (%2) are off", n, lines(scripts))
+            : ""
+        let also = others > 0 ? i18np("%1 unknown element is left out", "%1 unknown elements are left out", others) : ""
+        let extra = settings.length > 0 ? i18np("%1 unknown setting (%2) is left out", "%1 unknown settings (%2) are left out", settings.length, names(settings)) : ""
+        // Not for want of trust: trusting it does not make them.
+        const kinds = new Set(unknown.map(b => b.what)).size
+        let missing = kinds > 0
+            ? i18np("It uses %2, which this version of Plasma Studio does not have: it is left out.",
+                    "It uses %2, which this version of Plasma Studio does not have: they are left out.", kinds, typeNames(unknown))
+            : ""
+        let parts = [what, also, extra].filter(s => s !== "").join(i18nc("joins two clauses", ", and "))
+        let readOnly = root.hasLocked ? " " + i18n("Trust the project to edit them.") : ""
+        if (parts === "") return i18nc("%1 the nodes it lacks", "<b>Safe Mode:</b> %1", missing)
+        return (root.origin !== ""
+            ? i18nc("%1 a web site, %2 what Safe Mode turned off", "<b>Safe Mode:</b> this project was downloaded from %1, so %2.", root.origin, parts)
+            : i18nc("%1 is what Safe Mode turned off", "<b>Safe Mode:</b> this project was not last saved by Plasma Studio here, so %1.", parts))
+            + (missing !== "" ? " " + missing : "") + readOnly
+    }
+
+    // Kirigami's InlineMessage in its warning colours, laid out so the
+    // sentence wraps beside its two actions rather than above them.
+    Rectangle {
+        id: message
+        objectName: "safeModeMessage"
+        x: 12
+        y: 10
+        width: root.width - 24
+        implicitHeight: Math.max(sentenceLabel.implicitHeight, actions.implicitHeight) + 18
+        height: implicitHeight
+        radius: Kirigami.Units.cornerRadius + 1
+        readonly property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
+        color: Qt.alpha(Kirigami.Theme.neutralTextColor, dark ? 0.20 : 0.12)
+        border.width: 1
+        border.color: Qt.alpha(Kirigami.Theme.neutralTextColor, 0.55)
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 10
+            anchors.topMargin: 9
+            anchors.bottomMargin: 9
+            spacing: 10
+
+            Kirigami.Icon {
+                Layout.alignment: Qt.AlignTop
+                Layout.topMargin: 1
+                Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                source: "security-medium"
+            }
+            Label {
+                id: sentenceLabel
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignVCenter
+                wrapMode: Text.Wrap
+                textFormat: Text.StyledText
+                font.pointSize: 9.4
+                lineHeight: 1.1
+                text: root.sentence
+            }
+            RowLayout {
+                id: actions
+                Layout.alignment: Qt.AlignVCenter
+                spacing: 6
+                Button {
+                    objectName: "safeModeReview"
+                    text: i18nc("@action:button look at the scripts Safe Mode turned off", "Review")
+                    font.pointSize: 9.4
+                    implicitHeight: 26
+                    onClicked: root.reviewRequested()
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    ToolTip.text: root.scripts.length > 0 ? i18n("Go to the next script") : i18n("Go to the next part left out")
+                }
+                Button {
+                    objectName: "safeModeTrust"
+                    text: i18nc("@action:button", "Trust Project")
+                    font.pointSize: 9.4
+                    implicitHeight: 26
+                    onClicked: root.trustRequested()
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    ToolTip.text: i18n("Run its scripts from now on")
+                }
+            }
+        }
+
+        // It arrives from above, as the editor's own ledge.
+        transform: Translate {
+            y: root.shown ? 0 : -message.height - 10
+            Behavior on y { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+        }
+    }
+}

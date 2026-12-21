@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Model
+ * @description Loads a glTF, FBX, OBJ or COLLADA model into a 3D scene.
+ * @keywords import mesh gltf glb fbx obj collada
+ * @typedef {Object3D} Model3D
+ * @category 3D
+ * @icon shape-choose
+ * @weight 66
+ * @param {path} source - File
+ * @param {slider<0.01,10>} size - Scale
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Object3D {
+    id: root
+
+    property string source: ""
+    readonly property url modelUrl: Studio.MediaResolver.generation,
+                                    Studio.MediaResolver.uriFor(root.source, root)
+    readonly property bool sourceMissing: root.source !== "" && String(root.modelUrl) === ""
+
+    // Model files carry no common idea of how big a unit is, so a model comes
+    // in with its longest side 200 units, a new shape's size, times this.
+    property real size: 1
+
+    // What the camera that loaded the file found: { error, materials, extent, middle }.
+    readonly property var loaded: Studio.ModelMaterials.generation,
+                                  Studio.ModelMaterials.reportOf(root.originId, String(root.modelUrl))
+    readonly property string loadError: root.loaded.error ?? ""
+    readonly property real fit: {
+        let e = root.loaded.extent
+        let longest = e ? Math.max(e.x, e.y, e.z) : 0
+        return longest > 0 ? 100 / longest : 1
+    }
+
+    // The model brings its own materials; the surfacing nodes above lay theirs over them.
+    shapes: String(root.modelUrl) === "" ? [] : [root.mesh({
+        source: root.modelUrl,
+        scale: root.size * root.fit,
+        materialNames: Studio.ModelMaterials.namesIn(String(root.modelUrl), root.loaded.materials ?? 0),
+        extent: root.loaded.extent ?? Qt.vector3d(50, 50, 50),
+        middle: root.loaded.middle ?? Qt.vector3d(0, 0, 0),
+        surfaces: []
+    })]
+}

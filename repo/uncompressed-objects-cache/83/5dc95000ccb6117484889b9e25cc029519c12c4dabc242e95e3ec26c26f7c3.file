@@ -1,0 +1,237 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A clip's title line: what it is, whether it is linked to other clips and
+// has slipped out of sync with them, the speed and direction its time nodes
+// play it at, and a badge for the effects it carries - or, for a group, how
+// many clips it holds; a transition names the two it blends.
+Item {
+    id: root
+
+    required property Item host
+    required property Studio.TimeAxis axis
+    // One frame, in ms: a clip out of sync says by how many.
+    required property real frameStep
+    readonly property var leaf: host.leaf
+    readonly property string kind: host.kind
+    readonly property bool transition: !!root.leaf && Studio.JSDocParser.getComponentName(root.leaf) === "Transition"
+    // A Linked Copy: named after the group it plays, which an edit there changes here too.
+    readonly property bool linked: !!root.host.group && root.host.group !== root.leaf
+
+    readonly property string label: {
+        if (!root.leaf) return ""
+        const sides = root.transition ? root.host.memberClips.map(c => c.leaf ? c.leaf.name : "") : []
+        if (sides.length === 2)
+            return i18nc("@label a transition clip: the clip it blends from and the one it blends into", "%1 → %2", sides[0], sides[1])
+        if (root.kind === "captions") {
+            let cues = root.leaf.cues ? root.leaf.cues.length : 0
+            return cues > 0 ? i18ncp("@label a captions clip: its name and how many captions", "%2 · %1 caption", "%2 · %1 captions", cues, root.leaf.name)
+                            : root.leaf.name
+        }
+        return (root.linked ? root.host.group.name : root.leaf.name) || ""
+    }
+    readonly property string badge: !root.host.ref ? ""
+        : root.linked ? i18ncp("@label a Linked Copy's badge: it plays a group shown elsewhere too", "linked copy · %1 clip", "linked copy · %1 clips", root.host.members)
+        : root.kind === "group" && !root.transition ? i18ncp("@label a group clip's badge", "group · %1 clip", "group · %1 clips", root.host.members)
+        : root.host.fx > 0 ? i18nc("@label how many effects a clip carries", "fx %1", root.host.fx) : ""
+
+    implicitHeight: 17
+    height: implicitHeight
+
+    // A clip starting left of the view keeps its title in sight at the view's edge.
+    readonly property real pinned: Math.max(0, Math.min(root.axis.scrollX - root.host.x,
+                                                        root.width - row.implicitWidth - 12))
+
+    RowLayout {
+        id: row
+        anchors.fill: parent
+        anchors.leftMargin: 6 + root.pinned
+        anchors.rightMargin: 6
+        spacing: 5
+
+        // Its file has slipped against a linked clip of the same file: by
+        // how many frames. First, so a short clip still shows it.
+        Rectangle {
+            id: syncBadge
+            objectName: "clipOutOfSync"
+            readonly property int frames: Math.round(root.host.syncOffset / root.frameStep)
+            visible: frames !== 0 && root.width > syncText.implicitWidth + 12
+            implicitWidth: syncText.implicitWidth + 8
+            implicitHeight: syncText.implicitHeight
+            radius: 3
+            color: Kirigami.Theme.negativeTextColor
+            Text {
+                id: syncText
+                anchors.centerIn: parent
+                text: (parent.frames > 0 ? "+" : "−") + Math.abs(parent.frames)
+                color: "white"
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+            }
+        }
+
+        Kirigami.Icon {
+            visible: root.kind === "graphics" || root.kind === "group"
+            Layout.preferredWidth: 12
+            Layout.preferredHeight: 12
+            source: root.linked ? "edit-link" : root.kind === "group" && !root.transition ? "object-group" : Studio.NodeStyle.icon(root.leaf)
+            color: "white"
+            isMask: true
+        }
+
+        Text {
+            objectName: "clipTitle"
+            Layout.maximumWidth: Math.max(0, root.width - 12 - (badgeBox.visible ? badgeBox.width + 5 : 0) - (linkIcon.visible ? 16 : 0)
+                - (syncBadge.visible ? syncBadge.width + 5 : 0) - (timeBadge.visible ? timeBadge.width + 5 : 0)
+                - (hdrBadge.visible ? hdrBadge.width + 5 : 0) - 17)
+            visible: Layout.maximumWidth > 8
+            text: root.label
+            elide: Text.ElideRight
+            color: "white"
+            font.pointSize: 8.6
+            font.weight: Font.Medium
+            style: Text.Raised
+            styleColor: Qt.rgba(0, 0, 0, 0.35)
+        }
+
+        // Linked to other clips: they select, move, trim and cut with it.
+        Kirigami.Icon {
+            id: linkIcon
+            objectName: "clipLinked"
+            visible: root.host.link >= 0 && root.width > 50
+            Layout.preferredWidth: 11
+            Layout.preferredHeight: 11
+            source: "edit-link"
+            color: "white"
+            isMask: true
+            opacity: 0.85
+        }
+
+        // Played faster, slower, ramped or backwards by the time nodes on it; made only for such a clip.
+        Loader {
+            id: timeBadge
+            objectName: "clipRetimed"
+            readonly property bool sped: Math.abs(root.host.speed - 1) > 0.001
+            active: sped || root.host.ramped || root.host.reversed
+            visible: !!item && root.width > implicitWidth + 22
+            sourceComponent: Rectangle {
+                implicitWidth: timeRow.implicitWidth + 8
+                implicitHeight: 14
+                radius: 3
+                color: Qt.rgba(0, 0, 0, 0.28)
+                Row {
+                    id: timeRow
+                    anchors.centerIn: parent
+                    spacing: 2
+                    Kirigami.Icon {
+                        visible: root.host.reversed
+                        width: 10
+                        height: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        source: "media-seek-backward"
+                        color: "white"
+                        isMask: true
+                    }
+                    Kirigami.Icon {
+                        visible: root.host.ramped
+                        width: 10
+                        height: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        source: "format-node-curve"
+                        color: "white"
+                        isMask: true
+                    }
+                    Text {
+                        visible: timeBadge.sped
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: i18nc("@label a clip's playback speed, as a multiple", "%1×", Number(root.host.speed.toPrecision(3)).toString())
+                        color: "white"
+                        font.pixelSize: 10
+                        font.weight: Font.Medium
+                    }
+                }
+            }
+        }
+
+        // Its file is HDR: its settings say whether a Color Space shows it as such.
+        Rectangle {
+            id: hdrBadge
+            objectName: "clipHdr"
+            visible: !!root.leaf && !!root.leaf.hdrSpace && root.width > 110
+            implicitWidth: hdrText.implicitWidth + 8
+            implicitHeight: hdrText.implicitHeight
+            radius: 3
+            color: Qt.rgba(0, 0, 0, 0.28)
+            Text {
+                id: hdrText
+                anchors.centerIn: parent
+                text: i18nc("@label a badge on a clip whose file is HDR", "HDR")
+                color: "white"
+                font.pixelSize: 10
+                font.weight: Font.Medium
+            }
+        }
+
+        Rectangle {
+            id: badgeBox
+            visible: root.badge !== "" && root.width > 80
+            implicitWidth: badgeText.implicitWidth + 8
+            implicitHeight: badgeText.implicitHeight
+            radius: 3
+            color: Qt.rgba(0, 0, 0, 0.28)
+            Text {
+                id: badgeText
+                anchors.centerIn: parent
+                text: root.badge
+                color: "white"
+                font.pixelSize: 10
+                font.weight: Font.Medium
+            }
+        }
+
+        Item { Layout.fillWidth: true }
+
+        // Muted: drawn, not heard.
+        Kirigami.Icon {
+            objectName: "clipMuted"
+            visible: root.host.silent && !root.host.disabled && root.width > 40
+            Layout.preferredWidth: 12
+            Layout.preferredHeight: 12
+            source: "audio-volume-muted"
+            color: "white"
+            isMask: true
+            opacity: 0.9
+        }
+
+        // Switched off: neither drawn nor heard.
+        Kirigami.Icon {
+            objectName: "clipDisabled"
+            visible: root.host.disabled && root.width > 40
+            Layout.preferredWidth: 12
+            Layout.preferredHeight: 12
+            source: "view-hidden"
+            color: "white"
+            isMask: true
+            opacity: 0.9
+        }
+
+        // On a locked lane the clip says so where the eye goes first.
+        Kirigami.Icon {
+            visible: !!root.host.lane && root.host.lane.locked && root.width > 40
+            Layout.preferredWidth: 12
+            Layout.preferredHeight: 12
+            source: "object-locked"
+            color: "white"
+            isMask: true
+            opacity: 0.8
+        }
+    }
+}

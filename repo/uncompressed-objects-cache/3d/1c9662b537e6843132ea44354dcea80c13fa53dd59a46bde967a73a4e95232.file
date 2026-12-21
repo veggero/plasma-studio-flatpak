@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting list<Element>
+ */
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// One port row per connected element, plus an empty one to connect into.
+Column {
+    id: root
+    width: parent ? parent.width : 0
+    spacing: 5
+
+    property var sourceItem
+    property string propKey
+    property var propertyType
+    property var manager
+    property string visibleName: propKey
+
+    property int activeListCount: {
+        if (!manager || !sourceItem) return 0
+        let val = sourceItem[propKey]
+        return val && val.length !== undefined ? val.length : 0
+    }
+
+    // Grown and shrunk a row at a time: an integer model rebuilds every delegate.
+    ListModel { id: portRows }
+
+    function syncRows() {
+        let want = activeListCount + 1
+        while (portRows.count < want) portRows.append({})
+        while (portRows.count > want) portRows.remove(portRows.count - 1)
+    }
+    onActiveListCountChanged: syncRows()
+    Component.onCompleted: syncRows()
+
+    Repeater {
+        model: portRows
+        Studio.PortRow {
+            manager: root.manager
+            targetNode: root.sourceItem
+            portKey: root.propKey
+            portIndex: index
+            label: `${root.visibleName} [${index}]`
+        }
+    }
+}

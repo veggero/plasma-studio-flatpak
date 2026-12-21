@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// What the canvas's keys, menus and toolbar ask of it besides the selection
+// and the wires: looking at the selection or a card, walking from card to
+// card, frames put around the selection or fitted to their cards, and the
+// graph cleaned up.
+QtObject {
+    id: commands
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphCamera camera
+    required property Studio.GraphScope scope
+    required property Studio.GraphSelection selection
+    required property Studio.NodeGraphGlide glide
+    required property Studio.GraphLook look
+
+    signal renameFrameRequested(int id)
+
+    // The selected cards on screen, or the selected frame; everything when nothing is selected.
+    function zoomToSelection() {
+        let slots = commands.selection.slots()
+        let f = commands.selection.frame >= 0 && !slots.length ? commands.frameRect(commands.selection.frame) : null
+        if (slots.length || f) commands.camera.frame(f || commands.cards.boxOf(slots), true)
+        else commands.camera.fitAll(true)
+    }
+    // Glides to `node` unless its card is already well inside the view.
+    function reveal(node) {
+        if (!node) return
+        const cam = commands.camera, p = commands.manager.layout.nodePosition(node), w = commands.look.cardWidth
+        if (cam.showsClear(Qt.rect(p.x, p.y, w, 120), 60)) return
+        cam.centreClear(p.x + w / 2, p.y + 60, cam.zoom, true)
+    }
+    // The card next to the selected one in direction (dx, dy) selected and in view.
+    function walk(dx, dy) {
+        let next = commands.cards.neighbour(commands.cards.cardOf(commands.manager.selectedNode), dx, dy)
+        if (!next) return
+        commands.manager.selectedNode = next.sourceItem
+        commands.reveal(next.sourceItem)
+    }
+
+    // The frame box around `box`.
+    function framed(box) {
+        const m = commands.look.frameMargin, title = commands.look.frameTitle
+        return Qt.rect(box.x - m, box.y - title, box.width + 2 * m, box.height + title + m)
+    }
+    // A new frame around the selected cards, or an empty one at canvas point
+    // `at`, or in the middle of the view, moved off any card there.
+    function frameSelection(at) {
+        let slots = commands.selection.slots()
+        // Inside a group, an empty frame holds none of its cards, and so would not show.
+        if (!slots.length && commands.scope.group !== null) return
+        const look = commands.look, empty = look.emptyFrame
+        let c = at || commands.camera.worldFromView(commands.camera.view.width / 2, commands.camera.view.height / 2)
+        let taken = commands.cards.cards().map(s => Qt.rect(s.x, s.y, s.width, s.height))
+        let box = slots.length ? commands.framed(commands.cards.boxOf(slots))
+                               : Studio.GraphTypes.clearOf(Qt.rect(Math.round(c.x - empty.width / 2), Math.round(c.y - empty.height / 2),
+                                                                  empty.width, empty.height), taken, look.gridStep)
+        let color = look.framePalette[commands.manager.frames.count % look.framePalette.length]
+        let id = commands.manager.addFrame(i18n("Frame"), color, box)
+        // Its title, where it is named next, below the chrome along the top rather than under it,
+        // where the view is going if it glides.
+        const cam = commands.camera, to = cam.destination, z = cam.destinationZoom
+        const under = cam.clearTop + 8 - (box.y - to.y) * z
+        if (under > 0) cam.glide(to.x, to.y - under / z, z, true)
+        commands.selection.frame = id
+        commands.renameFrameRequested(id)
+    }
+    // Frame `id` drawn snugly around the cards it holds, as one step.
+    function fitFrame(id) {
+        let slots = commands.cards.cardsInFrame(commands.frameRect(id))
+        if (!slots.length) return
+        commands.manager.journal.beginGesture(i18n("Fit Frame"))
+        commands.manager.setFrameRect(id, commands.framed(commands.cards.boxOf(slots)))
+        commands.manager.journal.endGesture()
+    }
+    // Frame `id`'s box in canvas units, or null.
+    function frameRect(id) {
+        for (let i = 0; i < commands.manager.frames.count; ++i) {
+            let f = commands.manager.frames.get(i)
+            if (f.frameId === id) return Qt.rect(f.frameX, f.frameY, f.frameWidth, f.frameHeight)
+        }
+        return null
+    }
+
+    function cleanUp() {
+        commands.glide.run(() => {
+            commands.manager.journal.beginGesture(i18n("Clean Up Graph"))
+            commands.manager.layout.cleanUpGraph()
+            commands.manager.journal.endGesture()
+        })
+    }
+}

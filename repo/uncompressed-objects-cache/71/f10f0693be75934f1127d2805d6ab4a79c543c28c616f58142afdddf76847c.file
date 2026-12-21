@@ -1,0 +1,93 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Video hdrSwitch
+ * @setting Image hdrSwitch
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A clip whose file is tagged HDR (a video, or a PNG with cICP): which kind, and whether a Color Space on
+// it turns its pictures into the graph's. Until one does it plays flat and
+// grey, as its PQ or HLG values are drawn as they are; Convert to SDR puts
+// one on every selected clip that needs it, as one step. Left out for SDR.
+SettingRow {
+    id: root
+
+    readonly property var node: root.sourceItem
+    readonly property string space: !!root.node && root.node.hdrSpace ? root.node.hdrSpace : ""
+    readonly property bool idle: root.space === ""
+    // Asked again after each edit: any of them may add, change or take out its Color Space.
+    property int edits: 0
+    readonly property bool converted: root.edits >= 0 && root.convertedFor(root.node)
+
+    Connections {
+        target: root.manager
+        ignoreUnknownSignals: true
+        function onUndoStateChanged() { ++root.edits }
+        function onNodeParamsChanged() { ++root.edits }
+    }
+
+    // The first Color Space at work among the effects on it, as the sidebar
+    // lists them (readers pinned beside it are not), is from its own space.
+    function convertedFor(clip) {
+        if (!clip || !root.manager || !clip.hdrSpace) return false
+        const space = root.manager.elementChain(clip).slice(1)
+            .find(n => Studio.JSDocParser.getComponentName(n) === "ColorspaceTransform" && !n.bypassed)
+        return !!space && space.sourceSpace === clip.hdrSpace
+    }
+
+    // Each goes right on the footage, under any grade already on it, which
+    // is made for the project's colors and not for PQ or HLG values. The
+    // selection stays what it was.
+    function convert() {
+        const clips = root.nodes.filter(n => !!n && !!n.hdrSpace && !root.convertedFor(n))
+        if (!root.manager || clips.length === 0) return
+        const undoName = i18nc("@action an undo step", "Convert to SDR")
+        // A copy: the property read is a reference that would follow the selection.
+        const picked = Array.from(root.manager.selectedNodes)
+        root.manager.journal.beginGesture(undoName)
+        // In the save format, as a copied effect is: from its space, to the project's sRGB.
+        for (const clip of clips) {
+            const added = root.manager.clipboard.addEffectsOnto(clip, ["import QtQuick as QQ\nimport Studio\nQQ.Item {\n    ColorspaceTransform {\n        sourceSpace: "
+                                                                       + JSON.stringify(clip.hdrSpace) + "\n    }\n}\n"], undoName)
+            // On a clip with sound effects, the lowest it can go is just over the Join.
+            const at = added ? root.manager.elementChain(clip).indexOf(added) : -1
+            let to = 1
+            while (to < at && !root.manager.canMoveInChain(added, to)) ++to
+            if (to < at) root.manager.moveInChain(added, to)
+        }
+        root.manager.journal.endGesture()
+        root.manager.selectNodes(picked)
+    }
+
+    Label {
+        objectName: "hdrFacts"
+        Layout.fillWidth: true
+        // Beside the button, the space alone: the row is narrow, and its tooltip says why.
+        text: root.converted ? i18nc("@info %1 an HDR color space", "%1 · shown by its Color Space", root.space) : root.space
+        font: Studio.SettingStyle.font
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+        elide: Text.ElideRight
+        ToolTip.text: root.converted ? i18n("A Color Space on this clip turns its HDR pictures into the project's colors.")
+                                     : i18n("This file is HDR. Its pictures look flat and grey until a Color Space turns them into the project's colors.")
+        ToolTip.visible: factsHover.hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        HoverHandler { id: factsHover }
+    }
+    Button {
+        objectName: "hdrConvert"
+        visible: !root.converted
+        text: i18nc("@action:button", "Convert to SDR")
+        icon.name: "color-management"
+        onClicked: root.convert()
+        ToolTip.text: i18n("This file is HDR, and looks flat and grey until converted. Add a Color Space from %1 to sRGB on each HDR clip picked, easing its highlights into white.", root.space)
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+}

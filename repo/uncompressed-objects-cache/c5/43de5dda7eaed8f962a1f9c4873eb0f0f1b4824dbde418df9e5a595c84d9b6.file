@@ -1,0 +1,186 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The two frames either side of an edit while it is dragged, floating over
+// the top of the timeline: the last frame out and the first frame in of a
+// trim or a roll, the new first and last frames of a slip, and the frames a
+// slide leaves its neighbours ending and starting on. Stills of the files,
+// so nothing in the preview moves until the edit is let go.
+Popup {
+    id: monitor
+
+    required property Studio.TimelineTracks tracks
+    required property Studio.AudioChains chains
+    required property Studio.TimelineClock clock
+    required property Studio.TimelineGesture gesture
+    required property Studio.TimelineLook look
+
+    // One panel per side: { label, name, time, url, kind }.
+    readonly property var panels: monitor.gesture.trimMode === "" ? [] : monitor.sides()
+    visible: panels.length > 0
+    closePolicy: Popup.NoAutoClose
+    modal: false
+    focus: false
+    padding: Kirigami.Units.smallSpacing * 2
+    // Over what lies above the timeline, clear of its header.
+    x: Math.round((parent.width - width) / 2)
+    y: -monitor.look.headerHeight - monitor.look.rulerHeight - height - Kirigami.Units.largeSpacing
+
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration } }
+    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Kirigami.Units.shortDuration } }
+
+    readonly property real frameHeight: Kirigami.Units.gridUnit * 9
+    // A side without a still takes the page's shape.
+    readonly property real pageAspect: {
+        let g = monitor.clock.groupItem
+        return g && g.width > 0 && g.height > 0 ? g.width / g.height : 16 / 9
+    }
+
+    // The frame of `ref` at its end (`out`) or its start, after its edge
+    // moved by `edge` ms and its content by `slip` ms.
+    function panel(ref, out, edge, slip, label) {
+        let clip = monitor.tracks.clipFor(ref)
+        if (!clip.targetRef) return null
+        let win = monitor.chains.mediaWindowOf(ref)
+        let span = Math.max(1, clip.end - clip.start), step = monitor.clock.frameStep
+        let rate = win ? win.duration / span : 1
+        // How far into the clip's footage, from its first frame; a clip played backwards counts down from the window's end.
+        let into = out ? (span + edge) * rate - step : edge * rate
+        let at = win ? Math.max(0, (win.reversed ? win.start + win.duration - into - step : win.start + into) - slip) : 0
+        Studio.Filmstrip.generation
+        let url = win && clip.kind === "video" ? Studio.Filmstrip.frameAt(win.source, at, 2000, step, true) : ""
+        // The footage's frame turned as its node turns the file.
+        return { label: label, name: clip.leaf ? clip.leaf.name : "", time: at, url: url, kind: clip.kind,
+                 turn: clip.leaf ? clip.leaf.turn ?? 0 : 0, mirror: clip.leaf ? !!clip.leaf.mirror : false,
+                 icon: clip.kind === "group" ? "object-group" : Studio.NodeStyle.icon(clip.leaf) }
+    }
+    // The touching clip before (or after) `ref` in its lane, or null.
+    function touching(ref, after) {
+        let tracks = monitor.tracks, index = tracks.clipIndexOf(ref)
+        let n = tracks.neighbour(index, after)
+        if (n < 0) return null
+        let c = tracks.clip(n), me = tracks.clip(index)
+        return Math.abs((after ? c.start - me.end : me.start - c.end)) < 1 ? c.targetRef : null
+    }
+    function sides() {
+        let v = monitor.gesture, held = v.trimHeld, ref = v.trimRef
+        if (!ref) return []
+        let outLabel = i18nc("@label the last frame before an edit", "Out"), inLabel = i18nc("@label the first frame after an edit", "In")
+        let list = []
+        if (v.trimMode === "slip") {
+            list = [monitor.panel(ref, false, 0, v.slipDelta, inLabel), monitor.panel(ref, true, 0, v.slipDelta, outLabel)]
+        } else if (v.trimMode === "roll") {
+            let into = v.trimEnds.find(e => e.side === "left")?.ref
+            list = [monitor.panel(ref, true, v.trimDelta, 0, outLabel), into ? monitor.panel(into, false, v.trimDelta, 0, inLabel) : null]
+        } else if (v.trimMode === "slide") {
+            let before = monitor.touching(ref, false), after = monitor.touching(ref, true)
+            list = [before ? monitor.panel(before, true, v.trimDelta, 0, outLabel) : null,
+                    after ? monitor.panel(after, false, v.trimDelta, 0, inLabel) : null]
+        } else if (held) {
+            // An end: the frame it now stops or starts on, beside the clip it meets.
+            if (held.edge === "right") {
+                let after = monitor.touching(ref, true)
+                list = [monitor.panel(ref, true, held.delta, 0, outLabel), after ? monitor.panel(after, false, 0, 0, inLabel) : null]
+            } else {
+                let before = monitor.touching(ref, false)
+                list = [before ? monitor.panel(before, true, 0, 0, outLabel) : null, monitor.panel(ref, false, held.delta, 0, inLabel)]
+            }
+        }
+        return list.filter(p => p)
+    }
+
+    background: Kirigami.ShadowedRectangle {
+        color: Kirigami.Theme.backgroundColor
+        radius: Kirigami.Units.cornerRadius
+        border.width: 1
+        border.color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.2)
+        shadow.size: 16
+        shadow.yOffset: 3
+        shadow.color: Qt.rgba(0, 0, 0, 0.3)
+    }
+
+    contentItem: RowLayout {
+        spacing: Kirigami.Units.smallSpacing * 2
+
+        Repeater {
+            model: monitor.panels
+            ColumnLayout {
+                id: side
+                required property var modelData
+                spacing: Kirigami.Units.smallSpacing
+
+                Rectangle {
+                    id: frame
+                    readonly property bool across: side.modelData.turn % 180 !== 0
+                    readonly property real aspect: still.status !== Image.Ready || still.implicitHeight <= 0 ? monitor.pageAspect
+                        : frame.across ? still.implicitHeight / still.implicitWidth : still.implicitWidth / still.implicitHeight
+                    Layout.preferredHeight: monitor.frameHeight
+                    Layout.preferredWidth: Math.round(monitor.frameHeight * aspect)
+                    color: "black"
+                    radius: 3
+                    clip: true
+
+                    Image {
+                        id: still
+                        anchors.centerIn: parent
+                        width: frame.across ? parent.height : parent.width
+                        height: frame.across ? parent.width : parent.height
+                        rotation: side.modelData.mirror ? -side.modelData.turn : side.modelData.turn
+                        transform: Scale { origin.x: still.width / 2; xScale: side.modelData.mirror ? -1 : 1 }
+                        source: side.modelData.url
+                        fillMode: Image.PreserveAspectFit
+                        // The last still stays up while the next one is made.
+                        cache: true
+                        asynchronous: false
+                    }
+                    // Sound, a group, or a still not made yet: what it is, not a blank.
+                    Kirigami.Icon {
+                        visible: still.status !== Image.Ready
+                        anchors.centerIn: parent
+                        width: Kirigami.Units.iconSizes.medium
+                        height: width
+                        source: side.modelData.icon
+
+                        color: "white"
+                        isMask: true
+                        opacity: 0.6
+                    }
+                    Label {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.margins: 4
+                        leftPadding: 5
+                        rightPadding: 5
+                        text: side.modelData.label
+                        color: "white"
+                        font: Kirigami.Theme.smallFont
+                        background: Rectangle { radius: 3; color: Qt.rgba(0, 0, 0, 0.55) }
+                    }
+                }
+                Label {
+                    Layout.maximumWidth: frame.width
+                    Layout.alignment: Qt.AlignHCenter
+                    text: side.modelData.name
+                    elide: Text.ElideMiddle
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.disabledTextColor
+                }
+                Label {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: monitor.clock.documentFps > 0 ? Studio.Timecode.formatFrames(side.modelData.time, monitor.clock.documentFps)
+                                                       : Studio.Timecode.format(side.modelData.time)
+
+                    font.family: Studio.SettingStyle.monoFamily
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                }
+            }
+        }
+    }
+}

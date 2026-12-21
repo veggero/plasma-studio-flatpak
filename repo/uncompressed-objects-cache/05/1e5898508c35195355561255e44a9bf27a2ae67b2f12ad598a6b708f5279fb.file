@@ -1,0 +1,72 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// A recent project as a row of the list view: a small picture, its name and
+// folder, the Safe Mode badge and when it was last touched. Dimmed while its file cannot be reached.
+ItemDelegate {
+    id: root
+
+    required property var project
+    signal menuRequested()
+
+    implicitHeight: Kirigami.Units.gridUnit * 3.2
+    Accessible.name: root.project.name
+    ToolTip.visible: root.hovered
+    ToolTip.text: root.project.path
+    ToolTip.delay: Kirigami.Units.toolTipDelay * 2
+
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: root.menuRequested()
+    }
+    Keys.onMenuPressed: root.menuRequested()
+
+    contentItem: RowLayout {
+        spacing: Kirigami.Units.largeSpacing
+        opacity: root.project.found ? 1 : 0.5
+
+        ProjectThumbnail {
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 4
+            Layout.preferredHeight: Kirigami.Units.gridUnit * 2.4
+            source: root.project.thumbnail
+            radius: 3
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 0
+            Label {
+                Layout.fillWidth: true
+                text: root.project.name
+                font.weight: Font.DemiBold
+                elide: Text.ElideMiddle
+            }
+            Label {
+                Layout.fillWidth: true
+                text: root.project.folder
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+                elide: Text.ElideLeft
+            }
+        }
+        Studio.Pill {
+            visible: !root.project.trusted && root.project.found
+            text: i18n("Safe Mode")
+            iconName: "security-medium"
+            tone: "warning"
+        }
+        Label {
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 10
+            horizontalAlignment: Text.AlignRight
+            text: root.project.found ? root.project.edited : i18n("Not found")
+            color: Kirigami.Theme.disabledTextColor
+            elide: Text.ElideRight
+        }
+    }
+}

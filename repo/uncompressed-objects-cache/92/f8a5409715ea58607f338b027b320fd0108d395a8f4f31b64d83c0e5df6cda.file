@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// Before the window closes with renders in the queue, or a document closes
+// with renders queued from it: quitting stops the one running, deletes what it
+// has written, and drops those waiting. Keeping on rendering leads; the
+// question goes away by itself if those renders end.
+Kirigami.PromptDialog {
+    id: root
+
+    signal stopRequested()
+    signal keepRequested()
+    signal rendersEnded()
+
+    // The document closing alone, whose renders are asked about; null when the window goes.
+    property var owner: null
+
+    function chooseKeep() { root.close(); root.keepRequested() }
+    onRejected: root.keepRequested()
+    function chooseStop() { root.close(); root.stopRequested() }
+
+    readonly property var queue: Studio.RenderQueue
+    // Read through the queue's counts, so they follow it.
+    readonly property int pending: root.owner ? (root.queue.pendingCount, root.queue.pendingCountFor(root.owner)) : root.queue.pendingCount
+    readonly property bool rendering: root.owner ? (root.queue.isRendering, root.queue.pendingCount, root.queue.renderingFor(root.owner)) : root.queue.isRendering
+    readonly property int waiting: Math.max(0, root.pending - (root.rendering ? 1 : 0))
+
+    title: root.rendering ? i18n("“%1” is still rendering", root.queue.renderingName)
+                          : i18np("A render is waiting", "%1 renders are waiting", root.waiting)
+    subtitle: {
+        if (root.owner) {
+            if (!root.rendering) return i18np("Closing the project drops it from the queue.", "Closing the project drops them from the queue.", root.waiting)
+            const stopsAlone = i18n("It is %1% done. Closing the project stops it and deletes what it has written so far.", Math.floor(root.queue.progress * 100))
+            return root.waiting === 0 ? stopsAlone
+                : stopsAlone + " " + i18np("The render waiting after it is dropped too.", "The %1 renders waiting after it are dropped too.", root.waiting)
+        }
+        if (!root.rendering) return i18np("Quitting drops it from the queue.", "Quitting drops them from the queue.", root.waiting)
+        const stops = i18n("It is %1% done. Quitting stops it and deletes what it has written so far.", Math.floor(root.queue.progress * 100))
+        return root.waiting === 0 ? stops
+            : stops + " " + i18np("The render waiting after it is dropped too.", "The %1 renders waiting after it are dropped too.", root.waiting)
+    }
+    dialogType: Kirigami.PromptDialog.Warning
+    preferredWidth: Kirigami.Units.gridUnit * 26
+    maximumWidth: preferredWidth
+    standardButtons: Kirigami.Dialog.NoButton
+
+    customFooterActions: [
+        Kirigami.Action {
+            id: keepAction
+            text: i18n("Keep Rendering")
+            icon.name: "media-playback-start"
+            onTriggered: root.chooseKeep()
+        },
+        Kirigami.Action {
+            text: root.owner ? (root.rendering ? i18n("Stop and Close") : i18n("Close"))
+                             : (root.rendering ? i18n("Stop and Quit") : i18n("Quit"))
+            icon.name: root.owner ? "tab-close" : "application-exit"
+            onTriggered: root.chooseStop()
+        }
+    ]
+
+    Connections {
+        target: root.queue
+        function onCountChanged() {
+            if (!root.visible || root.pending > 0) return
+            root.close()
+            root.rendersEnded()
+        }
+    }
+
+    // Deferred: the footer's buttons are built from the actions after completion.
+    function highlightKeep() {
+        const keep = root.customFooterButton(keepAction)
+        if (keep) keep.highlighted = true
+    }
+    Component.onCompleted: Qt.callLater(root.highlightKeep)
+    onAboutToShow: root.highlightKeep()
+}

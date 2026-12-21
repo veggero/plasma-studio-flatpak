@@ -1,0 +1,95 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A path's points while the preview edits them: where the picked point is,
+// what kind of point it is, and whether the path closes. The canvas only
+// shows the handles; these rows are the point's settings.
+ColumnLayout {
+    id: rows
+
+    required property var node
+    required property var manager
+
+    readonly property var editor: Studio.PathEditFocus.editor
+    readonly property bool editing: !!rows.editor && rows.editor.pathNode === rows.node
+    readonly property int index: rows.editing && rows.editor.selectedIndex < rows.editor.nodes.length ? rows.editor.selectedIndex : -1
+    readonly property point at: rows.index >= 0 && rows.editor.nodes.length >= 0 ? rows.editor.groupPoint(rows.index) : Qt.point(0, 0)
+    readonly property var types: ["cusp", "smooth", "symmetric"]
+    readonly property string type: rows.index >= 0 ? Studio.PathTools.nodeType(rows.editor.nodes[rows.index]) : ""
+    // The Canvas the path sits on, whose unit and resolution its points read in.
+    readonly property var page: pathPage.page
+    readonly property var lengths: rows.page?.unit !== null && rows.page?.dpi !== null ? Studio.SettingRows.lengthFormat(rows.page, 1) : null
+
+    visible: rows.editing
+    spacing: Studio.SettingStyle.rowGap
+
+    Studio.NodePage {
+        id: pathPage
+        manager: rows.manager
+        node: rows.node
+    }
+
+    RowLayout {
+        visible: rows.index >= 0
+        Layout.fillWidth: true
+        spacing: Studio.SettingStyle.columnGap
+        SettingLabel {
+            text: rows.editor && rows.editor.selectedIndices.length > 1
+                ? i18nc("@label the last picked of several path points", "Point %1 of %2 · x y", rows.index + 1, rows.editor.selectedIndices.length)
+                : i18nc("@label a path point's position", "Point %1 · x y", rows.index + 1)
+        }
+        Repeater {
+            model: 2
+            delegate: DraggableValueBox {
+                required property int index
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                manager: rows.manager
+                format: rows.lengths
+                Accessible.name: i18nc("@label a path point's coordinate", "Point %1 %2", rows.index + 1, index === 0 ? "x" : "y")
+                value: index === 0 ? rows.at.x : rows.at.y
+                onValueEdited: (v) => rows.editor.setGroupPoint(rows.index, index === 0 ? v : rows.at.x, index === 1 ? v : rows.at.y)
+            }
+        }
+        Item { implicitWidth: Studio.SettingStyle.keyColumnWidth; implicitHeight: 1 }
+    }
+
+    RowLayout {
+        visible: rows.index >= 0
+        Layout.fillWidth: true
+        spacing: Studio.SettingStyle.columnGap
+        SettingLabel { text: i18nc("@label", "Point type") }
+        Studio.JoinedButtons {
+            Layout.fillWidth: true
+            fill: true
+            compact: true
+            model: [{ icon: "node-type-cusp", tip: i18n("Cusp") },
+                    { icon: "node-type-smooth", tip: i18n("Smooth") },
+                    { icon: "node-type-symmetric", tip: i18n("Symmetric") }]
+            currentIndex: rows.types.indexOf(rows.type)
+            onActivated: (i) => rows.editor.setNodeType(rows.index, rows.types[i])
+        }
+        Item { implicitWidth: Studio.SettingStyle.keyColumnWidth; implicitHeight: 1 }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Studio.SettingStyle.columnGap
+        SettingLabel { text: i18nc("@label a path that loops back to its start", "Closed") }
+        CheckBox {
+            checked: rows.editing && rows.editor.closed
+            onClicked: {
+                rows.editor.setClosed(checked)
+                checked = Qt.binding(() => rows.editing && rows.editor.closed)
+            }
+        }
+        Item { Layout.fillWidth: true }
+    }
+}

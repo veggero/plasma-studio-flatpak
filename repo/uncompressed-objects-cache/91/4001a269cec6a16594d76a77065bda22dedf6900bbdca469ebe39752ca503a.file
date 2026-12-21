@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Under the lanes: the mix's short-term loudness over time against the
+// loudness it is meant to land on, as measured while nothing plays.
+Rectangle {
+    id: lane
+
+    required property Studio.TimeAxis axis
+    required property Studio.LoudnessAnalysis analysis
+    property real gutterWidth: 52
+    // LUFS.
+    property real target: -16
+
+    implicitHeight: 120
+    color: Kirigami.Theme.alternateBackgroundColor
+
+    Rectangle {
+        width: parent.width
+        height: 1
+        color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.16)
+    }
+
+    Label {
+        x: lane.gutterWidth + 10
+        y: 6
+        text: i18n("Loudness · short-term")
+        color: Kirigami.Theme.disabledTextColor
+        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+    }
+
+    Studio.LoudnessGraph {
+        id: graph
+        x: lane.gutterWidth
+        y: 14
+        width: lane.width - lane.gutterWidth
+        height: 100
+        analysis: lane.analysis
+        viewStart: lane.axis.timeAt(0)
+        viewDuration: width / Math.max(1e-9, lane.axis.timeScale)
+        targetLufs: lane.target
+        // The target in the middle third, however far off it the mix is.
+        topLufs: lane.target + 10
+        bottomLufs: lane.target - 14
+        lineColor: Kirigami.Theme.highlightColor
+        targetColor: Kirigami.Theme.positiveTextColor
+    }
+
+    Label {
+        anchors.right: graph.right
+        anchors.rightMargin: 6
+        y: graph.y + graph.targetY - height - 1
+        text: i18nc("the loudness a mix is meant to land on", "target %1 LUFS", (lane.target < 0 ? "−" + (-lane.target) : lane.target))
+        color: Kirigami.Theme.positiveTextColor
+        font: Kirigami.Theme.smallFont
+    }
+
+    // Still being measured: how far along.
+    Label {
+        anchors.right: parent.right
+        anchors.rightMargin: 8
+        y: 6
+        visible: lane.analysis.progress > 0 && lane.analysis.progress < 1
+        text: i18nc("progress of a measurement", "measuring… %1%", Math.round(lane.analysis.progress * 100))
+        color: Kirigami.Theme.disabledTextColor
+        font: Kirigami.Theme.smallFont
+    }
+
+    // The loudness where the pointer is.
+    MouseArea {
+        id: hover
+        anchors.fill: graph
+        hoverEnabled: true
+        acceptedButtons: Qt.NoButton
+        readonly property string reading: {
+            let t = lane.axis.timeAt(hover.mouseX), revision = lane.analysis.revision
+            if (!lane.analysis.measuredAt(t)) return i18n("Not measured yet")
+            return i18n("Short-term %1 LUFS · integrated %2 LUFS", lane.analysis.shortTermAt(t).toFixed(1), lane.analysis.integrated.toFixed(1))
+        }
+        ToolTip.visible: containsMouse
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        ToolTip.text: hover.reading
+    }
+}

@@ -1,0 +1,242 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// Every edit of a Subtitles node's cues, for the timeline, the preview and the
+// cue list alike: each is one undo step written into the node that holds the
+// cues, and leaves the cue it made or changed picked there, so whichever of
+// the three is used next carries on with it.
+QtObject {
+    id: edits
+
+    required property var manager
+    // A Subtitles or Auto Subtitles, or one styling another's cues.
+    property var node: null
+
+    readonly property var helper: Studio.SubtitleHelper
+    // The node the cues are written into: the one below, when this one only styles them.
+    readonly property var owner: edits.node ? (edits.node.cueSource ?? edits.node) : null
+    readonly property var cues: edits.owner && edits.owner.cues ? edits.owner.cues : []
+    readonly property int selected: edits.owner?.selectedCue ?? -1
+    readonly property var selectedCue: edits.selected >= 0 ? edits.cues[edits.selected] ?? null : null
+    // Auto Subtitles still writing them: until it is done they are only read.
+    readonly property bool busy: !!edits.owner && ((edits.owner.job !== undefined && edits.owner.job >= 0)
+                                                   || (edits.owner.rendering !== undefined && edits.owner.rendering >= 0))
+    // The instant the cues are read at, on their own clock; below 0 none is on show. Off show the
+    // node is handed no time, and the last it was handed is not the playhead's.
+    // A caption box of its own past its last cue is off show, or held on its end, but has no end of
+    // its own: while its clip runs on there it reads the playhead, carried down to it, so the next cue
+    // can be added there. Cues heard from a clip read the clip's time past their last, while it plays.
+    // Only for a view offering a slot: the others do not keep it up as it plays.
+    readonly property real now: {
+        const n = edits.node
+        if (!n) return -1
+        const shown = n.onShow ? n.sourceTime ?? -1 : -1
+        if ((shown >= 0 && shown < n.cueDuration) || !edits.offersSlot) return shown
+        const o = edits.owner
+        if (!o) return shown
+        if (o.followsSource && !o.live) return o.soundSource.onShow ? o.soundSource.timestamp : shown
+        const own = n.frame === null && !o.live
+        const carried = own ? edits.playheadOn(o) : -1
+        return carried >= 0 ? carried : shown
+    }
+    // The playhead on `n`'s own clock, carried down from the document through everything timing it;
+    // -1 when it is not under the document shown, or a cut or a group holding it is over there.
+    function playheadOn(n) {
+        const top = edits.manager ? edits.manager.activeNode : null
+        if (!top || !n) return -1
+        const chain = []
+        for (let guard = 0; n && n !== top && guard < 64; ++guard) {
+            const up = edits.holderOf(n)
+            if (!up) return -1
+            chain.push({ up: up, el: n })
+            n = up
+        }
+        if (n !== top) return -1
+        let t = top.timestamp
+        void edits.node.timestamp
+        for (let i = chain.length - 1; i >= 0; --i) {
+            const up = chain[i].up, el = chain[i].el
+            if (typeof up.mapTimeToElement === "function") t = up.mapTimeToElement(t, el)
+            // On a cut's or a group's own span, as it shows its own.
+            if ((el.cutsTarget || el.targets !== undefined) && !el.lasting && (t < el.t || t >= el.t + el.duration)) return -1
+        }
+        return t
+    }
+
+    // Closer than this to a neighbour, a cue moved or retimed stops at it rather than overlapping it.
+    readonly property real shortest: 100
+
+    function select(index) {
+        if (edits.owner) edits.owner.selectedCue = index >= 0 && index < edits.cues.length ? index : -1
+    }
+
+    // `edit` turns the cues' .srt into the new one, as one undo step named `label`; a node still
+    // reading a file gets the file's cues copied onto it by the first edit. Then the cue starting at
+    // `pickStart`, if given, is picked.
+    function write(edit, label, pickStart) {
+        if (!edits.owner || edits.busy) return false
+        const text = edits.owner.cueText !== "" ? edits.owner.cueText : edits.helper.toSrt(edits.cues)
+        const next = edit(text)
+        if (next === text) return false
+        edits.manager.journal.beginGesture(label)
+        edits.manager.setNodeProperty(edits.owner, "cueText", next)
+        edits.manager.journal.endGesture()
+        if (pickStart !== undefined) edits.select(edits.indexStarting(pickStart))
+        return true
+    }
+    function indexStarting(start) {
+        const cues = edits.owner ? edits.owner.cues : []
+        let best = -1
+        for (let i = 0; i < cues.length; ++i)
+            if (best < 0 || Math.abs(cues[i].start - start) < Math.abs(cues[best].start - start)) best = i
+        return best
+    }
+
+    // Emptied, a cue keeps its words: Delete removes a cue.
+    function setText(index, text) {
+        const cue = edits.cues[index]
+        if (!cue || text.trim() === "" || text === cue.text) return
+        edits.write(t => edits.helper.setCueText(t, index, text), i18n("Edit Subtitle"), cue.start)
+    }
+
+    // A cue's own colour, bold, italic and size over its track's style, `style` holding all it keeps;
+    // none puts it back in its track's. No cue moves, so the one picked stays picked: a size dragged
+    // or a colour picked carries on with the same cue.
+    function setStyle(index, style, label) {
+        const owner = edits.owner
+        if (!edits.cues[index] || !owner) return
+        owner.keepsPick = true
+        try {
+            edits.write(t => edits.helper.setCueStyle(t, index, style ?? {}), label ?? i18n("Style Subtitle"))
+        } finally {
+            owner.keepsPick = false
+        }
+    }
+    // One key of a cue's style set, the rest kept: false, "" or 0 leaves it to the track.
+    function restyle(index, key, value) {
+        const cue = edits.cues[index]
+        if (!cue) return
+        const style = Object.assign({}, cue.style ?? {})
+        if (value) style[key] = value
+        else delete style[key]
+        edits.setStyle(index, style)
+    }
+    function resetStyle(index) {
+        if (edits.cues[index]?.style) edits.setStyle(index, {}, i18n("Reset Subtitle Style"))
+    }
+
+    // How far a cue may reach without overlapping the cues beside it: from the end of the one before to
+    // the start of the one after. Cues already overlapping are kept from overlapping more.
+    function room(index) {
+        const cues = edits.cues, cue = cues[index]
+        let from = 0, to = Infinity
+        for (let i = 0; i < cues.length; ++i) {
+            if (i === index) continue
+            if (cues[i].start <= cue.start && cues[i].end <= cue.end) from = Math.max(from, Math.min(cues[i].end, cue.start))
+            if (cues[i].start >= cue.start && cues[i].end >= cue.end) to = Math.min(to, Math.max(cues[i].start, cue.end))
+        }
+        return { from: from, to: to }
+    }
+    // Where retiming cue `index` to [start, end] lands it: within its room, and at least `shortest` long.
+    function clampedTiming(index, start, end) {
+        const cue = edits.cues[index], room = edits.room(index)
+        if (!cue) return null
+        start = Math.max(room.from, Math.min(start, cue.end - edits.shortest))
+        end = Math.min(room.to, Math.max(end, start + edits.shortest))
+        return { start: Math.round(start), end: Math.round(end) }
+    }
+    // Where moving cue `index` by `delta` lands it, whole, within its room.
+    function clampedMove(index, delta) {
+        const cue = edits.cues[index], room = edits.room(index)
+        if (!cue) return null
+        const length = cue.end - cue.start
+        const start = Math.max(room.from, Math.min(cue.start + delta, room.to - length))
+        return { start: Math.round(start), end: Math.round(start + length) }
+    }
+    // Typed times are taken as they are, even over a neighbour; drags go through the clamps above.
+    function retime(index, start, end, label) {
+        const cue = edits.cues[index]
+        if (!cue || start < 0 || end <= start || (start === cue.start && end === cue.end)) return
+        edits.write(t => edits.helper.setCueTiming(t, index, start, end), label ?? i18n("Retime Subtitle"), start)
+    }
+    function move(index, delta) {
+        const to = edits.clampedMove(index, delta)
+        if (to) edits.retime(index, to.start, to.end, i18n("Move Subtitle"))
+    }
+    function startAtPlayhead(index) {
+        const cue = edits.cues[index]
+        if (cue && edits.now >= 0 && edits.now < cue.end) edits.retime(index, edits.now, cue.end)
+    }
+    function endAtPlayhead(index) {
+        const cue = edits.cues[index]
+        if (cue && edits.now > cue.start) edits.retime(index, cue.start, edits.now)
+    }
+
+    // Cut in two at the playhead, its words parted where they are said; the second half picked.
+    function canSplit(index) { return !edits.busy && edits.now >= 0 && edits.helper.canSplitCue(edits.cues, index, edits.now) }
+    function split(index) {
+        if (edits.canSplit(index)) edits.write(t => edits.helper.splitCue(t, index, edits.now), i18n("Split Subtitle"), edits.now)
+    }
+    // One with the next, from its start to the next one's end.
+    function canJoin(index) { return !edits.busy && index >= 0 && index + 1 < edits.cues.length }
+    function join(index) {
+        const cue = edits.cues[index]
+        if (edits.canJoin(index)) edits.write(t => edits.helper.joinCues(t, index), i18n("Join Subtitles"), cue.start)
+    }
+    function remove(index) {
+        if (!edits.cues[index]) return
+        if (edits.write(t => edits.helper.removeCue(t, index), i18n("Delete Subtitle"))) edits.select(-1)
+    }
+
+    // Where a cue added now would go - at the playhead, up to the next cue - or null while the sound
+    // the cues are heard from is not playing.
+    readonly property var slot: edits.offersSlot ? edits.slotAt(edits.now) : null
+    // Off for a view that works its slot out itself, so playing does not work one out every frame.
+    property bool offersSlot: true
+    // The same for a cue added at `at` on the cues' clock, for a view that knows the playhead's place there.
+    function slotAt(at) { return edits.owner && !edits.busy && at >= 0 ? edits.helper.slotAt(edits.cues, at) : null }
+    // A new cue in the slot - at `at`, if given - with words already typed: there is no cue without words.
+    function add(text, at) {
+        const slot = at !== undefined ? edits.slotAt(at) : edits.slot
+        if (!slot || text.trim() === "") return
+        edits.write(t => edits.helper.insertCue(t, slot.start, slot.end, text), i18n("Add Subtitle"), slot.start)
+    }
+
+    // The playhead on a cue's first moment, carried up to the document from the node the cues'
+    // clock is: through everything timing it - a clip's trim and place on its lane, Truncate Silence
+    // - so the timeline and the timecode go there with the preview. Cues heard from a clip are on its
+    // clock; others on the node's, shifted from the cues' by whatever shifts it. A node not under the
+    // document shown has only its own clock moved.
+    function seek(index) {
+        const cue = edits.cues[index]
+        if (!cue || !edits.node) return
+        const heard = edits.owner.followsSource
+        let n = heard ? edits.owner.soundSource : edits.node
+        let t = heard ? cue.start : cue.start + edits.node.timestamp - edits.node.sourceTime
+        const top = edits.manager ? edits.manager.activeNode : null
+        for (let guard = 0; top && n && n !== top && guard < 64; ++guard) {
+            const up = edits.holderOf(n)
+            if (!up) break
+            // A cue starting in what a trim cuts away is first seen where the clip starts, not
+            // before it on an empty page; one past its end, on its last moment.
+            if (edits.manager.typeOf(up) === "Clip") t = Math.min(Math.max(t, up.start), up.start + Math.max(0, up.duration - 1))
+            if (typeof up.mapTimeFromElement === "function") t = up.mapTimeFromElement(t, n)
+            n = up
+        }
+        if (top && n === top) top.timestamp = t
+        else if (!heard) edits.node.timestamp = cue.start + edits.node.timestamp - edits.node.sourceTime
+    }
+    // What times `n`: the node holding it as its target, or the group holding it among its targets.
+    function holderOf(n) {
+        for (const c of edits.manager.consumersOf(n)) {
+            if (!c) continue
+            if (c.target === n) return c
+            const list = c.targets
+            if (list) for (let i = 0; i < list.length; ++i) if (list[i] === n) return c
+        }
+        return null
+    }
+}

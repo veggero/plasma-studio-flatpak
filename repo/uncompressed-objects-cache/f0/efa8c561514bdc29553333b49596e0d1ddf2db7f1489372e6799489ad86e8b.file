@@ -1,0 +1,148 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What can be typed where the caret is: a node type, a parameter of the
+// enclosing node with its type, an id, an option. Up and Down choose, Tab or
+// Enter take it, Escape or typing on past it closes the list.
+Popup {
+    id: root
+
+    required property Item editor
+    required property TextEdit textArea
+    required property Flickable flickable
+    // Where the word being completed starts.
+    property int start: 0
+    property var items: []
+
+    signal accepted(var item)
+
+    readonly property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
+
+    parent: root.editor
+    width: 340
+    height: Math.min(list.contentHeight, 26 * 8) + topPadding + bottomPadding
+    padding: 4
+    focus: false
+    closePolicy: Popup.CloseOnPressOutside
+    modal: false
+
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration } }
+    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Kirigami.Units.shortDuration } }
+
+    background: Kirigami.ShadowedRectangle {
+        Kirigami.Theme.colorSet: Kirigami.Theme.View
+        Kirigami.Theme.inherit: false
+        color: Kirigami.Theme.backgroundColor
+        border.width: 1
+        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+        radius: Kirigami.Units.cornerRadius
+        shadow.size: 18
+        shadow.yOffset: 4
+        shadow.color: Qt.rgba(0, 0, 0, root.dark ? 0.45 : 0.16)
+    }
+
+    function show(from, items) {
+        root.start = from
+        root.items = items
+        list.currentIndex = 0
+        let r = root.textArea.positionToRectangle(from)
+        let p = root.textArea.mapToItem(root.editor, r.x, r.y + r.height)
+        root.x = Math.max(0, Math.min(p.x - 26, root.editor.width - root.width - 8))
+        let below = p.y + 4
+        root.y = below + root.height < root.editor.height ? below : p.y - r.height - root.height - 4
+        if (!root.opened) root.open()
+    }
+
+    // Answers whether the key was the list's.
+    function handleKey(event) {
+        switch (event.key) {
+        case Qt.Key_Down: list.currentIndex = (list.currentIndex + 1) % list.count; return true
+        case Qt.Key_Up: list.currentIndex = (list.currentIndex - 1 + list.count) % list.count; return true
+        case Qt.Key_PageDown: list.currentIndex = Math.min(list.count - 1, list.currentIndex + 8); return true
+        case Qt.Key_PageUp: list.currentIndex = Math.max(0, list.currentIndex - 8); return true
+        case Qt.Key_Tab: case Qt.Key_Return: case Qt.Key_Enter:
+            if (list.currentIndex >= 0) root.accepted(root.items[list.currentIndex])
+            return true
+        case Qt.Key_Escape: root.close(); return true
+        }
+        return false
+    }
+
+    Connections {
+        target: root.flickable
+        function onContentYChanged() { root.close() }
+    }
+
+    contentItem: ListView {
+        id: list
+        clip: true
+        model: root.items
+        highlightMoveDuration: 0
+        boundsBehavior: Flickable.StopAtBounds
+        // The wheel glides on, as it does in every list.
+        Kirigami.WheelHandler { target: list }
+        ScrollBar.vertical: Studio.GutterScrollBar { id: listScroll }
+        highlight: Rectangle {
+            color: Qt.alpha(Kirigami.Theme.highlightColor, 0.22)
+            radius: Kirigami.Units.cornerRadius - 1
+        }
+
+        delegate: ItemDelegate {
+            id: row
+            required property var modelData
+            required property int index
+            // Clear of the scroll bar when there is one.
+            width: ListView.view.width - listScroll.room
+            height: 26
+            padding: 0
+            leftPadding: 6
+            rightPadding: 8
+            highlighted: ListView.isCurrentItem
+            background: null
+            onClicked: root.accepted(row.modelData)
+            onHoveredChanged: if (hovered) list.currentIndex = row.index
+
+            contentItem: RowLayout {
+                spacing: 8
+                // A type wears its kind, as it does in the palette and on its card.
+                Loader {
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+                    sourceComponent: row.modelData.kind === "type" ? typeBadge : plainIcon
+                    Component {
+                        id: typeBadge
+                        Studio.KindBadge { node: row.modelData.type }
+                    }
+                    Component {
+                        id: plainIcon
+                        Kirigami.Icon {
+                            source: row.modelData.kind === "property" ? "code-variable"
+                                  : row.modelData.kind === "function" ? "code-function"
+                                  : row.modelData.kind === "id" ? "link" : "code-context"
+                            color: Kirigami.Theme.textColor
+                        }
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: row.modelData.label
+                    font.family: Studio.SvgHelper.drawnFamily("Noto Sans Mono")
+                    font.pointSize: 9.4
+                    elide: Text.ElideRight
+                }
+                Label {
+                    text: row.modelData.detail || ""
+                    font.pointSize: 8.6
+                    color: Qt.alpha(Kirigami.Theme.textColor, 0.6)
+                }
+            }
+        }
+    }
+}

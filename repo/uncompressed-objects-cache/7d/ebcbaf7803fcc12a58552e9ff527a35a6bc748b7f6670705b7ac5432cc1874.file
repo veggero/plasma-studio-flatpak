@@ -1,0 +1,60 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Where a clip on the timeline starts and stops in its source, edited in the
+// source's own section: the Clip node the timeline keeps under it, as In and
+// Out rather than start and duration.
+RowLayout {
+    id: root
+
+    required property var clipNode
+    required property var manager
+
+    readonly property real start: root.clipNode ? root.clipNode.start : 0
+    readonly property real end: root.clipNode ? root.clipNode.start + root.clipNode.duration : 0
+    readonly property var format: ({ decimals: 2, unit: "s", scale: 0.001, step: 10 })
+
+    spacing: Studio.SettingStyle.columnGap
+
+    Studio.SettingLabel { text: i18nc("@label where a clip starts and stops in its source", "In · Out") }
+
+    Studio.DraggableValueBox {
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        manager: root.manager
+        format: root.format
+        value: root.start
+        // Moving the in point keeps the out point where it is.
+        onValueEdited: (raw) => {
+            let v = Math.max(0, Math.min(root.end - 1, raw))
+            root.manager.journal.beginGesture(i18n("Trim Clip"))
+            root.manager.setNodeProperty(root.clipNode, "duration", root.end - v)
+            root.manager.setNodeProperty(root.clipNode, "start", v)
+            root.manager.journal.endGesture()
+        }
+        ToolTip.text: i18n("Source in point")
+        ToolTip.visible: hovered && !dragging
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    Studio.DraggableValueBox {
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        manager: root.manager
+        format: root.format
+        value: root.end
+        onValueEdited: (v) => root.manager.setNodeProperty(root.clipNode, "duration", Math.max(1, v - root.start))
+        ToolTip.text: i18n("Source out point")
+        ToolTip.visible: hovered && !dragging
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    Item { implicitWidth: Studio.SettingStyle.keyColumnWidth; implicitHeight: 1 }
+}

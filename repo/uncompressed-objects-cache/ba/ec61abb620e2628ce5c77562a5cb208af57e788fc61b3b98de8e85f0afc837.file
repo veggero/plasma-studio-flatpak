@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+
+// Sort By for a media list: the orders `model` (a FolderMediaModel or a
+// ProjectBinModel) takes in its `sortBy`, and Descending.
+Menu {
+    id: root
+
+    required property var model
+    // The orders offered, of "added", "name", "date", "size", "length", "kind" and "rating".
+    property var keys: ["name", "date", "size", "length", "kind"]
+    readonly property var names: ({ added: i18n("Order Added"), name: i18n("Name"), date: i18n("Date"), size: i18n("Size"),
+                                    length: i18n("Length"), kind: i18n("Type"), rating: i18n("Rating") })
+
+    title: i18n("Sort By")
+    // One order at a time: picked again, the checked one stays checked.
+    readonly property ButtonGroup order: ButtonGroup {}
+
+    Repeater {
+        model: root.keys
+        delegate: MenuItem {
+            required property string modelData
+            text: root.names[modelData]
+            checkable: true
+            ButtonGroup.group: root.order
+            checked: root.model.sortBy === modelData
+            onTriggered: root.model.sortBy = modelData
+        }
+    }
+    MenuSeparator {}
+    MenuItem { text: i18n("Descending"); checkable: true; checked: root.model.descending; onTriggered: root.model.descending = checked }
+}

@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render actions
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Render now, or queue behind the renders already waiting - both in the
+// background, on a copy of the document as it is at that moment - with what
+// the file will come to underneath. For an Interactive app: the same two
+// buttons write its folder, with what is in it and what stops it underneath.
+OutputSetting {
+    id: root
+    showLabel: false
+    // The width of the name column the rows above share, so the buttons line up with their controls.
+    readonly property real labelColumn: {
+        for (let p = parent; p; p = p.parent) if (p.settingLabelColumnWidth !== undefined) return p.settingLabelColumnWidth
+        return 0
+    }
+
+    readonly property bool app: root.summary.formatKey === "interactive"
+    readonly property var appPlan: appBundle.plan
+    // Why it cannot be written now, in words; "" while nothing is known to be wrong.
+    readonly property string problem: !root.app ? (typeof root.node?.exportPath === "string" && root.node.exportPath.trim() === "" ? i18n("Choose where to write in the File row.")
+                                                   : root.node?.eachClip && root.node.clips.length === 0 ? i18n("The timeline has no clip this format can hold.")
+                                                   : root.node?.nothingToRender === "range" ? i18n("The range to render is empty: set its In before its Out, inside what is rendered.")
+                                                   : root.node?.nothingToRender === "empty" ? i18n("The page is empty: put something on it to render.")
+                                                   : root.node && !root.node.audioOnly ? Studio.ExportFormats.sizeProblem(root.node.encodeWidth, root.node.encodeHeight)
+                                                   : "")
+                                    : !root.node?.target ? i18n("Connect a Canvas to export it.")
+                                    : appBundle.ready && !root.appPlan.ok ? root.appPlan.error : ""
+    readonly property bool canStart: !!root.node && !!root.node.target && root.problem === ""
+    // Under the controls above where both buttons fit there whole; across the whole row where they do not.
+    readonly property real needed: renderButton.implicitWidth + queueButton.implicitWidth + buttons.columnSpacing
+    readonly property bool aligned: root.width - root.labelColumn - Studio.SettingStyle.keyColumnWidth - 2 * root.spacing >= root.needed
+    readonly property string projectName: Studio.WindowContext.session?.name ?? ""
+    function queue(first) { Studio.RenderQueue.render(root.node, root.manager, root.projectName, first) }
+
+    Studio.AppBundlePlan {
+        id: appBundle
+        node: root.node
+        manager: root.manager
+        active: root.app
+    }
+
+    Item { Layout.preferredWidth: root.labelColumn; visible: root.aligned }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        // Side by side where both fit whole; an app's longer button, or too narrow a sidebar, stacks them.
+        GridLayout {
+            id: buttons
+            Layout.fillWidth: true
+            columns: root.app || buttons.width < root.needed ? 1 : 2
+            columnSpacing: Kirigami.Units.smallSpacing
+            rowSpacing: Kirigami.Units.smallSpacing
+            Button {
+                id: renderButton
+                objectName: "exportRender"
+                Layout.fillWidth: true
+                highlighted: true
+                icon.name: root.app ? "document-export" : "media-playback-start"
+                text: root.app ? i18n("Export app") : i18n("Render")
+                enabled: root.canStart
+                onClicked: root.queue(true)
+                ToolTip.text: root.problem
+                ToolTip.visible: hovered && root.problem !== ""
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            Button {
+                id: queueButton
+                objectName: "exportQueue"
+                Layout.fillWidth: buttons.columns === 1
+                text: i18n("Queue")
+                enabled: root.canStart
+                onClicked: root.queue(false)
+                ToolTip.text: root.problem !== "" ? root.problem : i18n("Add to the render queue")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            font: Kirigami.Theme.smallFont
+            color: root.problem !== "" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
+            text: root.problem !== "" ? i18n("Not ready to export")
+                : root.app ? (!appBundle.ready ? i18n("Checking what the app needs…")
+                              : ["≈ " + Studio.ExportFormats.formatBytes(root.appPlan.bytes),
+                                 root.appPlan.count > 0 ? i18np("%1 file", "%1 files", root.appPlan.count) : i18n("no media files")].join(" · "))
+                : [...(root.node?.eachClip ? [i18np("%1 file", "%1 files", root.node.clips.length)] : []),
+                   root.summary.estimatedSize,
+                   i18nc("how long the render is", "%1 long", Studio.OutputStatus.formatDuration(root.summary.estimatedSeconds * 1000 + 500))].join(" · ")
+        }
+    }
+
+    // Clear of the keyframe column, so the buttons end where the rows above do.
+    Item { Layout.preferredWidth: Studio.SettingStyle.keyColumnWidth; visible: root.aligned }
+}

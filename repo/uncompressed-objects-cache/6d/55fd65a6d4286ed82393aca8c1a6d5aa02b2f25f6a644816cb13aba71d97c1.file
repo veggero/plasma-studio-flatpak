@@ -1,0 +1,115 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One file in the Project Bin: its kind, its name, its length, and whether
+// the project uses it yet - or, for a recorded take, when it was made.
+Item {
+    id: row
+
+    required property var panel
+    required property int index
+    required property string section
+    required property string kind
+    required property string name
+    required property string detail
+    required property string duration
+    required property string thumbnail
+    required property int useCount
+    required property bool missing
+    // One of several files picked together.
+    property bool picked: false
+
+    readonly property bool isTake: row.section === "recordings"
+    readonly property bool unused: row.useCount === 0 && !row.isTake
+    readonly property bool selected: row.picked || row.panel.currentIndex === row.index
+
+    implicitHeight: 31
+
+    Studio.ListHighlight {
+        id: plate
+        tinted: true
+        selected: row.selected
+        hovered: area.containsMouse
+        focused: row.panel.currentIndex === row.index && row.panel.showsFocus
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: plate.contentInset
+        anchors.rightMargin: plate.contentInset
+        spacing: 6
+
+        Kirigami.Icon {
+            visible: !row.isTake
+            source: row.missing ? "dialog-warning" : row.kind === "audio" ? "audio-x-generic" : row.kind === "video" ? "video-x-generic" : "image-x-generic"
+            Layout.preferredWidth: 16
+            Layout.preferredHeight: 16
+            color: row.missing ? Kirigami.Theme.negativeTextColor : row.kind === "image" || row.kind === "raw" ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor
+            isMask: true
+            opacity: row.unused ? 0.6 : 1
+        }
+        Studio.KindBadge {
+            visible: row.isTake
+            node: "Record"
+            implicitWidth: 16
+            iconScale: 0.75
+        }
+
+        Row {
+            Layout.fillWidth: true
+            spacing: 4
+            clip: true
+            Label {
+                id: nameLabel
+                objectName: "binName"
+                text: row.name
+                color: row.unused || row.missing ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.textColor
+                elide: Text.ElideRight
+                width: Math.min(implicitWidth, parent.width)
+            }
+            Label {
+                anchors.baseline: nameLabel.baseline
+                visible: row.detail !== ""
+                text: row.detail
+                color: Kirigami.Theme.disabledTextColor
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.8
+            }
+        }
+
+        Label {
+            text: row.duration
+            visible: text !== ""
+            font.family: Studio.SettingStyle.monoFamily
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.82
+            color: Kirigami.Theme.disabledTextColor
+        }
+        Studio.Pill {
+            objectName: row.missing ? "missingBadge" : "unusedBadge"
+            visible: row.unused || row.missing
+            text: row.missing ? i18n("missing") : i18n("unused")
+            tone: row.missing ? "negative" : "neutral"
+        }
+    }
+
+    Studio.FileDragArea {
+        id: area
+        anchors.fill: parent
+        panel: row.panel
+        index: row.index
+        delegateItem: row
+        title: row.name
+        detail: row.duration
+        thumbnail: row.thumbnail
+        kind: row.kind
+        canDrag: !row.missing
+        picked: row.picked
+        carried: row.picked ? row.panel.pickedCount : 1
+    }
+}

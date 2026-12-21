@@ -1,0 +1,25 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Circle
+ * @description An ellipse filling the box you draw.
+ * @keywords ellipse oval round shape
+ * @typedef {Placeable} Circle
+ * @category Vector Graphics
+ * @icon draw-circle
+ * @weight 89
+ * @group Shape
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Placeable {
+    path: {
+        let rx = drawnWidth / 2;
+        let ry = drawnHeight / 2;
+        let cx = drawnWidth / 2;
+        let cy = drawnHeight / 2;
+        return `M ${cx - rx},${cy} a ${rx},${ry} 0 1,0 ${rx * 2},0 a ${rx},${ry} 0 1,0 -${rx * 2},0`;
+    }
+}

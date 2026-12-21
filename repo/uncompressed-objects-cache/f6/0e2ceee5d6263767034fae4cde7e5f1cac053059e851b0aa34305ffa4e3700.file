@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Circle Mask
+ * @description Keeps the grades above it inside an ellipse.
+ * @keywords ellipse oval window shape
+ * @typedef {MaskBase} CircleMask
+ * @category Color Grading
+ * @icon draw-circle
+ * @weight 7
+ * @group Mask
+ */
+import QtQuick
+import Studio
+
+MaskBase {}

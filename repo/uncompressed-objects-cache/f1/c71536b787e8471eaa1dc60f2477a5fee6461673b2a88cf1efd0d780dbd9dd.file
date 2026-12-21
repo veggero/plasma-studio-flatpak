@@ -1,0 +1,577 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Auto Subtitles
+ * @description Writes subtitles from speech, on this computer.
+ * @keywords captions transcribe transcription whisper speech
+ * @typedef {Subtitles} AutoSubtitles
+ * @category Multimedia
+ * @icon tools-check-spelling
+ * @weight 79
+ * @group Subtitles
+ * @param {Element} soundSource - Source
+ * @param {widget} modelChoice - Model
+ * @param {widget} languageChoice - Language
+ * @param {widget} charactersPerCaption - Character limit
+ * @param {widget} transcript - Transcript
+ * @param {widget} cues - Cues
+ * @param {font} fontFamily - Font
+ * @param {number} fontSize - Size
+ * @param {bool} bold - Bold
+ * @param {color} textColor - Text
+ * @param {color} markColor - Spoken word
+ * @param {combobox<None,Pill,Box>} background - Background
+ * @param {color} outlineColor - Outline
+ * @param {slider<0,8>} outlineWidth - Outline width
+ * @param {color} backdropColor - Box
+ * @param {number} fontPadding - Padding
+ * @param {combobox<None,Pop,Karaoke,Type>} animation - Animation
+ * @param {slider<0,1>} verticalPosition - Vertical position
+ * @param {slider<0.3,1>} wrapFraction - Line width
+ * @internal {string} model - Model
+ * @internal {string} language - Spoken language
+ * @internal {string} detectedLanguage - Detected language
+ * @internal {slider<5,80>} maxChars - Character limit
+ * @internal {string} heldCues - Cues kept aside
+ * @hide subPath
+ * @remember model
+ * @remember language
+ * @remember maxChars
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Subtitles {
+    id: root
+
+    // What is listened to: its own source, or else the picture it is drawn over, or else - a caption
+    // track of its own - the page it is on, everything heard there in the order it plays.
+    // (Not `source`, which is the effect's texture of its target.)
+    property Item soundSource: null
+    readonly property var heard: root.soundSource ?? root.target ?? root.page
+    // The page holding it, found through what times it: the nearest Canvas, else the outermost of
+    // its holders that holds several elements and is not a lane's group (lanes only pass their
+    // elements through); with `top`, the one of the page's elements its own chain is.
+    readonly property var _onPage: {
+        if (root.soundSource || root.target) return null
+        let found = null, below = root, n = root.timedBy
+        for (let guard = 0; n && guard < 64; ++guard, below = n, n = n.timedBy) {
+            if (n.targets === undefined || n.passThrough === true) continue
+            found = { page: n, top: below }
+            if (n.pageColor !== undefined) break
+        }
+        return found
+    }
+    readonly property Item page: root._onPage ? root._onPage.page : null
+    // What the Source row says with nothing wired: the page it hears, not nothing. Longest first.
+    readonly property var settingUnlinked: root.page ? { soundSource: [i18nc("@info what captions wired to no source hear", "Everything on %1", root.page.name),
+                                                                       i18nc("@info what captions wired to no source hear, short", "This page")] } : ({})
+    // How long the page is without these captions: what there is to hear, and how long they last
+    // before more is written, following the page as its clips are cut, moved or added.
+    readonly property real pageEnd: {
+        if (!root._onPage) return 0
+        let end = 0
+        for (const t of root.page.targets)
+            if (t && t !== root._onPage.top && !t.lasting) end = Math.max(end, t.t + t.duration)
+        return end
+    }
+    contentDuration: root.page ? Math.max(root.cueDuration, root.pageEnd) : root.frame ? Math.max(root.frame.duration, root.cueDuration) : root.cueDuration
+
+    // Cues heard from a source the page plays, such as a clip's sound, are on that source's clock:
+    // each is shown while its words are heard, wherever the clip is trimmed or moved to and however
+    // it is retimed above them (Truncate Silence, a speed), and none while the source is off. A
+    // source nothing plays leaves them on this node's own clock.
+    readonly property bool followsSource: !!root.soundSource && root.soundSource.held === true
+    // Cues heard from a live source are on the clock of its sound as heard, and shown only while it is listened to.
+    cueClock: root.live ? root.liveClock : root.followsSource ? (root.soundSource.onShow ? root.soundSource.timestamp : -1) : root.timestamp
+    // Where the playhead is on what is listened to, on or off.
+    readonly property real heardAt: root.followsSource ? root.soundSource.timestamp : root.timestamp
+    // Drawn over nothing, it is a caption track of its own, with no picture to name; styled by a
+    // Subtitles above, its own look does nothing.
+    readonly property var styleKeys: ["fontFamily", "fontSize", "bold", "textColor", "markColor", "background", "outlineColor",
+                                      "outlineWidth", "backdropColor", "fontPadding", "animation", "verticalPosition", "wrapFraction"]
+    unusedSettings: (root.target ? [] : ["target"]).concat(root.restyled ? root.styleKeys : root.styleUnused)
+
+    // Which Whisper to run and what to expect to hear; "auto" works the
+    // language out, says what it heard in `detectedLanguage` (its code), and keeps to it after.
+    property string model: "small"
+    language: "auto"
+    property string detectedLanguage: ""
+    readonly property string heardLanguage: root.language === "auto" && root.detectedLanguage !== "" ? root.detectedLanguage : root.language
+
+    // Lines longer than this many characters are cut into pieces between their words. Zero leaves Whisper's lines alone.
+    property int maxChars: 42
+
+    // Cues of a page's or lane's captions whose words a trim left unheard, kept aside until a clip
+    // plays them again (CaptionsFollow): [{ source, srt }] as JSON, each a one-cue .srt on its file's clock.
+    property string heldCues: ""
+
+    readonly property var whisper: Studio.WhisperHelper
+    readonly property var subtitles: Studio.SubtitleHelper
+
+    // The job this node started, or -1: Whisper runs one job at a time, the others waiting their turn.
+    property int job: -1
+    readonly property bool waiting: root.job >= 0 && root.job !== whisper.runningJob
+    // The sound of the next pass being rendered for it, as ChainPeaks' ticket, or -1.
+    property int rendering: -1
+
+    // How much of the whole has been heard while it listens, 0..1, else -1; and how long the rest
+    // should take at the pace so far, in seconds, or -1 before that is known.
+    readonly property real progress: root.job >= 0 && root.listenMs > 0
+        ? Math.min(1, (root.coveredMs + (root.waiting ? 0 : Math.max(0, whisper.jobProgress)) * (root.passTo - root.passFrom)) / root.listenMs) : -1
+    readonly property real secondsLeft: root.progress >= 0 && whisper.speed > 0
+        ? (1 - root.progress) * root.listenMs / 1000 / whisper.speed : -1
+    property string status: ""
+
+    function availableModels() { return whisper.availableModels() }
+
+    readonly property bool hasAudio: !!root.heard && root.heard.audioPart !== null
+
+    // A source that never ends reports no duration, and has nothing to read ahead of.
+    readonly property real mediaDuration: root.page ? root.pageEnd : root.heard ? root.heard.duration : 0
+    readonly property bool live: root.hasAudio && !(root.mediaDuration > 0) && root._hearsLiveInput(root.heard, 0)
+    // A device read as it happens - a microphone, a camera, the screen - is what is heard, or is
+    // under it: an effect on one, a page or a group holding one. A still picture has no length either.
+    function _hearsLiveInput(element, depth) {
+        if (!element || depth > 32) return false
+        if (element.sandboxed !== undefined && element.active !== undefined) return true
+        if (root._hearsLiveInput(element.target, depth + 1) || root._hearsLiveInput(element.picture, depth + 1)) return true
+        const targets = element.targets
+        if (targets) for (let i = 0; i < targets.length; ++i) if (root._hearsLiveInput(targets[i], depth + 1)) return true
+        return false
+    }
+    // What there is to listen to: the stretch of it that plays - a Clip over it plays its cut - within
+    // the media; all of it while nothing plays it.
+    readonly property real listenFrom: Math.min(root.mediaDuration, Math.max(0, root.heard?.playedFrom ?? 0))
+    readonly property real listenTo: Math.max(root.listenFrom, Math.min(root.mediaDuration, root.heard?.playedTo ?? root.mediaDuration))
+    readonly property real listenMs: root.listenTo - root.listenFrom
+
+    // How far before the playhead listening starts, so a sentence under way is
+    // heard from its beginning.
+    property real leadInMs: 3000
+
+    // Stretches already heard, as [{from, to}] in ms, merged and in order, and how long they are together. Not saved.
+    property var covered: []
+    readonly property real coveredMs: root.covered.reduce((sum, r) => sum + Math.max(0, Math.min(r.to, root.listenTo) - Math.max(r.from, root.listenFrom)), 0)
+
+    // Touching ranges count as joined, or rounding would leave slivers forever unheard.
+    function _mark(from, to) {
+        if (!(to > from)) return
+        let ranges = root.covered.concat([{ from: Math.max(0, from), to: to }])
+        ranges.sort((a, b) => a.from - b.from)
+        let merged = []
+        for (const r of ranges) {
+            let last = merged.length ? merged[merged.length - 1] : null
+            if (last && r.from <= last.to + 1) last.to = Math.max(last.to, r.to)
+            else merged.push({ from: r.from, to: r.to })
+        }
+        root.covered = merged
+    }
+
+    // The first unheard stretch at or after `t`, wrapping to the beginning
+    // when everything after it is done; within what there is to listen to.
+    function _gapFrom(t) {
+        const total = root.listenTo
+        if (!(root.listenMs > 0)) return null
+
+        function gapAt(from) {
+            if (from >= total) return null
+            for (const r of root.covered)
+                if (r.from <= from && from < r.to) return gapAt(r.to)
+            let end = total
+            for (const r of root.covered)
+                if (r.from > from) { end = Math.min(end, r.from); break }
+            return { from: from, to: end }
+        }
+        return gapAt(Math.max(root.listenFrom, t)) || gapAt(root.listenFrom)
+    }
+
+    readonly property bool allHeard: root.mediaDuration > 0 && root._gapFrom(0) === null
+
+    // The stretch the running pass was asked for, in ms of the media.
+    property real passFrom: 0
+    property real passTo: 0
+    // Added to a cue's file time to land it on the page.
+    property real passShift: 0
+    // The end of the last line heard in this pass: how much counts as done
+    // when it is stopped early.
+    property real heardTo: 0
+    property string cueTextBefore: ""
+
+    function transcribe() {
+        root.stopped = false
+        if (root.job >= 0 || root.rendering >= 0 || root.listening) return
+        if (!root.heard) { root.status = i18n("Give this node a video first"); return }
+        if (!root.hasAudio) { root.status = i18n("This has no sound to listen to"); return }
+        if (root.live) { root.listen(); return }
+        if (!(root.mediaDuration > 0)) { root.status = i18n("Waiting for the video's length…"); return }
+        if (!whisper.isInstalled(root.model)) { root.status = i18n("Download Whisper %1 first.", root.model); return }
+        let gap = root._gapFrom(root.heardAt - root.leadInMs)
+        if (!gap) { root.status = i18n("Every part of this video has been listened to"); return }
+        root._startPass(gap.from, gap.to)
+    }
+
+    // A live source is listened to as it plays: each phrase goes to Whisper once it ends, and its
+    // captions are shown as they come in, word by word at the pace they were said, as late as
+    // Whisper needs to hear them. While a phrase runs, what of it was heard so far is read too,
+    // whenever Whisper has nothing else of it to read: its words are shown as a draft, so the
+    // captions need not wait for a phrase to end, and the whole phrase replaces them. They follow
+    // those already written, on a clock of their own: the sound heard since listening began.
+    // Never saved: a project opened is not listening.
+    property bool listening: false
+    readonly property bool hearing: speech.hearing
+    // Where this listening's clock starts among the cues, how far behind the sound the captions
+    // are shown, and so where they are shown up to; -1 while not listening.
+    property real liveFrom: 0
+    property real liveLag: 0
+    readonly property real liveClock: root.listening && root.speech.heardMs > 0 ? root.liveFrom + root.speech.heardMs - root.liveLag : -1
+    // The phrases sent and not yet written, by job: where each begins among the cues. And by where
+    // a phrase begins, the cues as they were before its own, or its draft's, came in.
+    property var liveShifts: ({})
+    property var liveBefore: ({})
+    // By where a phrase begins: its own words have come in, not only its draft's.
+    property var liveOwn: ({})
+    readonly property int livePending: Object.keys(root.liveShifts).length
+    // The draft being read, or -1, and where its phrase begins among the cues.
+    property int draftJob: -1
+    property real draftShift: 0
+
+    readonly property var speech: Studio.LiveSpeech {
+        audioPart: root.heard ? root.heard.audioPart : null
+        listening: root.listening
+        partialWanted: root.listening && root.draftJob < 0 && root.livePending === 0
+        onPhrase: (path, fromMs, durationMs) => root._hearPhrase(path, fromMs)
+        onPartial: (path, fromMs, durationMs) => root._hearDraft(path, fromMs)
+    }
+
+    // Rewired to something that is not live, it is done listening.
+    onLiveChanged: if (!root.live && root.listening) root.stop()
+
+    function listen() {
+        if (!whisper.isInstalled(root.model)) { root.status = i18n("Download Whisper %1 first.", root.model); return }
+        const end = root.subtitles.endTime(root.cues)
+        root.liveFrom = end > 0 ? end + 1000 : 0
+        root.liveLag = 0
+        root.status = ""
+        root.listening = true
+    }
+
+    function _hearPhrase(path, fromMs) {
+        // Its draft is of no more use; what it put up stays until the phrase's own cues come in.
+        root._dropDraft()
+        const job = whisper.transcribe(path, root.model, root.heardLanguage, 0, 0, true)
+        if (job < 0) {
+            root._forgetPhrase(root.liveFrom + fromMs)
+            root.status = whisper.lastError()
+            root.listening = false
+            return
+        }
+        let shifts = Object.assign({}, root.liveShifts)
+        shifts[job] = root.liveFrom + fromMs
+        root.liveShifts = shifts
+    }
+
+    // A draft refused is let go of: the whole phrase, sent later, says why.
+    function _hearDraft(path, fromMs) {
+        const job = whisper.transcribe(path, root.model, root.heardLanguage, 0, 0, true)
+        if (job < 0) return
+        root.draftJob = job
+        root.draftShift = root.liveFrom + fromMs
+    }
+
+    // What the draft being read still hears is not taken; a model it is loading is left to load,
+    // for the whole phrase asked for next.
+    function _dropDraft() {
+        if (root.draftJob < 0) return
+        whisper.cancel(root.draftJob, true)
+        root.draftJob = -1
+    }
+
+    // The cues of the phrase beginning at `shift`, or of its draft, in place among the others. As
+    // its first come in, the captions are held back far enough behind the sound for them to be
+    // shown from their start: further at once, so nothing is missed; nearer bit by bit, so what is
+    // on show is not cut short. The rest of the phrase, heard faster than it was said, then comes in
+    // time. While Whisper is still reading it, the words an earlier draft put up past those it has
+    // read so far stay, so nothing goes from the screen to come back a moment later.
+    function _absorbPhrase(shift, srt, reading, own) {
+        const shifted = root.subtitles.shiftSrt(srt, shift)
+        const cues = root.subtitles.parseText(shifted)
+        if (!cues.length) return
+        if (own && !(shift in root.liveOwn)) {
+            let heard = Object.assign({}, root.liveOwn)
+            heard[shift] = true
+            root.liveOwn = heard
+        }
+        const readTo = cues[cues.length - 1].end
+        const ahead = reading && shift in root.liveBefore
+            ? root.subtitles.parseText(root.cueText).filter(c => c.start >= shift && c.start >= readTo) : []
+        const first = !(shift in root.liveBefore)
+        if (first) {
+            let before = Object.assign({}, root.liveBefore)
+            before[shift] = root.cueText
+            root.liveBefore = before
+        }
+        if (first && root.listening) {
+            const needed = root.liveFrom + root.speech.heardMs - cues[0].start + 250
+            root.liveLag = needed > root.liveLag ? needed : root.liveLag - 0.4 * (root.liveLag - needed)
+        }
+        const merged = root.subtitles.mergeSrt(root.liveBefore[shift], shifted)
+        root.cueText = root.subtitles.splitLongCues(ahead.length ? root.subtitles.mergeSrt(merged, root.subtitles.toSrt(ahead)) : merged,
+                                                    root.maxChars)
+        if (root.listening) root.status = ""
+    }
+
+    function _phraseEnded(job) {
+        root._forgetPhrase(root.liveShifts[job])
+        let shifts = Object.assign({}, root.liveShifts)
+        delete shifts[job]
+        root.liveShifts = shifts
+        if (!root.listening && root.livePending === 0 && !root.stopped) {
+            root._wrote = root._wroteText()
+            root.status = root._wrote
+        }
+    }
+
+    // A phrase of which Whisper gave no words of its own - it heard nothing, failed or was refused -
+    // takes its draft's words away again; one that did keeps what it gave.
+    function _forgetPhrase(shift) {
+        if (shift in root.liveBefore && !(shift in root.liveOwn)) root.cueText = root.liveBefore[shift]
+        let before = Object.assign({}, root.liveBefore)
+        let own = Object.assign({}, root.liveOwn)
+        delete before[shift]
+        delete own[shift]
+        root.liveBefore = before
+        root.liveOwn = own
+    }
+
+    // The phrases still to be written are let go of.
+    function _dropPhrases() {
+        root._dropDraft()
+        for (const job of Object.keys(root.liveShifts)) whisper.cancel(Number(job))
+        root.liveShifts = {}
+        root.liveBefore = {}
+        root.liveOwn = {}
+    }
+
+    // A pass hears its stretch of the mix rendered to a file on a worker, a
+    // minute at most, so the work can move to wherever the playhead goes.
+    property real passChunkMs: 60000
+
+    // One pass: one rendered stretch of the mix, handed to Whisper as a file
+    // whose clock starts at the stretch's head.
+    function _startPass(from, to) {
+        root.passFrom = from
+        root.passTo = Math.min(to, from + root.passChunkMs)
+        root.status = ""
+        root.rendering = Studio.ChainPeaks.renderWav(root.heard.audioPart, from, root.passTo - from)
+    }
+
+    // Hands the pass's file to Whisper, which removes it once the job ends.
+    function _hear(wav) {
+        if (root.stopped) { root.status = i18n("Stopped"); return }
+        if (wav === "") { root.status = i18n("Could not render the sound"); return }
+        root.cueTextBefore = root.cueText
+        root.passShift = root.passFrom
+        root.heardTo = root.passFrom
+        root.job = whisper.transcribe(wav, root.model, root.heardLanguage, 0, 0, true)
+        if (root.job < 0) root.status = whisper.lastError()
+    }
+
+    function _continueOrFinish() {
+        if (root.stopped) { root.status = i18n("Stopped"); return }
+        let gap = root._gapFrom(root.heardAt - root.leadInMs)
+        if (gap) {
+            root.status = i18n("Listening to the rest…")
+            root._startPass(gap.from, gap.to)
+            return
+        }
+        root._wrote = root._wroteText()
+        root.status = root.cueText === "" ? i18n("Nothing was said in this video") : root._wrote
+    }
+
+    // What it says once done counts the subtitles as they stand: a cue split, joined or deleted
+    // since, or an undo, changes the count, as long as that is still what it says.
+    property string _wrote: ""
+    function _wroteText() { return i18np("Wrote %1 subtitle", "Wrote %1 subtitles", root.cues.length) }
+    onCuesChanged: {
+        if (root._wrote === "" || root.status !== root._wrote) return
+        root._wrote = root._wroteText()
+        root.status = root._wrote
+    }
+
+    Connections {
+        target: Studio.ChainPeaks
+        function onWavRendered(ticket, path) {
+            if (ticket !== root.rendering) return
+            root.rendering = -1
+            root._hear(path)
+        }
+    }
+
+    // At once, whatever it is doing: the sound being read is let go of, and the job too, keeping
+    // what it heard. Whisper winds the job down meanwhile; whatever more it hears is not taken.
+    // Listening, the first Stop ends it and lets what was heard be written; the next lets go of that too.
+    function stop() {
+        root.autoStart = false
+        if (root.listening) {
+            root.listening = false
+            root._wrote = root._wroteText()
+            root.status = root.livePending > 0 ? i18n("Writing the last captions…") : root._wrote
+            return
+        }
+        root.stopped = true
+        if (root.livePending > 0) {
+            root._dropPhrases()
+            root.status = i18n("Stopped")
+            return
+        }
+        if (root.rendering < 0 && root.job < 0) return
+        if (root.rendering >= 0) {
+            Studio.ChainPeaks.dropWav(root.rendering)
+            root.rendering = -1
+        }
+        if (root.job >= 0) {
+            const job = root.job
+            root.job = -1
+            root.cutShort = false
+            root._mark(root.passFrom, root.heardTo)
+            whisper.cancel(job)
+        }
+        root.status = i18n("Stopped")
+    }
+
+    // Set by stop() so the run does not pick up the next gap.
+    property bool stopped: false
+
+    // Whether the job now ending was cut short. A pass that ran to its end has
+    // heard its whole stretch, silence included.
+    property bool cutShort: false
+
+    // The work moving elsewhere: a model still loading keeps loading, for the pass asked for next.
+    function _cancel() {
+        if (root.job < 0) return
+        root.cutShort = true
+        whisper.cancel(root.job, true)
+    }
+
+    // How far ahead of what has been written the playhead may land before the
+    // work moves to it.
+    property real reachSoonMs: 10000
+
+    // Moving the playhead somewhere unheard re-aims the work there; the finish
+    // handler picks the gap at the new position. Playing on past what is written
+    // does not, or a model slower than the sound would start over and over.
+    onHeardAtChanged: {
+        if (root.job < 0 || root.stopped || root.playing) return
+        const t = root.heardAt
+        if (t >= root.passFrom - root.leadInMs && t <= root.heardTo + root.reachSoonMs) return
+        root._cancel()
+    }
+
+    // Set by the app on a node just added over a clip: it starts by itself as soon as the clip's
+    // length is known, if Whisper and its model are already here. Anything to do first - a model to
+    // fetch, Whisper to set up - or another model picked leaves starting to the user, as does a stop
+    // or cues already there; and it starts by itself only once. Never saved, so a project opened is
+    // never transcribed by itself; nor is an export's copy, which renders the node as it stands.
+    property bool autoStart: false
+    // The length arrives after the file is opened, and is part of being ready.
+    readonly property bool ready: whisper.available && root.hasAudio
+                                  && (root.mediaDuration > 0 || root.live)
+                                  && whisper.installedModels.includes(root.model)
+
+    // The model it was added with: a pick makes it ready only after this has let go of starting,
+    // whichever of the two hears of the pick first.
+    property string _addedWith: ""
+    function _autoStartIfReady() {
+        if (!root.autoStart || root.exactTextureSizing) return
+        if (root.model !== root._addedWith || root.job >= 0 || root.rendering >= 0 || root.cueText !== "") { root.autoStart = false; return }
+        // Still looking for Whisper, or waiting for the clip's length: not yet.
+        const here = whisper.available && whisper.installedModels.includes(root.model)
+        if (whisper.probing || (here && !root.ready)) return
+        root.autoStart = false
+        if (here) root.transcribe()
+    }
+    onAutoStartChanged: {
+        if (!root.autoStart) return
+        root._addedWith = root.model
+        root._autoStartIfReady()
+    }
+    onReadyChanged: root._autoStartIfReady()
+    onModelChanged: root.autoStart = false
+    Component.onCompleted: {
+        if (!root.autoStart) return
+        root._addedWith = root.model
+        root._autoStartIfReady()
+    }
+    Connections {
+        target: root.whisper
+        function onEnvironmentChanged() { root._autoStartIfReady() }
+    }
+    // Deleted, it lets go of its job, which would hold up every other node's, and of the sound being rendered for it.
+    Component.onDestruction: {
+        if (root.job >= 0) whisper.cancel(root.job)
+        if (root.rendering >= 0) Studio.ChainPeaks.dropWav(root.rendering)
+        root._dropPhrases()
+    }
+
+    // `srt` shifted from the file's clock onto the page's, merged over what
+    // was there before this pass.
+    function _absorb(srt) {
+        const shifted = root.subtitles.shiftSrt(srt, root.passShift)
+        root.cueText = root.subtitles.splitLongCues(
+            root.subtitles.mergeSrt(root.cueTextBefore, shifted), root.maxChars)
+        const cues = root.subtitles.parseText(shifted)
+        if (cues.length) root.heardTo = Math.max(root.heardTo, cues[cues.length - 1].end)
+    }
+
+    Connections {
+        target: root.whisper
+
+        // Cues arrive as they are recognised, so the subtitles appear while the job runs.
+        function onTranscribed(job, srt) {
+            if (job === root.job) root._absorb(srt)
+            else if (job in root.liveShifts) root._absorbPhrase(root.liveShifts[job], srt, true, true)
+            else if (job === root.draftJob) root._absorbPhrase(root.draftShift, srt, true, false)
+        }
+
+        function onJobFinished(job, srt) {
+            if (job in root.liveShifts) {
+                if (srt !== "") root._absorbPhrase(root.liveShifts[job], srt, false, true)
+                root._phraseEnded(job)
+                return
+            }
+            if (job === root.draftJob) {
+                root._absorbPhrase(root.draftShift, srt, false, false)
+                root.draftJob = -1
+                return
+            }
+            if (job !== root.job) return
+            root._absorb(srt)
+            root.job = -1
+            const wasCutShort = root.cutShort
+            root.cutShort = false
+            root._mark(root.passFrom, wasCutShort ? root.heardTo : root.passTo)
+            root._continueOrFinish()
+        }
+
+        function onLanguageDetected(job, name) {
+            if (job === root.job || job in root.liveShifts || job === root.draftJob) root.detectedLanguage = name
+        }
+
+        function onJobFailed(job, message) {
+            if (job in root.liveShifts) {
+                root._phraseEnded(job)
+                root.status = message
+                return
+            }
+            if (job === root.draftJob) {
+                root.draftJob = -1
+                return
+            }
+            if (job !== root.job) return
+            root.job = -1
+            root.status = message
+        }
+    }
+}

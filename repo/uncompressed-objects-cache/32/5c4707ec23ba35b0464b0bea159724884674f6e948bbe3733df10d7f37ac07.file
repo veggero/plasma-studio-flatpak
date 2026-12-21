@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What is wrong with a card, in words, hanging under it: a title saying what
+// the node needs, and while expanded a line saying what it got and what to do
+// instead, and for a file that moved, the button that finds it again. Folded
+// to its title it fits the gap above the card below.
+Kirigami.ShadowedRectangle {
+    id: bubble
+
+    // A NodeProblem.
+    required property var problem
+    // The scale its icon is drawn at.
+    property real rasterZoom: 1
+    property bool expanded: true
+
+    width: Math.min(240, column.implicitWidth + 18)
+    height: column.implicitHeight + (bubble.expanded ? 12 : 8)
+    radius: 6
+    color: Kirigami.Theme.negativeTextColor
+    shadow.size: 14
+    shadow.yOffset: 4
+    shadow.color: Qt.rgba(0, 0, 0, 0.18)
+
+    opacity: visible ? 1 : 0
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+    ColumnLayout {
+        id: column
+        x: 9
+        y: bubble.expanded ? 6 : 4
+        width: 240 - 18
+        spacing: 0
+
+        RowLayout {
+            spacing: 4
+            Studio.ZoomIcon {
+                source: bubble.problem.missing ? "document-close" : "dialog-warning"
+                Layout.preferredWidth: 12
+                Layout.preferredHeight: 12
+                isMask: true
+                color: "white"
+                zoom: bubble.rasterZoom
+            }
+            Studio.GraphLabel {
+                Layout.fillWidth: true
+                text: bubble.problem.title
+                color: "white"
+                font.weight: Font.DemiBold
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+                wrapMode: bubble.expanded ? Text.Wrap : Text.NoWrap
+                elide: Text.ElideRight
+            }
+        }
+        Studio.GraphLabel {
+            Layout.fillWidth: true
+            visible: bubble.expanded
+            text: bubble.problem.detail
+            color: "white"
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+            wrapMode: Text.Wrap
+            lineHeight: 1.1
+        }
+
+        // A light button on the red, so it reads as the way out.
+        Controls.AbstractButton {
+            id: relink
+            objectName: "problemRelink"
+            visible: bubble.expanded && bubble.problem.missing
+            Layout.topMargin: 5
+            Layout.bottomMargin: 1
+            hoverEnabled: true
+            text: i18n("Relink…")
+            onClicked: bubble.problem.relink()
+            leftPadding: 8
+            rightPadding: 8
+            topPadding: 2
+            bottomPadding: 2
+            background: Rectangle {
+                radius: 4
+                color: "white"
+                opacity: relink.pressed ? 0.75 : relink.hovered ? 0.95 : 0.88
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            }
+            contentItem: Studio.GraphLabel {
+                text: relink.text
+                color: Kirigami.Theme.negativeTextColor
+                font.weight: Font.DemiBold
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+            }
+        }
+    }
+}

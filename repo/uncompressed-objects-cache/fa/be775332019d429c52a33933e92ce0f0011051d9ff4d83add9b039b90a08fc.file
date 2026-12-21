@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Occlusion Map
+ * @description Darkens a 3D surface where a picture is dark, as in its creases.
+ * @keywords ambient occlusion ao texture
+ * @typedef {Texture3D} OcclusionMap3D
+ * @category 3D
+ * @icon contrast
+ * @group Surface Map
+ * @weight 21
+ */
+import Studio as Studio
+
+Studio.Texture3D {
+    channel: "occlusionMap"
+    brightness: true
+}

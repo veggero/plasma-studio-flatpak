@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A Canvas's variables, as a section like Behaviors and Interactions: under the
+// Canvas's own settings, and pinned at the top of the sidebar while one of its
+// elements is shown, so a rule or a formula is written with them in view.
+LogicSection {
+    id: section
+
+    required property var manager
+    // The Canvas the variables belong to.
+    required property var page
+    // Shown for an element of the page rather than for the page itself.
+    property bool pinned: false
+
+    title: i18n("Variables")
+    icon: "code-variable"
+    count: list.count
+    switchable: false
+    titleTip: section.pinned ? i18n("Variables of %1", section.page ? section.page.name : "")
+                             : i18n("Values that rules change and formulas read")
+    addTip: i18n("Add a variable")
+    onAddRequested: { section.open(); list.add() }
+    onMenuRequested: (anchor) => menuLoader.load().popup(anchor ?? section, 0, anchor ? anchor.height : 0)
+
+    Studio.MenuLoader {
+        id: menuLoader
+        // Not laid out among the section's rows: the menu opens at the anchor it is given.
+        visible: false
+        sourceComponent: Menu {
+            id: menu
+            // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+            Component.onCompleted: contentItem.keyNavigationEnabled = false
+            onClosed: section.menuShown = false
+            onAboutToShow: section.menuShown = true
+            MenuItem {
+                text: i18n("Add Variable")
+                icon.name: "list-add"
+                onTriggered: section.addRequested()
+            }
+            MenuItem {
+                visible: section.pinned
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18n("Select %1", Studio.NodeStyle.menuText(section.page ? section.page.name : ""))
+                icon.name: "dialog-layers"
+                onTriggered: section.manager.clickSelect(section.page, Qt.NoModifier)
+            }
+        }
+    }
+
+    Studio.VariableList {
+        id: list
+        Layout.fillWidth: true
+        Layout.leftMargin: Kirigami.Units.smallSpacing * 2.5
+        Layout.rightMargin: Kirigami.Units.smallSpacing * 2
+        Layout.topMargin: Kirigami.Units.smallSpacing * 1.5
+        Layout.bottomMargin: Kirigami.Units.smallSpacing * 2
+        visible: list.count > 0
+        manager: section.manager
+        page: section.page
+    }
+}

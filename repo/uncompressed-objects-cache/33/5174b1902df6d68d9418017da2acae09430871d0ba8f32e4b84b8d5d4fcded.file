@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtQuick
+
+// A colour being picked from the preview: the node whose input picture it is
+// read from, or whose own picture with `own`, and what asked, which hears
+// `picked` with the colour. The active preview takes the next click or drag
+// over the picture.
+QtObject {
+    id: root
+
+    property var node: null
+    property var requester: null
+    property bool own: false
+    readonly property bool active: root.node !== null
+    signal picked(var requester, color color)
+
+    function begin(node, requester, own) {
+        root.requester = requester
+        root.own = !!own
+        root.node = node
+    }
+    function cancel() {
+        root.node = null
+        root.requester = null
+        root.own = false
+    }
+    // Puts the dropper away; a pick of nothing drawn tells nobody.
+    function pick(color) {
+        const requester = root.requester
+        root.cancel()
+        if (requester && color.valid && color.a > 0) root.picked(requester, color)
+    }
+}

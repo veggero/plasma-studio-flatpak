@@ -1,0 +1,142 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Mask Base
+ * @description Base for the mask elements: shows its content only where its shape chain is opaque, so color effects applied on top grade just that region.
+ * @typedef {Effect} MaskBase
+ * @param {Element2D} content - Content
+ * @param {slider<0,500>} feather - Feather
+ * @param {bool} invert - Invert
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    // The element whose pixels show through. The shape sits on `target`, which
+    // keeps it the chain the editors walk. With no content the matte is drawn purple.
+    property Item content
+    // How far the shape's edge softens, in pixels.
+    property real feather: 0
+    property bool invert: false
+
+    readonly property real pad: bypassed ? 0 : Math.ceil(feather)
+    sourcePadding: pad
+    bitDepth: content ? content.bitDepth : 8
+
+    // The shape's box grown by the feather halo, or the content's whole box
+    // when inverted; bypassed, the shape's own box, as the shape is drawn.
+    readonly property bool _contentBox: invert && !!content && !bypassed
+    x: _contentBox ? content.x : (target ? target.x : 0) - pad
+    y: _contentBox ? content.y : (target ? target.y : 0) - pad
+    width: _contentBox ? content.width : (target ? target.width : 0) + pad * 2
+    height: _contentBox ? content.height : (target ? target.height : 0) + pad * 2
+
+    // The part of the content this mask samples, in the content's coordinates,
+    // held with slack like TextureHelper's window so a drag only changes uniforms.
+    property rect contentWindow: Qt.rect(0, 0, 0, 0)
+    function updateContentWindow() {
+        if (!content) return
+        // The content is only read where the mask is drawn; an export takes
+        // exactly that, not a feather's width around it on every side.
+        if (exactTextureSizing) {
+            contentWindow = Qt.rect(renderRect.x + x - content.x, renderRect.y + y - content.y, renderRect.width, renderRect.height)
+            return
+        }
+        let need = Qt.rect(renderRect.x + x - content.x - pad, renderRect.y + y - content.y - pad,
+                           renderRect.width + pad * 2, renderRect.height + pad * 2)
+        let h = contentWindow
+        if (h.x <= need.x && h.y <= need.y
+            && h.x + h.width >= need.x + need.width
+            && h.y + h.height >= need.y + need.height
+            && h.width * h.height <= 4 * Math.max(1, need.width * need.height)) return
+        contentWindow = Qt.rect(need.x - need.width / 8, need.y - need.height / 8,
+                                need.width * 1.25, need.height * 1.25)
+    }
+    onXChanged: updateContentWindow()
+    onYChanged: updateContentWindow()
+    onRenderRectChanged: updateContentWindow()
+    onPadChanged: updateContentWindow()
+    onExactTextureSizingChanged: updateContentWindow()
+    onContentChanged: { contentWindow = Qt.rect(0, 0, 0, 0); updateContentWindow() }
+    Component.onCompleted: { updateContentWindow(); pushContentState() }
+
+    property var contentSource: TextureHelper {
+        id: contentHelper
+        rootItem: root
+        targetItem: root.content
+        // root.x cancels out of the sourceRect, so the sampled region stands
+        // still between window jumps however the mask moves.
+        x: root.contentWindow.x + (root.content ? root.content.x : 0) - root.x
+        y: root.contentWindow.y + (root.content ? root.content.y : 0) - root.y
+        width: root.contentWindow.width
+        height: root.contentWindow.height
+    }
+
+    // What part of the element contentSource holds, like Effect's srcRect.
+    property vector4d contentRect: contentHelper.uvRect
+
+    property real radius: feather
+    property real invertMask: invert ? 1.0 : 0.0
+    property real hasContent: content ? 1.0 : 0.0
+    // Content a group or a wrapper holds runs on its clock and shows when it
+    // says (`onNow`); content nothing holds, as a range reading it too, runs
+    // on this mask's.
+    readonly property bool contentHeld: !!content && content.held
+    function pushContentState() {
+        if (!content || contentHeld) return
+        const live = root.elementIsPlaying(content)
+        content.playing = root.playing && live
+        content.speed = root.speed
+        if (live) updateTimestampOf(content)
+    }
+    onTimestampChanged: pushContentState()
+    onPlayingChanged: pushContentState()
+    onSpeedChanged: pushContentState()
+    onContentHeldChanged: pushContentState()
+
+    readonly property bool contentShown: content ? (contentHeld ? content.onNow : root.elementIsPlaying(content)) : false
+    property real contentVisible: contentShown ? 1.0 : 0.0
+
+    // A feather 64 pixels wide or more is a slow ramp: its 500-sample coverage
+    // is worked out on a grid up to 4 pixels apart (maskcoverage.frag) and
+    // read in between, instead of at every pixel - at 4K a feather of a few
+    // hundred pixels took ~100 ms a frame. Narrow feathers stay per pixel.
+    readonly property real featherPixels: root.radius * (root.source && root.source.width > 0 ? root.source.textureSize.width / root.source.width : 1)
+    // Set by an export to the bits per channel its file holds; the grid is
+    // within 1 code value of the per-pixel coverage at 8 bits (0.62 at most,
+    // measured), not at 10, so a deeper export works per pixel.
+    property int exportBitDepth: 8
+    readonly property int coverageStep: featherPixels >= 64 && !(exactTextureSizing && exportBitDepth > 8)
+        ? Math.min(4, Math.floor(featherPixels / 32)) : 1
+    property real coverageScaled: coverageStep > 1 ? 1.0 : 0.0
+
+    ShaderEffect {
+        id: coverage
+        readonly property Item helper: root.source
+        // Drawn only into coverageMap, and only while it is used.
+        visible: root.coverageStep > 1
+        x: helper ? helper.x : 0
+        y: helper ? helper.y : 0
+        width: helper ? helper.width : 0
+        height: helper ? helper.height : 0
+        property Item source: root.coverageStep > 1 ? root.source : null
+        property vector2d texelSize: root.texelSize
+        property real radius: root.radius
+        fragmentShader: "qrc:/shaders/maskcoverage.frag.qsb"
+    }
+    property var coverageMap: ShaderEffectSource {
+        sourceItem: root.coverageStep > 1 ? coverage : null
+        hideSource: true
+        visible: false
+        format: ShaderEffectSource.RGBA32F
+        textureSize: root.source && root.coverageStep > 1
+            ? Qt.size(Math.max(1, Math.ceil(root.source.textureSize.width / root.coverageStep)),
+                      Math.max(1, Math.ceil(root.source.textureSize.height / root.coverageStep)))
+            : Qt.size(1, 1)
+    }
+
+    fragmentShader: "qrc:/shaders/maskgrade.frag.qsb"
+}

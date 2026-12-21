@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Transition
+ * @description Blends one clip into the next across an overlap.
+ * @keywords crossfade dissolve wipe dip fade black white iris circle clock zoom
+ * @typedef {BaseGroup} Transition
+ * @category Video Elements
+ * @icon auto-transition
+ * @weight 90
+ * @param {Element2D} first - First
+ * @param {Element2D} second - Second
+ * @param {number} overlap - Overlap
+ * @param {combobox<Crossfade,Wipe,Slide,Dip to Black,Dip to White,Iris,Clock,Zoom>} mode - Mode
+ * @param {combobox<Auto,From Left,From Right,From Top,From Bottom>} direction - Direction
+ * @param {slider<0,1>} softness - Soft edge
+ * @unit softness %
+ * @hide targets
+ */
+import QtQuick
+import Studio
+
+BaseGroup {
+    id: root
+
+    property Item first
+    property Item second
+
+    property real overlap: 1000
+    property string mode: "Crossfade"
+    // The side the second clip comes in from. Auto keeps to what a wipe and a
+    // slide have always done: a wipe opens from the left, a slide pushes in
+    // from the right.
+    property string direction: "Auto"
+    readonly property string side: root.direction !== "Auto" ? root.direction : root.mode === "Slide" ? "From Right" : "From Left"
+    // How wide the edge a wipe, an iris or a clock hand blends over is, as a
+    // share of the way it travels; 0 leaves it a pixel at most.
+    property real softness: 0
+
+    readonly property var unusedSettings: (["Wipe", "Slide"].includes(mode) ? [] : ["direction"])
+        .concat(["Wipe", "Iris", "Clock"].includes(mode) ? [] : ["softness"])
+
+    targets: [first, second]
+
+    readonly property real firstDuration: first ? first.duration : 0
+    readonly property real secondDuration: second ? second.duration : 0
+
+    readonly property real activeOverlap: {
+        if (!first || !second) return 0
+        return Math.max(0, Math.min(overlap, firstDuration, secondDuration))
+    }
+
+    readonly property real secondOffset: firstDuration - activeOverlap
+
+    t: first ? first.t : 0
+    contentDuration: firstDuration + secondDuration - activeOverlap
+
+    readonly property real progress: {
+        if (activeOverlap <= 0) return timestamp - t >= secondOffset ? 1 : 0
+        return Math.max(0, Math.min(1, (timestamp - t - secondOffset) / activeOverlap))
+    }
+
+    // Its clock is its parent's, as its `t` is: the first side starts at `t`
+    // and the second `secondOffset` later, wherever each starts on its own.
+    function offsetOf(el) {
+        return t + (el === second ? secondOffset : 0)
+    }
+
+    function mapTimeToElement(time, el) {
+        if (!el) return time
+        return time - offsetOf(el) + el.t
+    }
+
+    function mapTimeFromElement(time, el) {
+        if (!el) return time
+        return time + offsetOf(el) - el.t
+    }
+
+    readonly property int modeIndex: ["Crossfade", "Wipe", "Slide", "Dip to Black", "Dip to White", "Iris", "Clock", "Zoom"].indexOf(mode)
+
+    // Each side is drawn only while it shows or is about to, as a group's
+    // children are: the second clip's decoder has no business being open
+    // through the whole of the first. While the transition itself is only
+    // being made ready ahead of its cut, its clock waits at its start, and
+    // only the first side is: the second follows once it runs.
+    function wanted(el) {
+        if (!el) return false
+        if (root.elementIsPlaying(el)) return true
+        return root.comesNext(el) && (el === root.first || root.timestamp > root.t)
+    }
+
+    TextureHelper {
+        id: firstSource
+        rootItem: root
+        targetItem: root.first
+        live: root.wanted(root.first)
+    }
+
+    TextureHelper {
+        id: secondSource
+        rootItem: root
+        targetItem: root.second
+        live: root.wanted(root.second)
+    }
+
+    TransitionBlend {
+        rootItem: root
+        from: root.first
+        to: root.second
+        fromTex: firstSource
+        toTex: secondSource
+        mode: Math.max(0, root.modeIndex)
+        direction: Math.max(0, ["From Left", "From Right", "From Top", "From Bottom"].indexOf(root.side))
+        softness: root.softness
+        progress: root.progress
+        fromVisible: root.first && root.elementIsPlaying(root.first) ? 1.0 : 0.0
+        toVisible: root.second && root.elementIsPlaying(root.second) ? 1.0 : 0.0
+    }
+}

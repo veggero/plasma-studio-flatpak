@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Mask Difference
+ * @description Cuts the second matte out of the first.
+ * @keywords subtract matte
+ * @typedef {MaskOp} MaskDifference
+ * @category Color Grading
+ * @icon path-difference
+ * @weight 0
+ * @group Mask Ops
+ */
+import QtQuick
+import Studio
+
+MaskOp { op: 2 }

@@ -1,0 +1,1041 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs
+import QtCore
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The media of a folder of the user's choice, as a grid of stills or a list,
+// with the picked file playable at the foot: mark in and out there, then drag
+// the file - or just that stretch - onto a lane, the graph or the preview.
+FocusScope {
+    id: root
+    objectName: "filesView"
+
+    required property var manager
+    // The timeline's edits, where a double-click or Enter puts a file in a timed project.
+    property alias lanes: mediaDrop.lanes
+
+    // Where the file dialogs open (a photo picked on the welcome screen in Pictures
+    // shows Pictures here) until a folder is opened in the panel.
+    property url currentFolder: Studio.LastFolder.folder
+    // "grid" or "list".
+    property string viewMode: "grid"
+    // Files first, then the subfolders listed under them; -1 for none.
+    property int currentIndex: -1
+    // The file picked, which stays picked while the list around it changes -
+    // narrowed, sorted again, the folder changing on disk - or "" for none.
+    property string pickedUrl: ""
+    onCurrentIndexChanged: if (root.currentIndex < 0) root.pickedUrl = ""
+
+    readonly property alias entries: folderModel
+    readonly property alias preview: pane
+    readonly property int fileCount: folderModel.count
+    readonly property int folderCount: folderModel.subfolders.length
+    // A project with no time is photo work, and so is a folder of stills
+    // browsed for one: both want the square grid. One that renders frames
+    // (a Render, Stream or Record) is timed before its first clip lands.
+    readonly property bool projectTimed: (root.manager.activeNode?.duration ?? 0) > 0 || root.manager.documentFps > 0
+    readonly property bool photoMode: folderModel.mostlyStills && !root.projectTimed
+    readonly property bool gridMode: root.viewMode === "grid"
+    // Fewer on a narrow panel, so a tile's name still reads beside its length
+    // (two columns at 1024 px wide left 'te… 0:01' on every file).
+    readonly property int columns: Math.max(1, Math.min(root.photoMode ? 3 : 2,
+        Math.floor((root.width - Kirigami.Units.smallSpacing * 4) / (Kirigami.Units.gridUnit * (root.photoMode ? 3.5 : 5.5)))))
+    readonly property bool fileSelected: root.currentIndex >= 0 && root.currentIndex < root.fileCount
+    readonly property string currentUrl: root.fileSelected ? root.pickedUrl : ""
+    readonly property string currentKind: root.currentUrl !== "" ? folderModel.get(root.currentIndex, "kind") : ""
+    // Whether the file at `index` is one an effect reads (a .srt, a .cube): it
+    // goes on a clip rather than being one, and has no picture or sound to preview.
+    function readByEffect(index) { return ["subtitles", "lut"].includes(folderModel.get(index, "kind")) }
+    // Files picked together with Ctrl or Shift, the current one among them.
+    readonly property int pickedCount: folderModel.pickedCount
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    Settings {
+        category: "FilesView"
+        property alias lastFolder: root.currentFolder
+        property alias viewMode: root.viewMode
+        property alias sortBy: folderModel.sortBy
+    }
+
+    // When a folder was last entered: a double-click on it lands its second
+    // click on the file then under the pointer, which is not one on that file.
+    property double enteredAt: 0
+    function enter(folderUrl) {
+        root.enteredAt = Date.now()
+        root.currentFolder = folderUrl
+        filterField.text = ""
+    }
+
+    // A new document starts with the whole folder in view: a filter typed for the last one would hide it.
+    function resetSessionState() { filterField.text = "" }
+
+    function goUp() {
+        let path = String(root.currentFolder).replace(/\/+$/, "")
+        let cut = path.lastIndexOf("/")
+        if (cut > "file://".length) {
+            let from = root.currentFolder
+            root.enter(path.substring(0, cut))
+            // Back where it came from, so the way down is one key away.
+            let back = folderModel.subfolders.findIndex(f => String(f.url) === String(from))
+            if (back >= 0) root.select(root.fileCount + back)
+        }
+    }
+
+    // The keys to the files rather than the filter field, which keeps the
+    // scope's focus once typed into: Enter adds the file picked, not the filter.
+    function focusList() { view.forceActiveFocus() }
+
+    // Ctrl adds to the pick or takes from it, Shift picks the files between;
+    // a right-click inside the pick keeps it for the menu.
+    function select(index, modifiers, button) {
+        root.currentIndex = Math.max(-1, Math.min(index, root.fileCount + root.folderCount - 1))
+        root.pickedUrl = root.fileSelected ? String(folderModel.get(root.currentIndex, "url")) : ""
+        folderModel.click(root.fileSelected ? root.currentIndex : -1, modifiers ?? 0, button ?? 0)
+        if (root.currentIndex < 0) return
+        if (root.currentIndex < root.fileCount) view.positionViewAtIndex(root.currentIndex, GridView.Contain)
+    }
+
+    // The stretch picked in a file's preview, now or earlier, or null.
+    function trimFor(index) {
+        return index === root.currentIndex ? (pane.trimmed ? pane.trim : null) : pane.marks.trimOf(String(folderModel.get(index, "url")))
+    }
+
+    // What an action on `index` takes, as [{ file, type, trim }]: every file picked, when it is one of them.
+    function filesFor(index) {
+        return folderModel.taken(index).map(i => ({ file: folderModel.get(i, "url"), type: folderModel.get(i, "nodeType"), trim: root.trimFor(i) }))
+    }
+
+    // `how`: "insert" or "overwrite" at the timeline's in mark or playhead, else added as Enter adds.
+    // An SVG comes in as its nodes unless `asImage`.
+    function addFile(index, how, asImage) {
+        if (index < 0 || index >= root.fileCount) return
+        mediaDrop.addAll(root.filesFor(index), how, asImage)
+    }
+
+    function dropFile(index, ghost) { ghost.deliver(root.filesFor(index)) }
+
+    // Rates the file at `index`, or every file picked with it, in its sidecar
+    // (see PhotoRatings): 1 to 5 stars, 0 for none, -1 to reject it.
+    function rateAt(index, rating) { root.markAt(index, { rating: rating }) }
+    // Marks it, or them, with `changes`: { rating, label, flagged }, any of them.
+    function markAt(index, changes) {
+        if (index < 0 || index >= root.fileCount) return
+        const before = {}, names = {}
+        for (const i of folderModel.taken(index)) {
+            const url = String(folderModel.get(i, "url"))
+            before[url] = Studio.PhotoRatings.marksOf(url)
+            names[url] = folderModel.get(i, "name")
+        }
+        root.warnUnmarked(folderModel.mark(index, changes))
+        // Noted for Undo as far as it changed anything; the next edit is a step of its own.
+        const was = {}, now = {}
+        for (const url in before) {
+            const got = Studio.PhotoRatings.marksOf(url)
+            if (JSON.stringify(got) === JSON.stringify(before[url])) continue
+            was[url] = before[url]
+            now[url] = got
+        }
+        const marked = Object.keys(was)
+        if (marked.length === 0) return
+        root.noteFileEdit({ before: was, after: now, name: root.markName(changes, marked.length, names[marked[0]]) })
+    }
+    // The step's name, as Undo and Redo show it: what the mark did, to which files.
+    function markName(changes, count, name) {
+        const one = count === 1
+        if (changes.flagged === false)
+            return one ? i18nc("@action:undo", "Unflag %1", name) : i18ncp("@action:undo", "Unflag %1 File", "Unflag %1 Files", count)
+        if (changes.unreject)
+            return one ? i18nc("@action:undo", "Unreject %1", name) : i18ncp("@action:undo", "Unreject %1 File", "Unreject %1 Files", count)
+        if (changes.flagged)
+            return one ? i18nc("@action:undo", "Pick %1", name) : i18ncp("@action:undo", "Pick %1 File", "Pick %1 Files", count)
+        if (changes.rating < 0)
+            return one ? i18nc("@action:undo", "Reject %1", name) : i18ncp("@action:undo", "Reject %1 File", "Reject %1 Files", count)
+        if (changes.rating !== undefined)
+            return one ? i18nc("@action:undo", "Rate %1", name) : i18ncp("@action:undo", "Rate %1 File", "Rate %1 Files", count)
+        if (changes.label === "")
+            return one ? i18nc("@action:undo", "Remove Label from %1", name) : i18ncp("@action:undo", "Remove Label from %1 File", "Remove Label from %1 Files", count)
+        return one ? i18nc("@action:undo", "Label %1", name) : i18ncp("@action:undo", "Label %1 File", "Label %1 Files", count)
+    }
+    // Every file the action on `index` takes gets the label, unless they all
+    // have it already: then it is taken off, as a second press of its key does.
+    function labelAt(index, label) {
+        const taken = folderModel.taken(index)
+        const all = taken.length > 0 && taken.every(i => folderModel.get(i, "label") === label)
+        root.markAt(index, { label: all ? "" : label })
+    }
+    // Flags them as picks, or takes the flag off when they all have it.
+    function flagAt(index) {
+        const taken = folderModel.taken(index)
+        root.markAt(index, { flagged: !(taken.length > 0 && taken.every(i => folderModel.get(i, "flagged"))) })
+    }
+    // Rejects them, or takes the rejection back when they all have it.
+    function rejectAt(index) {
+        const taken = folderModel.taken(index)
+        root.markAt(index, taken.length > 0 && taken.every(i => folderModel.get(i, "rating") < 0) ? { unreject: true } : { rating: -1 })
+    }
+    // Neither picked nor rejected, with the stars each has.
+    function unflagAt(index) { root.markAt(index, { flagged: false, unreject: true }) }
+    function warnUnmarked(failed) {
+        if (failed.length > 0)
+            Studio.AppNotifier.warning(i18np("%1 file could not be marked", "%1 files could not be marked", failed.length), failed.join("\n"))
+    }
+    // A file no node reads keeps its turn in its sidecar, by its stars; where that cannot be written it holds until the app quits.
+    Connections {
+        target: root.manager
+        function onTurnsNotKept(failed) {
+            Studio.AppNotifier.warning(i18np("%1 file is turned only until Plasma Studio quits", "%1 files are turned only until Plasma Studio quits", failed.length),
+                                       failed.join("\n"))
+        }
+    }
+
+    // Marks are kept in the files, not the project, and so is the turn of a
+    // file no node reads, but Undo takes them back in turn with the
+    // project's edits: each one is noted with the step of the project's
+    // history it came after, and is the one to undo while the history stands
+    // there. Only from the list and the review, where files are marked and
+    // turned, so Undo elsewhere stays the project's. The header's Undo and
+    // Redo say and do what the keys would (nextFileUndo, nextFileRedo).
+    property var fileEditsDone: []
+    property var fileEditsUndone: []
+    function fileEditToStep(list) {
+        const last = list[list.length - 1]
+        return last && last.step === root.manager.undoCount() ? last : null
+    }
+    function noteFileEdit(edit) {
+        edit.step = root.manager.undoCount()
+        root.fileEditsDone = root.fileEditsDone.concat([edit])
+        root.fileEditsUndone = []
+        root.manager.journal.breakMerge()
+    }
+    // Where the keys reach the list: not while the filter is typed into, which has Undo of its own.
+    readonly property bool undoesFromList: root.activeFocus && !filterField.activeFocus
+    // The project's history moved: the edit next to it may be another.
+    property int historyMoves: 0
+    Connections {
+        target: root.manager
+        function onUndoStateChanged() { root.historyMoves++ }
+    }
+    readonly property var nextFileUndo: root.undoesFromList && root.historyMoves >= 0 ? root.fileEditToStep(root.fileEditsDone) : null
+    readonly property var nextFileRedo: root.undoesFromList && root.historyMoves >= 0 ? root.fileEditToStep(root.fileEditsUndone) : null
+    // A new edit cuts the history's future, and the ratings placed in it.
+    Connections {
+        target: root.manager.journal
+        function onBranched(from) {
+            root.fileEditsDone = root.fileEditsDone.filter(r => r.step <= from)
+            root.fileEditsUndone = []
+        }
+    }
+    // Only the folder shown is taken back: a file elsewhere would change unseen.
+    onCurrentFolderChanged: { root.fileEditsDone = []; root.fileEditsUndone = [] }
+    function undoFileEdit() {
+        const edit = root.fileEditsDone[root.fileEditsDone.length - 1]
+        root.fileEditsDone = root.fileEditsDone.slice(0, -1)
+        root.fileEditsUndone = root.fileEditsUndone.concat([edit])
+        if (edit.turned) root.turnFiles(edit.turned, -edit.degrees)
+        else root.warnUnmarked(folderModel.markFiles(edit.before))
+    }
+    function redoFileEdit() {
+        const edit = root.fileEditsUndone[root.fileEditsUndone.length - 1]
+        root.fileEditsUndone = root.fileEditsUndone.slice(0, -1)
+        root.fileEditsDone = root.fileEditsDone.concat([edit])
+        if (edit.turned) root.turnFiles(edit.turned, edit.degrees)
+        else root.warnUnmarked(folderModel.markFiles(edit.after))
+    }
+
+    // Files shot sideways or upside down, put right: every one picked with
+    // `index` that has a picture, turned `degrees` clockwise or, with 0,
+    // flipped, as one step, in the project's nodes reading them or, for the
+    // others, in the ones made of them later (NodeManager::turnFiles).
+    function turnableAt(index) {
+        if (index < 0 || index >= root.fileCount) return []
+        // A drawing comes in as its nodes, with no picture to turn.
+        return folderModel.taken(index).filter(i => ["Video", "Image", "RawImage"].includes(folderModel.get(i, "nodeType"))
+                                                && !Studio.SvgImport.isSvgFile(String(folderModel.get(i, "url"))))
+            .map(i => String(folderModel.get(i, "url")))
+    }
+    // { turn, mirror } of the file at `index`, followed through every edit.
+    function turnOf(index) {
+        return root.manager.turnRevision >= 0 && index >= 0 && index < root.fileCount
+            ? root.manager.fileTurn(String(folderModel.get(index, "url"))) : { turn: 0, mirror: false }
+    }
+    function turnAt(index, degrees) {
+        const urls = root.turnableAt(index)
+        if (urls.length === 0) return
+        // Those no node reads are noted for Undo, after the step the nodes reading the others took.
+        const turned = root.turnFiles(urls, degrees)
+        if (turned.length === 0) return
+        const name = !degrees ? i18nc("@action:undo mirror a picture left to right", "Flip")
+                   : degrees < 0 ? i18nc("@action:undo", "Rotate Left") : i18nc("@action:undo", "Rotate Right")
+        root.noteFileEdit({ turned: turned, degrees: degrees, name: name })
+    }
+    // Turned `degrees` clockwise, or flipped with 0, which a second flip takes back.
+    function turnFiles(urls, degrees) {
+        return degrees ? root.manager.turnFiles(urls, degrees) : root.manager.flipFiles(urls)
+    }
+
+    function openFileMenu(index) {
+        const menu = fileMenuLoader.load()
+        menu.index = index
+        menu.turnable = root.turnableAt(index).length
+        menu.taking = folderModel.taken(index).length
+        // Only files effects read: each goes on the clips selected.
+        const taken = folderModel.taken(index)
+        menu.worn = taken.every(i => root.readByEffect(i))
+        menu.wearers = menu.worn ? Math.max(...taken.map(i => mediaDrop.wearers(folderModel.get(i, "nodeType")).length)) : 0
+        menu.rating = folderModel.get(index, "rating")
+        menu.label = folderModel.get(index, "label")
+        menu.flagged = folderModel.get(index, "flagged")
+        menu.used = taken.filter(i => folderModel.get(i, "used")).length
+        menu.inProject = menu.used > 0
+        const clips = menu.inProject ? root.clipsOf(index) : []
+        menu.clips = clips.length
+        menu.effectsToCopy = clips.length === 1 ? root.manager.elementChain(clips[0]).slice(1) : []
+        const top = menu.effectsToCopy[menu.effectsToCopy.length - 1]
+        const placed = !!top && Studio.JSDocParser.isPlacementType(Studio.JSDocParser.getComponentName(top))
+        menu.hasEffects = menu.effectsToCopy.length > (placed ? 1 : 0)
+        menu.pastable = clips.length > 0 && root.manager.clipboard.clipboardHoldsEffects()
+        menu.renderable = menu.inProject ? root.clipsToRender(index) : []
+        const exporter = root.photoExport()
+        const readable = exporter && exporter.photoNode().isRaw !== undefined ? ["image", "raw"] : ["image"]
+        menu.photoExport = exporter && taken.every(i => readable.includes(folderModel.get(i, "kind"))) ? exporter : null
+        menu.sequence = menu.taking === 1 && !menu.worn ? Studio.MediaLibrary.sequenceOf(String(folderModel.get(index, "url"))) : ({})
+        menu.popup()
+    }
+
+    function activateCurrent() {
+        if (root.currentIndex >= root.fileCount) root.enter(folderModel.subfolders[root.currentIndex - root.fileCount].url)
+        else root.addFile(root.currentIndex)
+    }
+
+    // Grid rows step by a row of tiles; a step past the files lands on the folders under them.
+    function move(delta) {
+        let last = root.fileCount + root.folderCount - 1
+        if (last < 0) return
+        if (root.currentIndex < 0) { root.select(0); return }
+        let next = root.currentIndex + delta
+        if (root.currentIndex < root.fileCount && next >= root.fileCount && Math.abs(delta) > 1) next = root.fileCount
+        root.select(Math.max(0, Math.min(last, next)))
+    }
+
+    // What a marking key does to the file at `index` (and those picked with
+    // it), or null for a key that marks nothing: the list's in photo work,
+    // and the review's for any file.
+    function markingAction(event, index) {
+        const is = (id) => Studio.Keymap.matches(event, id)
+        const digit = event.key - Qt.Key_0
+        if (is("list.rate")) return () => root.rateAt(index, digit)
+        if (is("list.label")) return () => root.labelAt(index, Studio.MarkLabels.forKey(digit))
+        if (is("list.flag")) return () => root.flagAt(index)
+        if (is("list.reject")) return () => root.rejectAt(index)
+        if (is("list.unflag")) return () => root.unflagAt(index)
+        return null
+    }
+
+    // The project's clips of the files an action on `index` takes: the nodes
+    // that read each as what it is, so a video's split sound is left out.
+    function clipsOf(index) { return folderModel.nodesReading(index, true) }
+    // The effects copied, on every clip of the files, in one step.
+    function pasteEffectsAt(index) {
+        const clips = root.clipsOf(index)
+        if (clips.length === 0) return
+        root.manager.journal.beginGesture(i18n("Paste Effects"))
+        for (const clip of clips) root.manager.clipboard.pasteEffectsOnto(clip)
+        root.manager.journal.endGesture()
+    }
+    // The clips of the files a project's Render would write alone, one file
+    // each: { node, name, from, to, export } (RenderQueue.clipsReading).
+    function clipsToRender(index) {
+        return Studio.RenderQueue.clipsReading(Studio.SceneSources.findNodes(root.manager.nodes, "Render"), folderModel.nodesReading(index))
+    }
+    function renderClipsAt(index) {
+        Studio.RenderQueue.renderClips(root.clipsToRender(index), root.manager, Studio.WindowContext.session?.name ?? "")
+    }
+    // The Export that saves other photos with the edit of the photo open (see
+    // Export.saveOthers), or null in a project that is not one photo's edit.
+    function photoExport() {
+        return Studio.SceneSources.findNodes(root.manager.nodes, "Export")
+            .find(n => typeof n.saveOthers === "function" && !!n.photoNode() && !n.unusedSettings.includes("saveOthersControl")) ?? null
+    }
+    // With no File yet, it first asks for one, which says where they go and as what.
+    function saveWithEdit(index) {
+        const exporter = root.photoExport()
+        if (!exporter) return
+        const files = folderModel.taken(index).map(i => String(folderModel.get(i, "url")))
+        if (exporter.exportPath) return exporter.saveOthers(files)
+        othersFileDialog.openFor(exporter, i18nc("@title:window", "Save the Photos Beside This File"), n => n.saveOthers(files))
+    }
+    Studio.ExportFileDialog {
+        id: othersFileDialog
+        manager: root.manager
+    }
+    // Every node that reads the files, their sound split off too, in one step.
+    function removeFromProject(index) {
+        const nodes = folderModel.nodesReading(index)
+        if (nodes.length === 0) return
+        const used = folderModel.taken(index).filter(i => folderModel.get(i, "used")).length
+        root.manager.journal.beginGesture(i18np("Remove %1 File from Project", "Remove %1 Files from Project", used))
+        for (const n of nodes) root.manager.deleteNode(n)
+        root.manager.journal.endGesture()
+    }
+
+    // Whether the review shows the file at `index`: not a subtitle or LUT
+    // file, which has no picture of its own.
+    function reviewable(index) { return index >= 0 && index < root.fileCount && !root.readByEffect(index) }
+    // The file the review shows from `index` on, going `step` (1 or -1) past
+    // those it does not show; -1 for none.
+    function reviewableFrom(index, step) {
+        for (let i = index; i >= 0 && i < root.fileCount; i += step)
+            if (root.reviewable(i)) return i
+        return -1
+    }
+    // Steps through the files listed, one at a time and as large as the window allows.
+    function review() {
+        if (!root.reviewable(root.currentIndex)) {
+            const first = root.reviewableFrom(Math.max(0, root.currentIndex), 1)
+            if (first < 0) return
+            root.select(first)
+        }
+        reviewView.open()
+    }
+
+    // What a key does while the list has focus, or null when it is not the
+    // list's; the keys it claims win over the window's shortcuts.
+    function keyAction(event) {
+        let shift = event.modifiers & Qt.ShiftModifier
+        let plain = (event.modifiers & ~(Qt.ShiftModifier | Qt.KeypadModifier)) === 0
+        let step = root.gridMode ? root.columns : 1
+        let is = (id) => Studio.Keymap.matches(event, id)
+        if (is("list.filter")) return () => filterField.forceActiveFocus()
+        if (is("list.selectAll")) return () => folderModel.pickAll()
+        if (root.fileSelected && root.turnableAt(root.currentIndex).length > 0) {
+            if (is("list.turnLeft")) return () => root.turnAt(root.currentIndex, -90)
+            if (is("list.turnRight")) return () => root.turnAt(root.currentIndex, 90)
+            if (is("list.flip")) return () => root.turnAt(root.currentIndex, 0)
+        }
+        if (is("edit.undo") && root.nextFileUndo) return () => root.undoFileEdit()
+        if (is("edit.redo") && root.nextFileRedo) return () => root.redoFileEdit()
+        if (!plain) return null
+        switch (event.key) {
+        case Qt.Key_Up: return () => root.move(-step)
+        case Qt.Key_Down: return () => root.move(step)
+        case Qt.Key_Left: return root.gridMode && !shift ? () => root.move(-1) : () => pane.step(-1, shift)
+        case Qt.Key_Right: return root.gridMode && !shift ? () => root.move(1) : () => pane.step(1, shift)
+        case Qt.Key_Home: return () => root.select(0)
+        case Qt.Key_End: return () => root.select(root.fileCount + root.folderCount - 1)
+        }
+        if (is("list.activate")) return () => root.activateCurrent()
+        if (is("list.up")) return () => root.goUp()
+        if (is("list.play")) return () => pane.togglePlay()
+        if (is("list.in")) return () => pane.setIn()
+        if (is("list.out")) return () => pane.setOut()
+        if (root.lanes?.takesFiles && root.currentIndex >= 0 && root.currentIndex < root.fileCount) {
+            if (is("list.insert")) return () => root.addFile(root.currentIndex, "insert")
+            if (is("list.overwrite")) return () => root.addFile(root.currentIndex, "overwrite")
+        }
+        // Photos are culled from the keys, as in other photo programs: a digit rates them rather than narrowing the list.
+        if (root.photoMode && root.fileSelected) {
+            const marking = root.markingAction(event, root.currentIndex)
+            if (marking) return marking
+        }
+        if (is("list.review") && root.reviewable(root.currentIndex)) return () => root.review()
+        if (is("list.clear"))
+            return pane.trimmed ? () => pane.clearTrim() : filterField.text !== "" ? () => { filterField.text = "" }
+                : root.pickedCount > 1 ? () => folderModel.pick(root.currentIndex) : null
+        // Before / after is the preview's even from here: a file just picked is the moment to compare.
+        if (is("preview.compare")) return null
+        // Typing narrows the list.
+        let typed = event.text
+        if (typed.length === 1 && typed > " ") return () => { filterField.forceActiveFocus(); filterField.text += typed }
+        return null
+    }
+    Keys.onShortcutOverride: (event) => event.accepted = root.keyAction(event) !== null
+
+    // Worked from the keyboard, the current row wears the focus mark.
+    readonly property bool showsFocus: root.activeFocus && Studio.ModifierWatcher.keyboardNavigating
+    Keys.onPressed: (event) => {
+        let action = root.keyAction(event)
+        if (!action) return
+        action()
+        event.accepted = true
+    }
+
+    Studio.FolderMediaModel {
+        id: folderModel
+        folder: root.currentFolder
+        filter: filterField.text
+        // Photo work browses photos, and the looks to grade them with.
+        kinds: root.photoMode ? ["image", "raw", "lut"] : []
+        manager: root.manager
+        onFolderChanged: root.currentIndex = -1
+        // Rows come and go around the picked file: it keeps its place in the
+        // selection, or leaves it when it is no longer listed.
+        onCountChanged: if (root.pickedUrl !== "") root.currentIndex = folderModel.indexOfUrl(root.pickedUrl)
+        // Or moves, sorted by a rating just given.
+        onRowsMoved: if (root.pickedUrl !== "") root.currentIndex = folderModel.indexOfUrl(root.pickedUrl)
+        // The rows that stay are kept rather than rebuilt, so a new filter or
+        // order has to take the view back to its first results itself.
+        onFilterChanged: Qt.callLater(view.positionViewAtBeginning)
+        onSortByChanged: Qt.callLater(view.positionViewAtBeginning)
+    }
+
+    Studio.MediaDrop { id: mediaDrop; manager: root.manager }
+
+    Studio.ReviewView {
+        id: reviewView
+        panel: root
+        manager: root.manager
+    }
+    readonly property alias reviewer: reviewView
+    // The file menu, once it has been opened (made then).
+    readonly property var fileMenu: fileMenuLoader.item
+    readonly property alias othersFileDialog: othersFileDialog
+
+    FolderDialog {
+        id: folderDialog
+        currentFolder: root.currentFolder
+        onAccepted: root.enter(selectedFolder)
+    }
+
+    Studio.MenuLoader {
+        id: panelMenuLoader
+        sourceComponent: Menu {
+            id: panelMenu
+            MenuItem { text: i18n("Choose Folder…"); icon.name: "document-open-folder"; onTriggered: folderDialog.open() }
+            MenuItem { text: i18n("Go Up"); icon.name: "go-up"; onTriggered: root.goUp() }
+            MenuSeparator {}
+            Studio.MediaSortMenu { model: folderModel; keys: ["name", "date", "size", "length", "kind", "rating"] }
+            Studio.MarkFilterMenu { model: folderModel }
+            MenuSeparator {}
+            MenuItem { text: i18n("Open in File Manager"); icon.name: "system-file-manager"; onTriggered: Qt.openUrlExternally(root.currentFolder) }
+        }
+    }
+
+    Studio.MenuLoader {
+        id: fileMenuLoader
+        sourceComponent: Menu {
+            id: fileMenu
+            // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+            Component.onCompleted: contentItem.keyNavigationEnabled = false
+            property int index: -1
+            // How many files its additions take: every one picked, when it is one of them.
+            // How many files its Add takes, as it opens.
+            property int taking: 1
+            // A file an effect reads goes on the clips selected, as many as there are.
+            property bool worn: false
+            property int wearers: 0
+            // The file's own, which the Rating, Label and flag items check.
+            property int rating: 0
+            property string label: ""
+            property bool flagged: false
+            // Whether the project reads any of the files the menu acts on, from
+            // how many clips, and what it can do with them.
+            property bool inProject: false
+            property int used: 0
+            property int clips: 0
+            property var effectsToCopy: []
+            // Whether the clip wears an effect, not only its placement on the page.
+            property bool hasEffects: false
+            property bool pastable: false
+            // The clips Render N Clips writes, each to a file of its own.
+            property var renderable: []
+            // The photo document's Export, which saves the photos with its edit, when they are photos it can read.
+            property var photoExport: null
+            // How many of the files it takes have a picture to turn.
+            property int turnable: 0
+            // The numbered run of pictures the file starts, which Add as Image Sequence plays (MediaLibrary.sequenceOf).
+            property var sequence: ({})
+            MenuItem {
+                text: fileMenu.worn ? i18np("Add to Selected Clip", "Add to %1 Selected Clips", Math.max(1, fileMenu.wearers))
+                    : fileMenu.taking > 1 ? i18np("Add %1 File to Project", "Add %1 Files to Project", fileMenu.taking) : i18n("Add to Project")
+                icon.name: "list-add"
+                enabled: !fileMenu.worn || fileMenu.wearers > 0
+                onTriggered: root.addFile(fileMenu.index)
+            }
+            MenuItem {
+                visible: fileMenu.index >= 0 && Studio.SvgImport.isSvgFile(String(folderModel.get(fileMenu.index, "url")))
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18n("Add as Image")
+                icon.name: "image-x-generic"
+                onTriggered: root.addFile(fileMenu.index, "", true)
+            }
+            MenuItem {
+                visible: (fileMenu.sequence.frames ?? 0) > 1
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18np("Add as Image Sequence (%1 Frame)", "Add as Image Sequence (%1 Frames)", fileMenu.sequence.frames ?? 0)
+                icon.name: "video-x-generic"
+                onTriggered: mediaDrop.addAll([{ file: folderModel.get(fileMenu.index, "url"), type: "Video", trim: null }])
+            }
+            MenuItem {
+                visible: !!root.lanes && root.lanes.takesFiles && !fileMenu.worn
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18n("Insert at Playhead")
+                icon.name: "kdenlive-insert-rect"
+                onTriggered: root.addFile(fileMenu.index, "insert")
+            }
+            MenuItem {
+                visible: !!root.lanes && root.lanes.takesFiles && !fileMenu.worn
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18n("Overwrite at Playhead")
+                icon.name: "edit-paste"
+                onTriggered: root.addFile(fileMenu.index, "overwrite")
+            }
+
+            MenuSeparator { visible: fileMenu.inProject; height: visible ? implicitHeight : 0 }
+            MenuItem {
+                objectName: "selectInProject"
+                visible: fileMenu.inProject
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18np("Select Its Clip", "Select %1 Clips", fileMenu.clips)
+                icon.name: "edit-select"
+                onTriggered: root.manager.selectNodes(root.clipsOf(fileMenu.index))
+            }
+            MenuItem {
+                objectName: "copyClipEffects"
+                visible: fileMenu.inProject && fileMenu.clips === 1
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18n("Copy Its Effects")
+                icon.name: "edit-copy"
+                enabled: fileMenu.hasEffects
+                onTriggered: root.manager.clipboard.copyEffects(fileMenu.effectsToCopy)
+            }
+            MenuItem {
+                objectName: "pasteClipEffects"
+                visible: fileMenu.inProject
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18np("Paste Effects onto Its Clip", "Paste Effects onto %1 Clips", fileMenu.clips)
+                icon.name: "edit-paste"
+                enabled: fileMenu.pastable
+                onTriggered: root.pasteEffectsAt(fileMenu.index)
+            }
+            MenuItem {
+                objectName: "renderClips"
+                visible: fileMenu.renderable.length > 0
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18np("Render Its Clip", "Render %1 Clips", fileMenu.renderable.length)
+                icon.name: "media-playback-start"
+                onTriggered: root.renderClipsAt(fileMenu.index)
+                ToolTip.text: i18n("Each to a file of its own, named after the file it plays, in the Render node's format and folder.")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            MenuItem {
+                objectName: "saveWithEdit"
+                visible: !!fileMenu.photoExport
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: fileMenu.taking > 1 ? i18np("Save %1 Photo with This Edit", "Save %1 Photos with This Edit", fileMenu.taking) : i18n("Save with This Edit")
+                icon.name: "document-save-all"
+                enabled: !fileMenu.photoExport?.savingOthers
+                onTriggered: root.saveWithEdit(fileMenu.index)
+                ToolTip.text: i18n("Each saved beside the Export's file, under its own name, as the photo open is edited. The project keeps its own photo.")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            MenuItem {
+                objectName: "removeFromProject"
+                visible: fileMenu.inProject
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: fileMenu.used > 1 ? i18np("Remove %1 File from Project", "Remove %1 Files from Project", fileMenu.used) : i18n("Remove from Project")
+                icon.name: "list-remove"
+                onTriggered: root.removeFromProject(fileMenu.index)
+            }
+            MenuSeparator {}
+
+            Menu {
+                id: rateMenu
+                title: fileMenu.taking > 1 ? i18np("Rate %1 File", "Rate %1 Files", fileMenu.taking) : i18n("Rate")
+                icon.name: "rating"
+                readonly property ButtonGroup group: ButtonGroup {}
+                Repeater {
+                    model: [
+                        { rating: 0, text: i18n("No Stars") }, { rating: 1, text: i18n("1 Star") }, { rating: 2, text: i18n("2 Stars") },
+                        { rating: 3, text: i18n("3 Stars") }, { rating: 4, text: i18n("4 Stars") }, { rating: 5, text: i18n("5 Stars") },
+                        { rating: -1, text: i18n("Rejected") }
+                    ]
+                    delegate: MenuItem {
+                        id: rateItem
+                        required property var modelData
+                        text: modelData.text
+                        checkable: true
+                        ButtonGroup.group: rateMenu.group
+                        // Set as the menu opens: a click checking an item ends any binding.
+                        Connections {
+                            target: fileMenu
+                            function onAboutToShow() { rateItem.checked = fileMenu.rating === rateItem.modelData.rating }
+                        }
+                        onTriggered: root.rateAt(fileMenu.index, rateItem.modelData.rating)
+                    }
+                }
+            }
+            Menu {
+                id: labelMenu
+                title: fileMenu.taking > 1 ? i18np("Label %1 File", "Label %1 Files", fileMenu.taking) : i18n("Label")
+                icon.name: "tag"
+                readonly property ButtonGroup group: ButtonGroup {}
+                Repeater {
+                    model: [{ key: "", text: i18n("No Label"), color: "transparent" }].concat(Studio.MarkLabels.all)
+                    delegate: MenuItem {
+                        id: labelItem
+                        required property var modelData
+                        text: modelData.text
+                        icon.name: modelData.key === "" ? "tag-delete" : "tag"
+                        icon.color: modelData.color
+                        checkable: true
+                        ButtonGroup.group: labelMenu.group
+                        Connections {
+                            target: fileMenu
+                            function onAboutToShow() { labelItem.checked = fileMenu.label === labelItem.modelData.key }
+                        }
+                        onTriggered: root.markAt(fileMenu.index, { label: labelItem.modelData.key })
+                    }
+                }
+            }
+            MenuItem {
+                objectName: "pickItem"
+                text: i18n("Pick")
+                icon.name: "flag"
+                checkable: true
+                checked: fileMenu.flagged
+                onTriggered: root.markAt(fileMenu.index, { flagged: !fileMenu.flagged })
+            }
+            MenuItem {
+                text: i18n("Reject")
+                icon.name: "dialog-cancel"
+                checkable: true
+                checked: fileMenu.rating < 0
+                onTriggered: root.markAt(fileMenu.index, fileMenu.rating < 0 ? { unreject: true } : { rating: -1 })
+            }
+            MenuItem {
+                text: i18n("Review…")
+                icon.name: "view-preview"
+                visible: !fileMenu.worn
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                onTriggered: { root.select(fileMenu.index); root.review() }
+            }
+            component TurnItem: Studio.KeyMenuItem {
+                required property int degrees
+                visible: fileMenu.turnable > 0
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                onTriggered: root.turnAt(fileMenu.index, degrees)
+            }
+            TurnItem {
+                objectName: "turnLeftItem"
+                degrees: -90
+                text: fileMenu.turnable > 1 ? i18np("Rotate %1 File Left", "Rotate %1 Files Left", fileMenu.turnable) : i18n("Rotate Left")
+                icon.name: "object-rotate-left"
+                keyAction: "list.turnLeft"
+            }
+            TurnItem {
+                objectName: "turnRightItem"
+                degrees: 90
+                text: fileMenu.turnable > 1 ? i18np("Rotate %1 File Right", "Rotate %1 Files Right", fileMenu.turnable) : i18n("Rotate Right")
+                icon.name: "object-rotate-right"
+                keyAction: "list.turnRight"
+            }
+            TurnItem {
+                objectName: "flipItem"
+                degrees: 0
+                text: fileMenu.turnable > 1 ? i18np("Flip %1 File", "Flip %1 Files", fileMenu.turnable) : i18nc("@action:inmenu mirror the picture left to right", "Flip")
+                icon.name: "object-flip-horizontal"
+                keyAction: "list.flip"
+            }
+            MenuSeparator {}
+            MenuItem { text: i18n("Open with Default Application"); icon.name: "document-open"; onTriggered: Qt.openUrlExternally(folderModel.get(fileMenu.index, "url")) }
+            MenuItem { text: i18n("Open Folder in File Manager"); icon.name: "system-file-manager"; onTriggered: Qt.openUrlExternally(root.currentFolder) }
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: Kirigami.Theme.backgroundColor
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        Studio.PanelHeader {
+            leading: Studio.FileCrumbs {
+                folder: root.currentFolder
+                onFolderRequested: (url) => root.enter(url)
+            }
+            ToolButton {
+                objectName: "viewModeButton"
+                icon.name: root.gridMode ? "view-list-icons" : "view-list-details"
+                display: AbstractButton.IconOnly
+                text: root.gridMode ? i18n("Show as List") : i18n("Show as Grid")
+                onClicked: root.viewMode = root.gridMode ? "list" : "grid"
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: text
+            }
+            ToolButton {
+                objectName: "reviewButton"
+                icon.name: "view-preview"
+                display: AbstractButton.IconOnly
+                text: i18n("Review")
+                enabled: root.fileCount > 0
+                onClicked: root.review()
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: Studio.Keymap.tip(i18n("Review the files one by one, large, to rate, label and pick them"), "list.review")
+            }
+            ToolButton {
+                icon.name: "overflow-menu"
+                display: AbstractButton.IconOnly
+                text: i18n("More")
+                down: (!!panelMenuLoader.item && panelMenuLoader.item.visible)
+                onClicked: panelMenuLoader.load().popup(this, 0, height)
+                ToolTip.visible: hovered && !(panelMenuLoader.item && panelMenuLoader.item.visible)
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18n("Folder, sorting")
+            }
+        }
+
+        RowLayout {
+            id: filterRow
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing * 2
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing * 1.5
+
+            Kirigami.SearchField {
+                id: filterField
+                objectName: "filesFilter"
+                Layout.fillWidth: true
+                placeholderText: root.photoMode ? i18n("Filter") : i18n("Filter files")
+                Keys.onDownPressed: { root.focusList(); if (root.currentIndex < 0) root.select(0) }
+                Keys.onReturnPressed: { root.focusList(); if (root.currentIndex < 0) root.select(0) }
+            }
+
+            // Photos are culled by when they were taken; everything else sorts from the menu, as photos
+            // do too in a panel too narrow for both this and a filter that can be typed in.
+            ComboBox {
+                objectName: "photoSortBox"
+                visible: root.photoMode && filterRow.width >= Kirigami.Units.gridUnit * 13
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 4.4
+                model: [
+                    { key: "date", text: i18n("Date") }, { key: "name", text: i18n("Name") },
+                    { key: "rating", text: i18n("Rating") }, { key: "size", text: i18n("Size") }, { key: "kind", text: i18n("Type") }
+                ]
+                textRole: "text"
+                valueRole: "key"
+                currentIndex: Math.max(0, model.findIndex(m => m.key === folderModel.sortBy))
+                onActivated: folderModel.sortBy = currentValue
+            }
+
+            // Culling: the files shown by their rating, flag and label.
+            ToolButton {
+                id: ratingFilterButton
+                objectName: "ratingFilterButton"
+                icon.name: folderModel.ratingFilter === "rejected" ? "dialog-cancel" : folderModel.ratingFilter !== "" ? "rating"
+                    : folderModel.flaggedOnly ? "flag" : folderModel.labelFilter.length > 0 ? "tag" : "rating-unrated"
+                display: AbstractButton.IconOnly
+                text: i18n("Show by Mark")
+                checked: folderModel.markFiltered
+                down: !!ratingFilterMenu.item && ratingFilterMenu.item.visible
+                onClicked: ratingFilterMenu.load().popup(this, 0, height)
+                ToolTip.visible: hovered && !(ratingFilterMenu.item && ratingFilterMenu.item.visible)
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: folderModel.markFiltered && ratingFilterMenu.item ? ratingFilterMenu.item.summary : text
+                // Made with a filter, which the tip says in the menu's words, or when asked for.
+                Studio.MenuLoader {
+                    id: ratingFilterMenu
+                    active: folderModel.markFiltered
+                    sourceComponent: Studio.MarkFilterMenu { model: folderModel }
+                }
+            }
+        }
+
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            GridView {
+                id: view
+                objectName: "filesGrid"
+                anchors.fill: parent
+                anchors.leftMargin: root.gridMode ? Kirigami.Units.smallSpacing * 2 - tileInset : Kirigami.Units.smallSpacing / 2
+                // Clear of the scroll bar, which would otherwise lie over the tiles' edges and the lengths.
+                anchors.rightMargin: anchors.leftMargin + scrollRoom
+                // The scroll bar's width while it shows; a step behind, as the bar sizes itself by the view.
+                property real scrollRoom: 0
+                Binding on scrollRoom { value: filesScroll.visible ? filesScroll.width : 0; delayed: true }
+                topMargin: Kirigami.Units.smallSpacing * 1.5 - tileInset
+                bottomMargin: Kirigami.Units.smallSpacing
+                clip: true
+                model: folderModel
+                focus: true
+                keyNavigationEnabled: false
+                // Tab lands on the files themselves, the first one picked if none was.
+                activeFocusOnTab: true
+                onActiveFocusChanged: if (activeFocus && Studio.ModifierWatcher.keyboardNavigating && root.currentIndex < 0 && root.fileCount + root.folderCount > 0) root.select(0)
+                Accessible.role: Accessible.List
+                Accessible.name: i18n("Files")
+                boundsBehavior: Flickable.StopAtBounds
+                // The preview opening under a pick shortens the list: the picked file stays in sight.
+                onHeightChanged: if (root.fileSelected) Qt.callLater(() => view.positionViewAtIndex(root.currentIndex, GridView.Contain))
+
+                readonly property real tileInset: root.photoMode ? 3 : 4
+                cellWidth: root.gridMode ? Math.floor(width / root.columns) : width
+                cellHeight: !root.gridMode ? 30 : root.photoMode ? cellWidth + Kirigami.Units.gridUnit : Math.round((cellWidth - tileInset * 2 - 8) * 0.595) + 27 + tileInset * 2
+
+                Kirigami.WheelHandler { target: view }
+                // In the margin beside the tiles rather than over them.
+                ScrollBar.vertical: ScrollBar {
+                    id: filesScroll
+                    parent: view.parent
+                    anchors.top: view.top
+                    anchors.bottom: view.bottom
+                    anchors.right: parent.right
+                }
+
+                // Behind the tiles: a click on nothing picks nothing, a right-click asks about the folder.
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onTapped: (point, button) => {
+                        root.focusList()
+                        if (button === Qt.RightButton) panelMenuLoader.load().popup()
+                        else root.select(-1)
+                    }
+                }
+
+                delegate: Loader {
+                    id: cell
+                    required property int index
+                    required property var model
+                    width: view.cellWidth
+                    height: view.cellHeight
+                    sourceComponent: root.gridMode ? tileComponent : rowComponent
+
+                    Component {
+                        id: tileComponent
+                        Studio.FileTile {
+                            panel: root
+                            index: cell.index
+                            name: cell.model.name
+                            url: cell.model.url
+                            kind: cell.model.kind
+                            tag: cell.model.tag
+                            duration: cell.model.duration
+                            thumbnail: cell.model.thumbnail
+                            used: cell.model.used
+                            picked: cell.model.picked
+                            rating: cell.model.rating
+                            label: cell.model.label
+                            flagged: cell.model.flagged
+                            readError: cell.model.readError
+                            photo: root.photoMode
+                            inset: view.tileInset
+                        }
+                    }
+                    Component {
+                        id: rowComponent
+                        Studio.FileRow {
+                            panel: root
+                            index: cell.index
+                            name: cell.model.name
+                            kind: cell.model.kind
+                            duration: cell.model.duration
+                            thumbnail: cell.model.thumbnail
+                            used: cell.model.used
+                            picked: cell.model.picked
+                            rating: cell.model.rating
+                            label: cell.model.label
+                            flagged: cell.model.flagged
+                            readError: cell.model.readError
+                        }
+                    }
+                }
+
+                // A folder's new contents rise in, rather than blinking on.
+                populate: Transition {
+                    NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                    NumberAnimation { property: "y"; from: ViewTransition.destination.y + Kirigami.Units.smallSpacing * 2; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                }
+
+                footer: Column {
+                    width: view.width
+                    topPadding: root.fileCount > 0 ? Kirigami.Units.smallSpacing : 0
+                    Repeater {
+                        model: folderModel.subfolders
+                        delegate: Studio.FolderRow {
+                            panel: root
+                            width: view.width
+                        }
+                    }
+                }
+            }
+
+            Kirigami.PlaceholderMessage {
+                id: emptyMessage
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.largeSpacing * 4
+                visible: root.fileCount === 0 && root.folderCount === 0
+                icon.name: filterField.text !== "" ? "edit-find" : rated ? "rating" : "folder-open"
+                // Everything here is hidden by the rating asked for.
+                readonly property bool rated: folderModel.exists && folderModel.readable && filterField.text === "" && folderModel.markFiltered
+                text: !folderModel.exists ? i18nc("%1 a folder's name", "There is no “%1” folder", decodeURIComponent(String(root.currentFolder).replace(/\/+$/, "").split("/").pop()))
+                    : !folderModel.readable ? i18n("This folder cannot be read")
+                    : filterField.text !== "" ? i18n("Nothing matches “%1”", filterField.text)
+                    : rated ? (folderModel.ratingFilter === "rejected" && !folderModel.flaggedOnly && folderModel.labelFilter.length === 0 ? i18n("Nothing here was rejected")
+                        : i18n("Nothing here is marked like that"))
+                    : i18n("No media here")
+                helpfulAction: Kirigami.Action {
+                    icon.name: emptyMessage.rated ? "view-visible" : "document-open-folder"
+                    text: emptyMessage.rated ? i18n("Show All Files") : i18n("Choose Folder…")
+                    onTriggered: emptyMessage.rated ? folderModel.clearMarkFilters() : folderDialog.open()
+                }
+            }
+        }
+
+
+        // Slides open under the list when a file is picked.
+        Item {
+            id: paneSlot
+            Layout.fillWidth: true
+            readonly property bool open: root.fileSelected && !root.photoMode && !root.readByEffect(root.currentIndex)
+            Layout.preferredHeight: open ? pane.implicitHeight + 1 : 0
+            clip: true
+            Behavior on Layout.preferredHeight { enabled: !pane.resizing; NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+            // The file it opened for stays in sight above it.
+            onHeightChanged: if (root.fileSelected) view.positionViewAtIndex(root.currentIndex, GridView.Contain)
+
+            Kirigami.Separator { anchors.left: parent.left; anchors.right: parent.right; opacity: 0.6 }
+
+            Studio.MediaPreviewPane {
+                id: pane
+                y: 1
+                width: parent.width
+                height: implicitHeight
+                manager: root.manager
+                active: paneSlot.open && root.visible && !reviewView.visible
+                panelHeight: root.height
+                source: root.currentUrl
+                kind: root.currentKind
+            }
+        }
+    }
+}

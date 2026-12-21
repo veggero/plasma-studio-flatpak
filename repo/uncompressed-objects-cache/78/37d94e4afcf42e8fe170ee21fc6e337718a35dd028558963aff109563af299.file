@@ -1,0 +1,209 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// A still of what one node draws, at that node's aspect ratio, kept up to date
+// without ever going live.
+Item {
+    id: root
+
+    required property var sourceItem
+    required property var manager
+    // Drawn live rather than as stills: a scope pinned beside the chain
+    // follows whatever changes what it measures, a raw developing included.
+    property bool follows: false
+    // Pixels of still per pixel of this item, for an owner that scales it.
+    property real textureScale: 1
+    // A scope is a measurement drawn for the screen, so it is drawn at the screen's own pixels.
+    readonly property real pixels: root.textureScale * (root.sourceIsScope ? Screen.devicePixelRatio : 1)
+
+    // A scope draws a measurement rather than a picture, and a measurement is
+    // worth nothing frozen: while what it measures is moving, its card takes a
+    // fresh still ten times a second. Only a scope, and only while something
+    // arrives - one live preview per node would make every video decode every
+    // frame the Nodes tab is open.
+    readonly property bool sourceIsScope: !!root.sourceItem
+        && Studio.JSDocParser.typeDerivesFrom(Studio.JSDocParser.getComponentName(root.sourceItem), "Scope")
+    readonly property var scopeTarget: root.sourceIsScope ? root.sourceItem.target : null
+    readonly property var scopeMeter: root.sourceIsScope && root.sourceItem.meter !== undefined ? root.sourceItem.meter : null
+    readonly property bool measuringNow: root.sourceIsScope
+        && ((!!root.scopeTarget && root.scopeTarget.playing === true)
+            || (!!root.scopeMeter && root.scopeMeter.receiving === true))
+
+    // Ten stills a second while it measures, and the node held rendered for
+    // the whole of it rather than begun and ended around every one.
+    Timer {
+        interval: 100
+        repeat: true
+        running: root.visible && root.measuringNow
+        onTriggered: preview.scheduleUpdate()
+    }
+
+    // What the card grabs: what the node hands on, which a bypassed effect
+    // takes from its source untouched, while the node itself draws nothing.
+    readonly property Item drawn: root.sourceItem ? (root.sourceItem.outputSource || root.sourceItem) : null
+
+    // Whether this node has a picture of its own to show at all.
+    readonly property bool hasPicture: sourceItem && (sourceItem.width || sourceItem.height)
+                                       && sourceItem.renderSource === sourceItem
+
+    visible: hasPicture
+    // implicitHeight too, so this works both in a plain Column and in a layout.
+    implicitHeight: visible ? width / ((sourceItem.implicitWidth || sourceItem.width || 1)
+                                       / (sourceItem.implicitHeight || sourceItem.height || 1)) : 0
+    height: implicitHeight
+
+    // How many more stills to take: what a node draws can be a stack of
+    // textures that only refresh while something renders the node. Four lands
+    // the last still past TextureHelper's 180ms settle.
+    property int refreshing: 0
+    function refresh() {
+        root.refreshing = 4
+        patience.restart()
+    }
+
+    // Footage drawn for a still may not have its picture yet - a file still
+    // opening, a seek still decoding. The node is drawn on for a while as
+    // long as some picture is on its way, and the still is taken again when
+    // one this node is made of lands.
+    Timer { id: patience; interval: 5000 }
+    Connections {
+        target: Studio.PendingFrames
+        function onLanded(element) {
+            if (root.visible && root.sourceItem && !root.sourceItem.playing && preview.renders(element)) root.refresh()
+        }
+    }
+    // Hidden, the card lets go of its node (see `preview`), so shown again
+    // it takes a fresh still.
+    onVisibleChanged: if (visible) refresh()
+    // A new size leaves the texture empty.
+    onTextureScaleChanged: if (visible) refresh()
+
+    // A meter redrawn when its levels move, playing or paused.
+    Connections {
+        target: root.scopeMeter
+        ignoreUnknownSignals: true
+        // Later, not inside the change: a still seeks what the meter follows.
+        function onLevelsChanged() { if (root.visible) Qt.callLater(root.refresh) }
+    }
+
+    // While a still is being taken the whole node has to be rendered by
+    // something, which is what the manager's hidden preview does when told.
+    readonly property bool takingStill: (root.refreshing > 0 || root.measuringNow || root.follows
+                                         || (patience.running && Studio.PendingFrames.count > 0)) && root.visible
+    onTakingStillChanged: {
+        if (!root.manager) return
+        if (root.takingStill) root.manager.beginStill()
+        else root.manager.endStill()
+    }
+    Component.onDestruction: {
+        if (root.takingStill && root.manager) root.manager.endStill()
+        // A request lets go of its element only when told to: a card gone
+        // would leave its lane drawn whole for good.
+        laneDemand.target = null
+    }
+
+    // A scope asked to draw its face at the card's size, rather than scaled up from its own.
+    Studio.RenderDemand {
+        target: root.sourceIsScope && root.visible ? root.sourceItem : null
+        size: Qt.size(Math.ceil(root.width * root.pixels), Math.ceil(root.height * root.pixels))
+    }
+
+    // A pass-through group, a timeline lane's say, is drawn by the page it is
+    // in, as its clips; it has a picture of its own only while one is asked of it.
+    Studio.RenderDemand {
+        id: laneDemand
+        target: root.visible && !!root.drawn && root.drawn.passThrough === true ? root.drawn : null
+        size: Qt.size(Math.ceil(root.width * root.pixels), Math.ceil(root.height * root.pixels))
+    }
+
+    // A hair above transparent, as Qt culls a fully transparent item and a
+    // culled source stops rendering its texture.
+    Loader {
+        anchors.fill: parent
+        active: root.takingStill
+        sourceComponent: ShaderEffectSource {
+            sourceItem: root.drawn
+            opacity: 0.001
+            textureSize: Qt.size(Math.max(1, Math.ceil(width)), Math.max(1, Math.ceil(height)))
+        }
+    }
+
+    // One still per interval at most: a slider drag writes on every frame.
+    Timer {
+        interval: 50
+        repeat: true
+        running: root.refreshing > 0 && root.visible
+        onTriggered: { preview.scheduleUpdate(); --root.refreshing }
+    }
+
+    // Live only when it follows: one live preview per node forces every
+    // video to decode every frame the Nodes tab is open. And sourced only
+    // while the card can be seen: a source is pulled into the window, where
+    // every video in it is synchronized - and so opens its decoder - whether
+    // or not anything draws it; the Nodes view kept out of sight held a
+    // decoder open for every clip of the document.
+    ShaderEffectSource {
+        id: preview
+        objectName: "cardPreview"
+        sourceItem: root.visible ? root.drawn : null
+        anchors.fill: parent
+
+        // Card-sized, never empty: an empty textureSize grabs at the node's own size.
+        textureSize: Qt.size(Math.max(1, Math.ceil(width * root.pixels)), Math.max(1, Math.ceil(height * root.pixels)))
+
+        live: root.follows
+        Component.onCompleted: { scheduleUpdate(); root.refresh() }
+
+        Connections {
+            target: preview.sourceItem
+            ignoreUnknownSignals: true
+            function onWidthChanged() { root.refresh() }
+            function onHeightChanged() { root.refresh() }
+            function onTimestampChanged() {
+                if (preview.sourceItem && !preview.sourceItem.playing) root.refresh()
+            }
+        }
+
+        // The nodes whose output this shows: itself and whatever feeds it up
+        // the single-target chain.
+        readonly property var renderChain: [...renderLinks.nodes]
+        Studio.NodeChain {
+            id: renderLinks
+            manager: root.manager
+            node: root.sourceItem
+        }
+        // Wiring writes no param, yet what feeds the node - its source, what
+        // a group holds - is what it draws.
+        Studio.NodeUpstream {
+            manager: root.manager
+            node: root.sourceItem
+            onNodesChanged: if (root.visible) root.refresh()
+        }
+
+        // Whether this node's picture is made out of `node`: through the chain,
+        // or upward through the `parents` helpers of every rendered item.
+        function renders(node) {
+            if (preview.renderChain.includes(node)) return true
+            let seen = [node]
+            for (let i = 0; i < seen.length && seen.length < 256; ++i) {
+                if (seen[i] === preview.sourceItem) return true
+                let rs = seen[i] ? seen[i].renderSource : null
+                let up = rs ? rs.parents : null
+                for (let j = 0; up && j < up.length; ++j) {
+                    let consumer = up[j].rootItem
+                    if (consumer && !seen.includes(consumer)) seen.push(consumer)
+                }
+            }
+            return false
+        }
+
+        Connections {
+            target: root.manager
+            function onNodeParamsChanged(node) { if (preview.renders(node)) root.refresh() }
+        }
+    }
+}

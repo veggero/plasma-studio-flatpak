@@ -1,0 +1,102 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Blur
+ * @description Softens the picture with a Gaussian blur.
+ * @keywords gaussian soften defocus smooth
+ * @typedef {Effect} Blur
+ * @category Graphical Effects
+ * @icon blur
+ * @group Blur
+ * @groupicon blur
+ * @weight 100
+ * @param {slider<0,200>} radius - Radius
+ * @param {bool} repeatEdges - Repeat edges
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    property real radius: 10
+
+    // Whether the border pixels are repeated outwards, keeping the element's
+    // own edges solid, rather than the blur fading out past them: a picture's
+    // edges (footage, a photo, a pattern, a page) stay solid, while what is
+    // drawn on nothing - shapes, text, a group of them - goes soft all round,
+    // as a blur does in any drawing program.
+    property bool repeatEdges: !root.drawnOnly(root.target)
+
+    // Whether `node` is only shapes and text, through what wraps it and in
+    // all a group holds.
+    function drawnOnly(node) {
+        for (let n = node, depth = 0; n && depth < 64; ++depth) {
+            const type = JSDocParser.getComponentName(n)
+            // A pattern fills its box as a picture does.
+            if (JSDocParser.typeDerivesFrom(type, "TexturePattern")) return false
+            if (JSDocParser.typeDerivesFrom(type, "Path")) return true
+            if (JSDocParser.typeDerivesFrom(type, "Canvas")) return false
+            if (n.targets !== undefined) {
+                const held = Array.from(n.targets).filter(t => !!t)
+                return held.length > 0 && held.every(t => root.drawnOnly(t))
+            }
+            n = n.target ?? null
+        }
+        return false
+    }
+
+    // Every visible pixel needs its neighbors, even when the output is cropped.
+    // Repeating the element's edges only prevents its output bounds growing;
+    // bypassed, there is no blur to grow them for.
+    sourcePadding: Math.max(0, Math.ceil(radius))
+    property real padding: repeatEdges || bypassed ? 0 : sourcePadding
+
+    x: (target ? target.x : 0) - padding
+    y: (target ? target.y : 0) - padding
+    width: (target ? target.width : 0) + padding * 2
+    height: (target ? target.height : 0) + padding * 2
+
+    // How far the blur reaches on each axis, in texels of the source.
+    readonly property size sourceSize: root.source.textureSize
+    readonly property vector2d reach: Qt.vector2d(radius * texelSize.x * sourceSize.width,
+                                                  radius * texelSize.y * sourceSize.height)
+    // The element's own box in the source, to the middle of its edge texels:
+    // a blur repeating its edges reads nothing past them.
+    readonly property vector4d edgeBounds: {
+        const half = Qt.vector2d(0.5 / Math.max(1, sourceSize.width), 0.5 / Math.max(1, sourceSize.height))
+        return repeatEdges ? Qt.vector4d(-srcRect.x / srcRect.z + half.x, -srcRect.y / srcRect.w + half.y,
+                                         (1 - srcRect.x) / srcRect.z - half.x, (1 - srcRect.y) / srcRect.w - half.y)
+                           : Qt.vector4d(-1e9, -1e9, 1e9, 1e9)
+    }
+
+    // How many of the levels below are blurred: Linear and Radial Blur blur
+    // less in places, reading between levels each half as wide as the one
+    // before; Blur itself has only the first.
+    property int levels: 1
+
+    component Level: BlurPasses {
+        required property int level
+        source: root.source
+        sourceSize: root.sourceSize
+        reach: root.reach.times(1 / (1 << level))
+        bounds: root.edgeBounds
+        format: root.bitDepth > 16 ? ShaderEffectSource.RGBA32F : ShaderEffectSource.RGBA16F
+        wanted: level < root.levels && !root.bypassed && root.drawsTarget
+    }
+    Level { id: level0; level: 0 }
+    Level { id: level1; level: 1 }
+    Level { id: level2; level: 2 }
+    Level { id: level3; level: 3 }
+    Level { id: level4; level: 4 }
+    Level { id: level5; level: 5 }
+    readonly property var blurred: level0.output
+    readonly property var blurred1: level1.output
+    readonly property var blurred2: level2.output
+    readonly property var blurred3: level3.output
+    readonly property var blurred4: level4.output
+    readonly property var blurred5: level5.output
+
+    fragmentShader: "qrc:/shaders/blur.frag.qsb"
+}

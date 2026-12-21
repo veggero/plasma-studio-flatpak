@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Cylinder
+ * @description A round column standing on end in a 3D scene.
+ * @keywords tube pipe column primitive
+ * @typedef {Shape3D} Cylinder3D
+ * @category 3D
+ * @icon draw-rectangle-rounded
+ * @group Shape
+ * @weight 68
+ */
+import Studio as Studio
+
+Studio.Shape3D {
+    geometry: Studio.RoundGeometry { kind: "Cylinder" }
+}

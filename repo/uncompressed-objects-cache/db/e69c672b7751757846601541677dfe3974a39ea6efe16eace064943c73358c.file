@@ -1,0 +1,128 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// A compressor's transfer curve: level in across, level out up, over a range
+// reaching a dozen dB under the threshold. The threshold line drags sideways;
+// the curve above it drags up and down for the ratio.
+Rectangle {
+    id: graph
+
+    property real threshold: -12
+    property real ratio: 4
+    // The detector's level; below the range it is not drawn.
+    property real inputDb: -144
+    property bool live: false
+    property var manager
+    signal thresholdDragged(real db)
+    signal ratioDragged(real ratio)
+
+    // Frozen while dragging, so the axis does not move under the pointer.
+    property real frozenFloor: -40
+    readonly property real floorDb: dragArea.pressed ? frozenFloor : Math.min(-40, Math.floor((graph.threshold - 12) / 10) * 10)
+    function xOf(db) { return (db - graph.floorDb) / -graph.floorDb * graph.width }
+    function yOf(db) { return graph.height - (db - graph.floorDb) / -graph.floorDb * graph.height }
+    function dbAtX(x) { return graph.floorDb + x / graph.width * -graph.floorDb }
+    function dbAtY(y) { return graph.floorDb + (graph.height - y) / graph.height * -graph.floorDb }
+
+    radius: Kirigami.Units.cornerRadius
+    color: "#16181b"
+    clip: true
+
+    Shape {
+        anchors.fill: parent
+        preferredRendererType: Shape.CurveRenderer
+
+        ShapePath {
+            strokeColor: Qt.rgba(1, 1, 1, 0.12)
+            strokeWidth: 1
+            strokeStyle: ShapePath.DashLine
+            dashPattern: [3, 3]
+            fillColor: "transparent"
+            startX: 0; startY: graph.height
+            PathLine { x: graph.width; y: 0 }
+        }
+        ShapePath {
+            strokeColor: Qt.rgba(246 / 255, 116 / 255, 0, 0.5)
+            strokeWidth: 1
+            strokeStyle: ShapePath.DashLine
+            dashPattern: [2, 3]
+            fillColor: "transparent"
+            startX: Math.round(graph.xOf(graph.threshold)) + 0.5; startY: 0
+            PathLine { x: Math.round(graph.xOf(graph.threshold)) + 0.5; y: graph.height }
+        }
+        ShapePath {
+            strokeColor: Kirigami.Theme.highlightColor
+            strokeWidth: 2
+            fillColor: "transparent"
+            joinStyle: ShapePath.RoundJoin
+            PathPolyline {
+                path: {
+                    let out = []
+                    for (let i = 0; i <= 48; ++i) {
+                        let db = graph.floorDb + i / 48 * -graph.floorDb
+                        out.push(Qt.point(graph.xOf(db), graph.yOf(Studio.DynamicsCurve.outputDb(db, graph.threshold, graph.ratio))))
+                    }
+                    return out
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        readonly property real db: Math.max(graph.floorDb, Math.min(0, graph.inputDb))
+        visible: graph.inputDb > graph.floorDb
+        width: 8
+        height: 8
+        radius: 4
+        x: graph.xOf(db) - 4
+        y: graph.yOf(Studio.DynamicsCurve.outputDb(db, graph.threshold, graph.ratio)) - 4
+        color: "white"
+        opacity: graph.live ? 1 : 0.45
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+    }
+
+    Component.onDestruction: dragArea.finish(false)
+
+    MouseArea {
+        id: dragArea
+        anchors.fill: parent
+        hoverEnabled: true
+        preventStealing: true
+        readonly property bool nearThreshold: Math.abs(mouseX - graph.xOf(graph.threshold)) < 6
+        property bool movingThreshold: false
+        property bool gestureOpen: false
+        cursorShape: pressed ? (movingThreshold ? Qt.SizeHorCursor : Qt.SizeVerCursor)
+                   : nearThreshold ? Qt.SizeHorCursor : mouseX > graph.xOf(graph.threshold) ? Qt.SizeVerCursor : Qt.ArrowCursor
+
+        function finish(cancelled) {
+            if (!gestureOpen) return
+            gestureOpen = false
+            cancelled ? graph.manager.journal.cancelGesture() : graph.manager.journal.endGesture()
+        }
+
+        onPressed: (mouse) => {
+            graph.frozenFloor = graph.floorDb
+            movingThreshold = nearThreshold || mouse.x <= graph.xOf(graph.threshold)
+            if (graph.manager) { graph.manager.journal.beginGesture(movingThreshold ? i18n("Move Threshold") : i18n("Change Ratio")); gestureOpen = true }
+        }
+        onReleased: finish(false)
+        onCanceled: finish(true)
+        onPositionChanged: (mouse) => {
+            if (!pressed) return
+            if (movingThreshold) return graph.thresholdDragged(Math.round(Math.max(-60, Math.min(0, graph.dbAtX(mouse.x)))))
+            // The ratio whose line through the threshold reaches the pointer.
+            let over = graph.dbAtX(mouse.x) - graph.threshold, up = graph.dbAtY(mouse.y) - graph.threshold
+            if (over > 1) graph.ratioDragged(Math.round(Math.max(1, Math.min(20, over / Math.max(0.05, up))) * 10) / 10)
+        }
+
+        ToolTip.visible: containsMouse && !pressed
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        ToolTip.text: i18n("Drag the dashed line for the threshold, the curve for the ratio")
+    }
+}

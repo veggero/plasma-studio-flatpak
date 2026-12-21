@@ -1,0 +1,629 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import Studio as Studio
+import StudioEditor as Studio
+
+// The track's context menu: what can be done to the selected clips, or,
+// on empty track, to the place that was clicked.
+Menu {
+    id: clipMenu
+    // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+    Component.onCompleted: contentItem.keyNavigationEnabled = false
+
+    required property Studio.NodeManager manager
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineEdits edits
+    required property Studio.TimelineClock clock
+    required property Studio.TimelineSelection selection
+    required property Studio.TimelineCommands commands
+
+    // The clip right-clicked, or null for empty track; where, and on which lane.
+    property var clipData: null
+    property real time: 0
+    property int lane: -1
+    readonly property var refs: clipMenu.selection.refs
+    readonly property bool locked: !!clipData && clipMenu.manager.lockRevision >= 0 && clipMenu.tracks.lanes.length >= 0 && edits.clipLocked(clipData)
+
+    // The selected clips as the timeline lists them.
+    readonly property var picked: refs.map(r => clipMenu.tracks.clipFor(r)).filter(c => c.targetRef)
+
+    // The empty stretch clicked, as TimelineEdits.gapAt has it, or null.
+    property var gap: null
+    // Gaps shorter than a frame anywhere on the timeline, counted as the menu opens on empty track.
+    property int shortGaps: 0
+    // Effects copied from the sidebar paste onto the clips, as Ctrl+V does.
+    property bool effectsCopied: false
+    // The view in front that plays the stretch between the marks once (Play In to Out): playInToOut(), playingInToOut.
+    property var player: null
+    readonly property bool playingRange: !!clipMenu.player && clipMenu.player.playingInToOut
+
+    // The timeline's keys (TimelineKeys): an entry names its key only while that key does the same.
+    property var keys: null
+    property var keysLive: ({})
+    function key(action) { return clipMenu.keysLive[action] ? action : "" }
+    // Delete and the split key take the cue picked on the one captions clip selected, when there is one.
+    readonly property bool keysTakeCue: !!clipMenu.keys && clipMenu.keys.pickedCue >= 0
+    readonly property bool keysSplitCue: clipMenu.keysTakeCue && clipMenu.keys.cueEdits.canSplit(clipMenu.keys.pickedCue)
+    // ...and this menu's cue is that one.
+    readonly property bool keysOnThisCue: clipMenu.keysTakeCue && !clipMenu.keys.effectPicked() && !!clipMenu.clipData && !!clipMenu.keys.captionsClip
+                                          && clipMenu.keys.captionsClip.targetRef === clipMenu.clipData.targetRef && clipMenu.keys.pickedCue === clipMenu.cue
+
+    // A captions clip's cues (CaptionCues), and the one right-clicked, picked on them, or -1.
+    property var cues: null
+    readonly property int cue: clipMenu.cues ? clipMenu.cues.edits.selected : -1
+    readonly property bool onCaptions: !!clipMenu.cues && !clipMenu.locked && !clipMenu.cues.edits.busy
+
+    function openFor(clip, time, lane, cues) {
+        clipMenu.clipData = clip
+        clipMenu.cues = clip ? cues ?? null : null
+        clipMenu.time = time
+        clipMenu.lane = lane
+        clipMenu.gap = clip ? null : clipMenu.edits.gapAt(time, lane) ?? null
+        clipMenu.shortGaps = clip ? 0 : clipMenu.edits.shortGaps()
+        clipMenu.effectsCopied = clipMenu.manager.clipboard.clipboardHoldsEffects()
+        splitAV.visible = !!clip && clipMenu.picked.some(c => clipMenu.edits.canSplitAV(c))
+        clipMenu.keysLive = clipMenu.keys ? clipMenu.keys.answering() : {}
+        clipMenu.popup()
+    }
+    // Closed, it lets go of the clip: an edit made from it may take the clip away,
+    // and nothing here should go on asking after it.
+    onClosed: {
+        clipMenu.clipData = null
+        clipMenu.cues = null
+        const then = clipMenu.afterClose
+        clipMenu.afterClose = null
+        if (then) then()
+    }
+    // What takes the keys once the menu is gone: the menu hands them back to where they were as it
+    // closes, which would take them from a box opened sooner.
+    property var afterClose: null
+
+    // A cue's own edits first, the cue's words and times being what a captions clip is edited for.
+    component CueItem: Studio.KeyMenuItem {
+        visible: clipMenu.onCaptions
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+    }
+    CueItem {
+        objectName: "cueEditWords"
+        visible: clipMenu.onCaptions && clipMenu.cue >= 0
+        text: i18n("Edit Subtitle")
+        icon.name: "edit-entry"
+        onTriggered: { const cues = clipMenu.cues, cue = clipMenu.cue; clipMenu.afterClose = () => cues.editWords(cue) }
+    }
+    CueItem {
+        objectName: "cueSplit"
+        visible: clipMenu.onCaptions && clipMenu.cue >= 0
+        text: i18n("Split Subtitle at Playhead")
+        keyAction: clipMenu.keysOnThisCue && clipMenu.keysSplitCue ? clipMenu.key("timeline.split") : ""
+        icon.name: "edit-cut"
+        enabled: clipMenu.cue >= 0 && clipMenu.cues.edits.canSplit(clipMenu.cue)
+        onTriggered: clipMenu.cues.edits.split(clipMenu.cue)
+    }
+    CueItem {
+        objectName: "cueJoin"
+        visible: clipMenu.onCaptions && clipMenu.cue >= 0
+        text: i18n("Join with Next Subtitle")
+        icon.name: "join"
+        enabled: clipMenu.cue >= 0 && clipMenu.cues.edits.canJoin(clipMenu.cue)
+        onTriggered: clipMenu.cues.edits.join(clipMenu.cue)
+    }
+    CueItem {
+        objectName: "cueDelete"
+        visible: clipMenu.onCaptions && clipMenu.cue >= 0
+        text: i18n("Delete Subtitle")
+        keyAction: clipMenu.keysOnThisCue ? clipMenu.key("clip.delete") : ""
+        icon.name: "edit-delete"
+        onTriggered: clipMenu.cues.edits.remove(clipMenu.cue)
+    }
+    // The cue's own look over its track's; its colour and size are in its row in the settings.
+    Studio.SubMenuEntry { menu: clipMenu; subMenu: cueStyleMenu; shown: clipMenu.onCaptions && clipMenu.cue >= 0 }
+    Menu {
+        id: cueStyleMenu
+        objectName: "cueStyleMenu"
+        title: i18nc("@title:menu a subtitle's own look", "Style")
+        icon.name: "format-text-color"
+        readonly property var style: clipMenu.cue >= 0 ? clipMenu.cues?.edits.cues[clipMenu.cue]?.style ?? {} : {}
+        readonly property bool boldTrack: !!clipMenu.cues?.edits.node?.bold
+        MenuItem {
+            objectName: "cueStyleBold"
+            text: i18n("Bold")
+            icon.name: "format-text-bold"
+            checkable: true
+            checked: !!cueStyleMenu.style.bold || cueStyleMenu.boldTrack
+            enabled: !cueStyleMenu.boldTrack
+            onTriggered: clipMenu.cues.edits.restyle(clipMenu.cue, "bold", checked)
+        }
+        MenuItem {
+            objectName: "cueStyleItalic"
+            text: i18n("Italic")
+            icon.name: "format-text-italic"
+            checkable: true
+            checked: !!cueStyleMenu.style.italic
+            onTriggered: clipMenu.cues.edits.restyle(clipMenu.cue, "italic", checked)
+        }
+        MenuSeparator {}
+        MenuItem {
+            objectName: "cueStyleReset"
+            text: i18n("Reset to Track Style")
+            icon.name: "edit-reset"
+            enabled: Object.keys(cueStyleMenu.style).length > 0
+            onTriggered: clipMenu.cues.edits.resetStyle(clipMenu.cue)
+        }
+    }
+    CueItem {
+        objectName: "cueAdd"
+        text: i18n("Add Subtitle at Playhead")
+        icon.name: "list-add"
+        enabled: clipMenu.onCaptions && !!clipMenu.cues.slotAtPlayhead()
+        onTriggered: { const cues = clipMenu.cues; clipMenu.afterClose = () => cues.editWords(-1) }
+    }
+    MenuSeparator {
+        visible: clipMenu.onCaptions
+        height: visible ? implicitHeight : 0
+    }
+
+    MenuItem {
+        objectName: "clipRelink"
+        visible: !!clipMenu.clipData && !!clipMenu.clipData.leaf && clipMenu.clipData.leaf.sourceMissing === true
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Relink Media…")
+        icon.name: "edit-link"
+        onTriggered: clipMenu.commands.relink(clipMenu.clipData.leaf)
+    }
+    MenuItem {
+        objectName: "clipOpenWith"
+        // The file the clip shows or plays, to change it in another program; read again once saved there.
+        readonly property string file: !!clipMenu.clipData && !!clipMenu.clipData.leaf && !clipMenu.clipData.leaf.sourceMissing
+                                       && !clipMenu.clipData.leaf.standIn && typeof clipMenu.clipData.leaf.resolvedSource === "string" ? clipMenu.clipData.leaf.resolvedSource : ""
+        visible: file !== ""
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Open With…")
+        icon.name: "document-open"
+        onTriggered: Studio.MediaResolver.openWith(file)
+    }
+    MenuItem {
+        visible: !!clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Split Here")
+        icon.name: "edit-cut"
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.commands.cutClipAt(clipMenu.clipData.targetRef, clipMenu.time)
+    }
+    Studio.KeyMenuItem {
+        visible: !!clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Split at Playhead")
+        keyAction: clipMenu.keysSplitCue ? "" : clipMenu.key("timeline.split")
+        icon.name: "edit-cut"
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.commands.splitAtPlayhead()
+    }
+    MenuItem {
+        visible: !!clipMenu.clipData && clipMenu.clipData.kind === "group"
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Open Group")
+        icon.name: "go-down"
+        onTriggered: clipMenu.commands.enterGroup(clipMenu.clipData)
+    }
+    MenuSeparator { visible: !!clipMenu.clipData }
+
+    Studio.KeyMenuItem {
+        id: splitAV
+        objectName: "clipSplitAV"
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Split Audio and Video")
+        keyAction: clipMenu.key("clip.splitAV")
+        icon.name: "kdenlive-split-audio"
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.edits.splitAudioVideo(clipMenu.picked)
+    }
+    Studio.KeyMenuItem {
+        objectName: "clipLink"
+        visible: !!clipMenu.clipData && clipMenu.edits.canLink(clipMenu.refs)
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Link Clips")
+        keyAction: clipMenu.key("clip.link")
+        icon.name: "edit-link"
+        onTriggered: clipMenu.edits.linkClips(clipMenu.refs)
+    }
+    Studio.KeyMenuItem {
+        objectName: "clipUnlink"
+        visible: !!clipMenu.clipData && clipMenu.edits.canUnlink(clipMenu.refs)
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: clipMenu.refs.length > 1 ? i18n("Unlink Clips") : i18n("Unlink Clip")
+        keyAction: clipMenu.key("clip.unlink")
+        icon.name: "edit-clone-unlink"
+        onTriggered: clipMenu.edits.unlinkClips(clipMenu.refs)
+    }
+    MenuItem {
+        objectName: "clipJoin"
+        visible: !!clipMenu.clipData && clipMenu.edits.canJoin(clipMenu.refs)
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Join Clips")
+        icon.name: "merge"
+        onTriggered: clipMenu.edits.joinClips(clipMenu.refs)
+    }
+    MenuItem {
+        objectName: "clipTransition"
+        visible: !!clipMenu.clipData && clipMenu.edits.canAddTransition(clipMenu.time, [clipMenu.clipData.targetRef])
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Add Transition")
+        icon.name: "auto-transition"
+        onTriggered: clipMenu.edits.addTransition(clipMenu.time, [clipMenu.clipData.targetRef])
+    }
+    // A transition's kind, for every transition picked, or the one clicked.
+    readonly property var transitions: clipMenu.picked.map(c => c.leaf).filter(l => !!l && Studio.JSDocParser.getComponentName(l) === "Transition")
+    Studio.SubMenuEntry {
+        menu: clipMenu
+        subMenu: kindMenu
+        shown: !!clipMenu.clipData && !!clipMenu.clipData.leaf && Studio.JSDocParser.getComponentName(clipMenu.clipData.leaf) === "Transition"
+    }
+    Menu {
+        id: kindMenu
+        objectName: "clipTransitionKind"
+        title: i18n("Transition Kind")
+        icon.name: "auto-transition"
+        enabled: !clipMenu.locked
+        readonly property string mode: clipMenu.clipData && clipMenu.clipData.leaf ? clipMenu.clipData.leaf.mode ?? "" : ""
+        component KindItem: MenuItem {
+            required property string kind
+            checkable: true
+            checked: kindMenu.mode === kind
+            onTriggered: {
+                const clicked = clipMenu.clipData.leaf
+                clipMenu.manager.journal.beginGesture(i18n("Change Transition"))
+                for (const t of clipMenu.transitions.includes(clicked) ? clipMenu.transitions : [clicked])
+                    clipMenu.manager.setNodeProperty(t, "mode", kind)
+                clipMenu.manager.journal.endGesture()
+            }
+        }
+        KindItem { kind: "Crossfade"; text: i18nc("@item a transition kind", "Crossfade") }
+        KindItem { kind: "Dip to Black"; text: i18nc("@item a transition kind", "Dip to Black") }
+        KindItem { kind: "Dip to White"; text: i18nc("@item a transition kind", "Dip to White") }
+        KindItem { kind: "Wipe"; text: i18nc("@item a transition kind", "Wipe") }
+        KindItem { kind: "Slide"; text: i18nc("@item a transition kind", "Slide") }
+        KindItem { kind: "Iris"; text: i18nc("@item a transition kind", "Iris") }
+        KindItem { kind: "Clock"; text: i18nc("@item a transition kind", "Clock") }
+        KindItem { kind: "Zoom"; text: i18nc("@item a transition kind", "Zoom") }
+    }
+    // Off, for every transition picked or the one clicked: their clips stay, butted at the cut.
+    MenuItem {
+        objectName: "clipRemoveTransition"
+        readonly property var targets: clipMenu.transitions.includes(clipMenu.clipData?.leaf)
+            ? clipMenu.picked.filter(c => clipMenu.transitions.includes(c.leaf)).map(c => c.targetRef)
+            : clipMenu.clipData ? [clipMenu.clipData.targetRef] : []
+        visible: !!clipMenu.clipData && !!clipMenu.clipData.leaf && Studio.JSDocParser.getComponentName(clipMenu.clipData.leaf) === "Transition"
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: targets.length > 1 ? i18n("Remove Transitions") : i18n("Remove Transition")
+        icon.name: "edit-delete-remove"
+        // Not over an effect of the transition's own, which its clips would not keep.
+        enabled: !clipMenu.locked && clipMenu.edits.canRemoveTransition(targets)
+        onTriggered: clipMenu.edits.removeTransitions(targets)
+    }
+    Studio.KeyMenuItem {
+        objectName: "clipNest"
+        visible: !!clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: clipMenu.refs.length > 1 ? i18n("Nest Into Group") : i18n("Nest Clip Into Group")
+        keyAction: clipMenu.key("clip.nest")
+        icon.name: "object-group"
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.edits.nestClips(clipMenu.refs)
+    }
+    MenuItem {
+        objectName: "clipSyncBySound"
+
+        visible: !!clipMenu.clipData && clipMenu.refs.length > 1 && clipMenu.edits.canSyncBySound(clipMenu.refs)
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Sync Audio")
+        icon.name: "align-horizontal-left-to-anchor"
+        enabled: !clipMenu.locked && !clipMenu.edits.syncing
+        onTriggered: clipMenu.edits.syncBySound(clipMenu.refs)
+    }
+    MenuItem {
+        objectName: "clipIntoSync"
+
+        readonly property int frames: clipMenu.clipData ? Math.round(clipMenu.clipData.syncOffset / clipMenu.clock.frameStep) : 0
+        visible: frames !== 0
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18np("Move Into Sync (%1 frame)", "Move Into Sync (%1 frames)", Math.abs(frames))
+        icon.name: "media-seek-backward"
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.edits.moveIntoSync(clipMenu.clipData.targetRef)
+    }
+    // Time nodes on the clip: a Playback Speed, a Time Remapping, a Reverse.
+    Studio.SubMenuEntry { menu: clipMenu; subMenu: speedMenu; shown: !!clipMenu.clipData }
+    Menu {
+        id: speedMenu
+        objectName: "clipSpeed"
+        title: i18n("Speed")
+        icon.name: "speedometer"
+        enabled: !clipMenu.locked
+        readonly property real speed: clipMenu.clipData ? clipMenu.clipData.speed : 1
+        component SpeedItem: MenuItem {
+            required property real factor
+            checkable: true
+            checked: Math.abs(speedMenu.speed - factor) < 0.001
+            text: factor === 1 ? i18nc("@item playback speed", "Normal") : i18nc("@item a playback speed, as a multiple", "%1×", factor.toString())
+            onTriggered: clipMenu.edits.setSpeed(clipMenu.refs, factor)
+        }
+        SpeedItem { factor: 0.25 }
+        SpeedItem { factor: 0.5 }
+        SpeedItem { factor: 1 }
+        SpeedItem { factor: 2 }
+        SpeedItem { factor: 4 }
+        MenuSeparator {}
+        MenuItem {
+            objectName: "clipSpeedRamp"
+            text: i18n("Ramp")
+            icon.name: "format-node-curve"
+            enabled: !!clipMenu.clipData && !clipMenu.clipData.ramped
+            onTriggered: clipMenu.edits.addSpeedRamp(clipMenu.clipData.targetRef)
+        }
+    }
+    MenuItem {
+        objectName: "clipReverse"
+        visible: !!clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Reverse")
+        icon.name: "media-seek-backward"
+        checkable: true
+        checked: !!clipMenu.clipData && clipMenu.clipData.reversed
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.edits.setReversed(clipMenu.refs, checked)
+    }
+    Studio.KeyMenuItem {
+        objectName: "clipDisable"
+        visible: !!clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        readonly property bool allOff: clipMenu.picked.length > 0 && clipMenu.picked.every(c => c.disabled)
+        text: allOff ? i18n("Enable") : i18n("Disable")
+        keyAction: clipMenu.key("clip.disable")
+        icon.name: allOff ? "view-visible" : "view-hidden"
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.edits.toggleDisabled(clipMenu.refs)
+    }
+    // A clip or photo shot sideways or upside down, put right: the picture of
+    // each selected one's file turned, as one step (NodeManager::turnNodes).
+    readonly property var turnable: clipMenu.manager.turnRevision >= 0 && !!clipMenu.clipData
+                                    ? clipMenu.manager.turnableOf(clipMenu.picked.map(c => c.leaf).filter(l => !!l)) : []
+    component TurnItem: Studio.KeyMenuItem {
+        required property int degrees
+        visible: clipMenu.turnable.length > 0
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        enabled: !clipMenu.locked
+        onTriggered: {
+            if (degrees) clipMenu.manager.turnNodes(clipMenu.turnable, degrees)
+            else clipMenu.manager.flipNodes(clipMenu.turnable)
+        }
+    }
+    TurnItem {
+        objectName: "clipTurnLeft"
+        degrees: -90
+        text: i18n("Rotate Left")
+        icon.name: "object-rotate-left"
+        keyAction: "edit.turnLeft"
+    }
+    TurnItem {
+        objectName: "clipTurnRight"
+        degrees: 90
+        text: i18n("Rotate Right")
+        icon.name: "object-rotate-right"
+        keyAction: "edit.turnRight"
+    }
+    TurnItem {
+        objectName: "clipFlip"
+        degrees: 0
+        text: i18nc("@action:inmenu mirror the picture left to right", "Flip")
+        icon.name: "object-flip-horizontal"
+        keyAction: "edit.flip"
+    }
+    MenuSeparator { visible: !!clipMenu.clipData }
+
+
+    Studio.KeyMenuItem {
+        visible: !!clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Copy")
+        keyAction: clipMenu.key("clip.copy")
+        icon.name: "edit-copy"
+        onTriggered: clipMenu.edits.copyClips(clipMenu.refs)
+    }
+    Studio.KeyMenuItem {
+        visible: !!clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Cut")
+        keyAction: clipMenu.key("clip.cut")
+        icon.name: "edit-cut"
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.edits.cutClips(clipMenu.refs)
+    }
+    Studio.KeyMenuItem {
+        objectName: "pasteHere"
+        visible: !clipMenu.effectsCopied || !!clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: clipMenu.effectsCopied ? i18n("Paste Effects") : i18n("Paste Here")
+        keyAction: clipMenu.effectsCopied ? clipMenu.key("clip.paste") : ""
+        icon.name: "edit-paste"
+        enabled: clipMenu.manager.clipboard.canPaste
+        onTriggered: clipMenu.effectsCopied ? clipMenu.edits.pasteEffects(clipMenu.refs) : clipMenu.edits.paste(clipMenu.time, clipMenu.lane)
+    }
+    Studio.KeyMenuItem {
+        visible: !clipMenu.effectsCopied
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Paste at Playhead")
+        keyAction: clipMenu.key("clip.paste")
+        icon.name: "edit-paste"
+        enabled: clipMenu.manager.clipboard.canPaste
+        onTriggered: clipMenu.edits.paste(clipMenu.clock.playheadTime, clipMenu.selection.lane)
+    }
+    Studio.KeyMenuItem {
+        visible: !!clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Duplicate")
+        keyAction: clipMenu.key("clip.duplicate")
+        icon.name: "edit-duplicate"
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.edits.duplicateClips(clipMenu.refs)
+    }
+    MenuItem {
+        objectName: "clipLinkedCopy"
+        visible: !!clipMenu.clipData && clipMenu.clipData.kind === "group" && Studio.JSDocParser.getComponentName(clipMenu.clipData.leaf) !== "Transition"
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Linked Copy")
+        icon.name: "edit-link"
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.edits.linkedCopyClips(clipMenu.refs)
+    }
+    MenuSeparator {}
+
+    Studio.KeyMenuItem {
+        objectName: "rangeLift"
+        visible: !clipMenu.clipData && clipMenu.clock.hasRange
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Lift In to Out")
+        keyAction: clipMenu.key("timeline.lift")
+        icon.name: "edit-cut"
+        onTriggered: clipMenu.commands.removeRange(false)
+    }
+    Studio.KeyMenuItem {
+        objectName: "rangeExtract"
+        visible: !clipMenu.clipData && clipMenu.clock.hasRange
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Extract In to Out")
+        keyAction: clipMenu.key("timeline.extract")
+        icon.name: "edit-delete-shred"
+        onTriggered: clipMenu.commands.removeRange(true)
+    }
+    Studio.KeyMenuItem {
+        objectName: "rangeSilence"
+        visible: !clipMenu.clipData && clipMenu.clock.hasRange
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Silence In to Out")
+        keyAction: clipMenu.key("timeline.silence")
+        icon.name: "audio-volume-muted"
+        onTriggered: clipMenu.commands.silenceRange()
+    }
+    Studio.KeyMenuItem {
+        objectName: "rangePlay"
+        visible: !clipMenu.clipData && clipMenu.clock.hasRange && !!clipMenu.player
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: clipMenu.playingRange ? i18n("Stop") : i18n("Play In to Out")
+        keyAction: "play.inToOut"
+        icon.name: clipMenu.playingRange ? "media-playback-stop" : "media-playback-start"
+        onTriggered: clipMenu.player.playInToOut()
+    }
+    Studio.KeyMenuItem {
+        visible: !clipMenu.clipData && clipMenu.clock.hasRange
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Clear In and Out")
+        keyAction: clipMenu.key("timeline.clearMarks")
+        icon.name: "edit-clear"
+        onTriggered: clipMenu.clock.clearMarks()
+    }
+    MenuItem {
+        objectName: "closeGap"
+        visible: !clipMenu.clipData && clipMenu.gap !== null
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Close Gap")
+        icon.name: "distribute-horizontal-x"
+        enabled: clipMenu.gap !== null && clipMenu.gap.shift < 0
+        onTriggered: clipMenu.edits.closeGap(clipMenu.time, clipMenu.lane)
+    }
+    MenuItem {
+        objectName: "closeShortGaps"
+        visible: !clipMenu.clipData && clipMenu.shortGaps > 0
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18np("Close %1 Gap Shorter Than a Frame", "Close %1 Gaps Shorter Than a Frame", clipMenu.shortGaps)
+        icon.name: "distribute-horizontal-x"
+        onTriggered: clipMenu.edits.closeShortGaps()
+    }
+    MenuItem {
+        visible: !clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Add Marker Here")
+
+        icon.name: "bookmark-new"
+        onTriggered: clipMenu.clock.addMarker(clipMenu.time)
+    }
+    MenuItem {
+        visible: !clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Add Lane")
+        icon.name: "list-add"
+        onTriggered: clipMenu.edits.addLane(Math.max(0, clipMenu.lane + 1))
+    }
+    Studio.KeyMenuItem {
+        visible: !clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Select All Clips")
+        keyAction: clipMenu.key("clip.selectAll")
+        icon.name: "edit-select-all"
+        onTriggered: clipMenu.selection.selectAll()
+    }
+    MenuItem {
+        objectName: "selectAfter"
+        text: i18n("Select Clips After")
+        icon.name: "go-last"
+        onTriggered: clipMenu.selection.selectAfter(clipMenu.clipData ? clipMenu.clipData.start : clipMenu.time)
+    }
+
+    Studio.KeyMenuItem {
+        visible: !!clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Delete")
+        // Not while Delete takes a cue or an effect picked on its own, or ripples with the ripple tool.
+        keyAction: clipMenu.keys && (clipMenu.keysTakeCue || clipMenu.keys.effectPicked() || clipMenu.keys.gesture.rippleArmed) ? "" : clipMenu.key("clip.delete")
+        icon.name: "edit-delete"
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.edits.deleteClips(clipMenu.refs, false)
+    }
+    Studio.KeyMenuItem {
+        visible: !!clipMenu.clipData
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+        text: i18n("Ripple Delete")
+        keyAction: clipMenu.key("clip.rippleDelete")
+        icon.name: "edit-delete-shred"
+        enabled: !clipMenu.locked
+        onTriggered: clipMenu.edits.deleteClips(clipMenu.refs, true)
+    }
+}

@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Mute
+ * @description Silences the sound completely.
+ * @keywords silence silent
+ * @typedef {AudioVolume} AudioMute
+ * @category Audio Effects
+ * @icon audio-volume-muted
+ * @weight 95
+ * @param {bool} muted - Muted
+ * @hide volume
+ */
+import QtQuick
+import Studio
+
+AudioVolume {
+    property bool muted: true
+    volume: muted ? 0.0 : 1.0
+}

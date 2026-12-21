@@ -1,0 +1,208 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One behavior - Moves, Bounces off, Stays inside - as a framed row: its
+// icon and title, and the few settings its catalog entry lists, a vector as
+// fields with their unit, targets as chips with a × each and a + to add one.
+FocusScope {
+    id: row
+
+    required property var manager
+    required property var node
+    required property var rules
+    required property var choices
+    required property int index
+    // The row's roles from the model: kind, title, hint, icon, options, enabled, layout.
+    required property var model
+    // Its title role on its own: it keeps its text while a reset tears the row down.
+    required property string title
+    property bool lifted: false
+    property bool canMoveUp: false
+    property bool canMoveDown: false
+
+    readonly property bool hot: hover.hovered || row.activeFocus
+    readonly property var options: row.model.options ?? ({})
+    readonly property real labelWidth: Math.round(Kirigami.Units.gridUnit * 4.4)
+
+    signal dragStarted()
+    signal dragMoved(real dy)
+    signal dragEnded()
+    signal dragCancelled()
+    signal moveRequested(int delta)
+
+    readonly property bool gripFocused: grip.activeFocus
+    // Keeps the keyboard on the row it was moving, once the list has moved it.
+    function focusGrip() { grip.forceActiveFocus() }
+
+    implicitHeight: frame.implicitHeight
+    implicitWidth: Kirigami.Units.gridUnit * 14
+    z: row.lifted ? 10 : 0
+
+    HoverHandler { id: hover }
+
+    Loader {
+        anchors.fill: parent
+        active: row.lifted
+        sourceComponent: Kirigami.ShadowedRectangle {
+            color: Kirigami.Theme.backgroundColor
+            radius: Kirigami.Units.cornerRadius
+            shadow.size: Kirigami.Units.gridUnit
+            shadow.yOffset: 3
+            shadow.color: Qt.rgba(0, 0, 0, 0.28)
+        }
+    }
+
+    Rectangle {
+        id: frame
+        anchors.fill: parent
+        implicitHeight: content.implicitHeight + Kirigami.Units.smallSpacing * 3
+        radius: Kirigami.Units.cornerRadius
+        color: Kirigami.Theme.alternateBackgroundColor
+        border.width: 1
+        border.color: Studio.SettingStyle.separator(Kirigami.Theme)
+    }
+
+    RowLayout {
+        id: content
+        anchors.fill: parent
+        anchors.margins: Math.round(Kirigami.Units.smallSpacing * 1.5)
+        anchors.leftMargin: 1
+        anchors.rightMargin: 2
+        spacing: 3
+        opacity: row.model.enabled ? 1 : 0.55
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+        LogicGrip {
+            id: grip
+            objectName: "behaviorGrip"
+            Layout.alignment: Qt.AlignTop
+            label: i18n("Behavior %1: %2", row.index + 1, row.title)
+            onDragStarted: row.dragStarted()
+            onDragMoved: (dy) => row.dragMoved(dy)
+            onDragEnded: row.dragEnded()
+            onDragCancelled: row.dragCancelled()
+            onMoveRequested: (delta) => row.moveRequested(delta)
+            onRemoveRequested: row.rules.remove(row.index)
+            onMenuRequested: menuLoader.load().popup(this, 0, height)
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 2
+
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing * 1.5
+                Layout.minimumHeight: Studio.SettingStyle.fieldHeight
+                Kirigami.Icon {
+                    source: row.model.icon || "preferences-other"
+                    isMask: true
+                    color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                }
+                Label {
+                    text: row.title
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+            }
+
+            Repeater {
+                model: row.model.layout
+                delegate: RowLayout {
+                    id: line
+                    required property var modelData
+                    // One field in its own row: chips take the whole width, a number needs its label.
+                    readonly property bool wide: ["targets", "element"].includes(line.modelData.options[0].type)
+                    readonly property bool paired: line.modelData.options.length > 1
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing * 1.5
+
+                    Label {
+                        visible: !line.wide
+                        Layout.preferredWidth: row.labelWidth
+                        text: line.modelData.label
+                        font: Studio.SettingStyle.font
+                        color: Studio.SettingStyle.muted(Kirigami.Theme)
+                        elide: Text.ElideRight
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Math.round(Kirigami.Units.smallSpacing * 1.25)
+                        Repeater {
+                            model: line.modelData.options
+                            delegate: OptionChip {
+                                required property var modelData
+                                option: modelData
+                                manager: row.manager
+                                node: row.node
+                                choices: row.choices
+                                value: row.options[modelData.key]
+                                unit: line.paired ? "" : modelData.unit ?? ""
+                                onEdited: (v) => row.rules.setOptions(row.index, -1, { [modelData.key]: v })
+                                onScriptRequested: row.manager.logic.editScript(row.node, "Behavior", row.index)
+                            }
+                        }
+                        Label {
+                            visible: text !== ""
+                            height: Studio.SettingStyle.fieldHeight
+                            verticalAlignment: Text.AlignVCenter
+                            text: [line.paired ? line.modelData.options[0].unit ?? "" : "", line.modelData.options[0].note ?? ""].filter(t => t).join(" · ")
+                            font: Studio.SettingStyle.smallFont
+                            color: Studio.SettingStyle.muted(Kirigami.Theme)
+                        }
+                    }
+                }
+            }
+        }
+
+        Studio.MiniButton {
+            id: menuButton
+            Layout.alignment: Qt.AlignTop
+            objectName: "behaviorMenu"
+            icon.name: "overflow-menu"
+            tip: (!!menuLoader.item && menuLoader.item.visible) ? "" : i18n("More for this behavior")
+            down: (!!menuLoader.item && menuLoader.item.visible)
+            onClicked: menuLoader.load().popup(menuButton, 0, menuButton.height)
+        }
+    }
+
+    Studio.MenuLoader {
+        id: menuLoader
+        sourceComponent: Menu {
+            id: menu
+            MenuItem {
+                text: row.model.enabled ? i18n("Disable") : i18n("Enable")
+                icon.name: row.model.enabled ? "view-hidden" : "view-visible"
+                onTriggered: row.rules.setEnabled(row.index, !row.model.enabled)
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: i18n("Move Up")
+                icon.name: "go-up"
+                enabled: row.canMoveUp
+                onTriggered: row.moveRequested(-1)
+            }
+            MenuItem {
+                text: i18n("Move Down")
+                icon.name: "go-down"
+                enabled: row.canMoveDown
+                onTriggered: row.moveRequested(1)
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: i18n("Remove")
+                icon.name: "edit-delete"
+                onTriggered: row.rules.remove(row.index)
+            }
+        }
+    }
+}

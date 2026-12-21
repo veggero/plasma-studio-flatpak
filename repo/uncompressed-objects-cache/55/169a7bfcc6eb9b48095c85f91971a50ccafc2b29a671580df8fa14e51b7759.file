@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Shear
+ * @description Slants the element about an origin.
+ * @keywords skew slant
+ * @typedef {MatrixTransform} Shear
+ * @category Position and Geometry
+ * @icon shear
+ * @weight 92
+ * @group Basic Transform
+ * @param {number} shx - Shear X
+ * @param {number} shy - Shear Y
+ * @param {number} originX - Origin X
+ * @param {number} originY - Origin Y
+ * @hide matrix
+ */
+import QtQuick
+import Studio
+
+MatrixTransform {
+    property real shx: 0
+    property real shy: 0
+    property real originX: target ? target.width / 2 : 0
+    property real originY: target ? target.height / 2 : 0
+
+    matrix: Qt.matrix4x4(
+        1,   shx, 0, -shx * originY,
+        shy, 1,   0, -shy * originX,
+        0,   0,   1, 0,
+        0,   0,   0, 1
+    )
+}

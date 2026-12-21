@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Glow Map
+ * @description Makes a 3D surface glow where a picture is bright.
+ * @keywords emission emissive texture
+ * @typedef {Texture3D} EmissiveMap3D
+ * @category 3D
+ * @icon draw-highlight
+ * @group Surface Map
+ * @weight 23
+ */
+import Studio as Studio
+
+Studio.Texture3D {
+    channel: "emissiveMap"
+}

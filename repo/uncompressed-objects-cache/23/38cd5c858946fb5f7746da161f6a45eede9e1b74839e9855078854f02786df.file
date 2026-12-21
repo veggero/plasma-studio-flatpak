@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+
+// The last minute of a stream's bit rate as a line, newest at the right, on
+// a scale from nothing to a little over the rate asked for.
+Shape {
+    id: root
+
+    // Bits per second, oldest first, one a second.
+    property var samples: []
+    property real target: 6000000
+    property int span: 60
+    property color color: Kirigami.Theme.positiveTextColor
+
+    implicitHeight: 30
+    preferredRendererType: Shape.CurveRenderer
+
+    readonly property real ceiling: Math.max(root.target * 1.25, ...root.samples.map(Number))
+    readonly property var points: {
+        const n = root.samples.length
+        let out = []
+        for (let i = 0; i < n; ++i) {
+            const x = root.width * (1 - (n - 1 - i) / (root.span - 1))
+            const y = root.height - 1 - (root.height - 2) * Math.min(1, Number(root.samples[i]) / root.ceiling)
+            out.push(Qt.point(x, y))
+        }
+        return out
+    }
+
+    ShapePath {
+        strokeColor: root.color
+        strokeWidth: 1.5
+        fillColor: "transparent"
+        joinStyle: ShapePath.RoundJoin
+        PathPolyline { path: root.points }
+    }
+    // Under the line, faintly: where the rate should sit.
+    ShapePath {
+        strokeColor: Qt.alpha(root.color, 0.25)
+        strokeWidth: 1
+        strokeStyle: ShapePath.DashLine
+        dashPattern: [2, 3]
+        fillColor: "transparent"
+        startX: 0
+        startY: root.height - 1 - (root.height - 2) * Math.min(1, root.target / root.ceiling)
+        PathLine { x: root.width; relativeY: 0 }
+    }
+}

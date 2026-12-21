@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// Which group's children a click in the preview is allowed to mean.
+QtObject {
+    id: scope
+
+    // The node the preview is showing.
+    property var rootNode: null
+    readonly property var outerGroup: Studio.SourceChain.firstWith(rootNode, "targets") || rootNode
+    // A Scenes node is worked on through the scene on air, which fills its
+    // box: its sources are picked and moved in the program view.
+    readonly property var rootGroup: outerGroup && outerGroup.liveScene
+        ? (Studio.SourceChain.firstWith(outerGroup.liveScene, "targets") || outerGroup.liveScene) : outerGroup
+    // The groups stepped into, outermost first, as [{ child, group }].
+    property var stack: []
+
+    // `stack` truncated at the first entry the graph no longer holds: a group
+    // can be deleted or rewired while the user is inside it.
+    readonly property var entries: {
+        let out = []
+        let g = rootGroup
+        for (const e of stack) {
+            if (!g || g.targets === undefined || !e || !e.child || !e.group) break
+            if (!Studio.SourceChain.pickable(g).includes(e.child)) break
+            out.push(e)
+            g = e.group
+        }
+        return out
+    }
+
+    readonly property var group: entries.length ? entries[entries.length - 1].group : rootGroup
+    readonly property int depth: entries.length
+    // The groups from the root down to `group`; exitTo(i) goes back to trail[i].
+    readonly property var trail: (rootGroup ? [rootGroup] : []).concat(entries.map(e => e.group))
+
+    // Whether every wrapper between a child and its group keeps the group's coordinates.
+    function chainIsPositional(child, groupNode) {
+        for (let n = child; n && n !== groupNode; n = n.target ?? null) {
+            if (n.matrix !== undefined && !Studio.Placement.isTranslateOnly(n.matrix)) return false
+            if (!n.target) return false
+        }
+        return true
+    }
+
+    // The group `child` would put us inside, or null. A 3D scene is worked on
+    // through the camera that draws it, never entered.
+    function groupInside(child) {
+        if (!child) return null
+        let g = Studio.SourceChain.firstWith(child, "targets")
+        if (!g || !Studio.JSDocParser.typeDerivesFrom(Studio.JSDocParser.getComponentName(g), "Element2D")) return null
+        return chainIsPositional(child, g) ? g : null
+    }
+
+    // `child` must be a direct child of the current scope.
+    function enter(child) {
+        let g = groupInside(child)
+        if (!g || !group || group.targets === undefined || !Studio.SourceChain.pickable(group).includes(child)) return false
+        stack = entries.concat([{ child: child, group: g }])
+        return true
+    }
+
+    function exitOne() {
+        let e = entries
+        if (!e.length) return false
+        stack = e.slice(0, e.length - 1)
+        return true
+    }
+
+    function exitTo(index) {
+        let e = entries
+        if (index < 0 || index >= e.length) return false
+        stack = e.slice(0, index)
+        return true
+    }
+
+    function clear() { if (stack.length) stack = [] }
+
+    // The steps from `g` into the groups holding `n` in one of their children,
+    // outermost first: [] when `n` is in one of `g`'s own, null when it is in none.
+    function pathTo(g, n, depth) {
+        if (!g || g.targets === undefined || depth > 32) return null
+        const kids = Studio.SourceChain.pickable(g)
+        if (kids.some(t => t && Studio.SourceChain.contains(t, n))) return []
+        for (const t of kids) {
+            const inner = groupInside(t)
+            const sub = inner ? scope.pathTo(inner, n, depth + 1) : null
+            if (sub) return [{ child: t, group: inner }].concat(sub)
+        }
+        return null
+    }
+
+    // Steps into whichever groups hold `n`, picked somewhere else (the tree, the
+    // sidebar), so it can be moved on the canvas; out to the top when none does.
+    function reach(n) {
+        const path = n ? scope.pathTo(rootGroup, n, 0) : null
+        const to = path ?? []
+        if (to.length !== entries.length || to.some((e, i) => e.child !== entries[i].child || e.group !== entries[i].group)) stack = to
+    }
+
+    // Whether `n` sits in the chain of one of the children selection may point at.
+    function containsNode(n) {
+        let g = group
+        if (!n || !g) return false
+        if (g.targets === undefined) return n === g
+        return Studio.SourceChain.pickable(g).some(t => Studio.SourceChain.contains(t, n))
+    }
+}

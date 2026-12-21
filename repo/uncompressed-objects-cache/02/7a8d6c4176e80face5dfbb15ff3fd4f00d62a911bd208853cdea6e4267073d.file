@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A section header's bypass or menu button. At rest a flat tool button draws
+// only its icon, and so does this; the tool button itself is made while the
+// header is pointed at or focused, and kept while it is in use, since a chain
+// of sections would otherwise make two for every header.
+Item {
+    id: root
+
+    property string iconName
+    property string tip
+    // The tint the icon is drawn in, as the header reads it from its colour set.
+    property color iconColor
+    // Whether the header is pointed at or focused.
+    property bool live: false
+    readonly property Item button: loader.item
+    readonly property bool inUse: !!loader.item && (loader.item.activeFocus || loader.item.down || loader.item.hovered)
+
+    signal clicked()
+
+    readonly property int iconSize: Kirigami.Units.iconSizes.small
+    implicitWidth: iconSize + 2 * Math.round(Kirigami.Units.smallSpacing * 0.75)
+    implicitHeight: implicitWidth
+
+    Kirigami.Icon {
+        anchors.centerIn: parent
+        width: root.iconSize
+        height: root.iconSize
+        visible: !loader.item
+        source: root.iconName
+        color: root.iconColor
+    }
+
+    Loader {
+        id: loader
+        anchors.fill: parent
+        active: root.live || root.inUse
+        sourceComponent: Studio.MiniButton {
+            icon.name: root.iconName
+            tip: root.tip
+            onClicked: root.clicked()
+        }
+    }
+}

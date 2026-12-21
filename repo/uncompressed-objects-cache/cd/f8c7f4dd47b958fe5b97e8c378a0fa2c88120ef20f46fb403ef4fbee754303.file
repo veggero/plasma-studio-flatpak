@@ -1,0 +1,752 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The editor an element that makes sound but no picture gets: one lane per
+// recording, its channels along a time axis, a stretch of any of them
+// selectable to cut out or put an effect on, and the loudness of the whole
+// under them. It is the timeline drawn for sound: its pieces are the
+// timeline's clips, picked, cut, moved, trimmed and taken out by the
+// timeline's own selection, keys, menu and edits (TimelineEdits), over the
+// same in and out marks; what is its own is drawing them (one lane per file,
+// waveforms, the loudness) and their sound (AudioEditorEdits: volume
+// envelopes, fades, a file muted, an effect on a stretch).
+Rectangle {
+    id: audioRoot
+
+    required property var manager
+    property bool active: true
+    // Off when another panel already shows the time, e.g. the timeline's header.
+    property bool showTransport: true
+    // Where the loudness lane draws its target line, in LUFS: the level the
+    // first Export normalising its sound aims for, else the podcasts' -16.
+    readonly property real loudnessTarget: audioRoot.renders.map(n => n.loudness).find(l => l < 0) ?? -16
+    // The document's Render nodes.
+    readonly property var renders: [...documentRenders.nodes]
+    Studio.NodesOfType {
+        id: documentRenders
+        manager: audioRoot.manager
+        type: "Render"
+    }
+    readonly property var activeNodeItem: audioRoot.manager.activeNode
+
+    readonly property real gutterWidth: 52
+    readonly property real labelHeight: 22
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+    clip: true
+
+    // Not while playing: the renders wait, and leave playback the machine.
+    readonly property Studio.AudioChains chains: Studio.AudioChains {
+        manager: audioRoot.manager
+        mayRender: audioRoot.active && !audioRoot.playing
+    }
+
+    function chainKeyFor(segment) { return audioRoot.chains.revision >= 0 ? audioRoot.chains.keyFor(segment) : "" }
+    function chainGain(ref) { return audioRoot.chains.revision >= 0 ? audioRoot.chains.gainOf(ref) : 1 }
+
+    // Every audio-bearing piece, and one lane per source holding every piece of it (AudioEditorEdits).
+    readonly property var segments: edits.segments
+    readonly property var lanes: edits.lanes
+    readonly property var laneSources: audioRoot.lanes.map(l => l.source)
+
+    // What a lane delegate reads while its index is briefly past the end of
+    // the array, between the lanes changing and the Repeater dropping the row.
+    readonly property var noLane: ({ source: "", label: "", start: 0, segments: [] })
+
+    // Whether this view is the right one for what is active: sound and no picture.
+    readonly property bool suitsActiveNode: audioRoot.lanes.length > 0 && !audioRoot.drawsAnything
+    readonly property bool drawsAnything: {
+        let n = audioRoot.activeNodeItem
+        return !!n && n.width > 0 && n.height > 0 && !Studio.SourceChain.soundOnly(n)
+    }
+
+    function isContainerNode(node) { return !!node && node.targets !== undefined && !!node.targets }
+
+    // The active node when it is a container, else whatever holds it. Written,
+    // not bound: containerOf answers no change signal.
+    property var editGroup: null
+    readonly property bool isContainer: audioRoot.isContainerNode(audioRoot.editGroup)
+    // What plays, is measured and carries the playhead: what the lanes show,
+    // every piece of the group and every effect on them. A sound opened on its
+    // own is active inside the group a cut needs; heard alone, it played and
+    // measured the recording as it came in, a muted stretch and all.
+    readonly property var heardNode: audioRoot.isContainer ? audioRoot.editGroup : audioRoot.activeNodeItem
+
+    function refreshEditGroup() {
+        let group = null
+        let node = audioRoot.activeNodeItem
+        if (node) {
+            group = audioRoot.isContainerNode(node) ? node : audioRoot.manager.containerOf(node)
+            if (!audioRoot.isContainerNode(group)) group = node
+            // A timeline lane's Group is heard on its page, with the other lanes.
+            else group = audioRoot.manager.shownGroup(group)
+        }
+        tracks.groupItem = audioRoot.isContainerNode(group) ? group : null
+        audioRoot.editGroup = group
+    }
+
+    onActiveNodeItemChanged: audioRoot.refreshEditGroup()
+    Component.onCompleted: refreshEditGroup()
+
+    Studio.TimelineTracks { id: tracks; frozen: gesture.dragging; keepsSolo: true }
+    readonly property alias edits: edits
+    readonly property alias timelineEdits: timelineEdits
+    readonly property alias axis: timeAxis
+    readonly property alias clock: clock
+    readonly property alias selection: selection
+    readonly property alias gesture: gesture
+    readonly property alias commands: commands
+    readonly property alias keys: timelineKeys
+    readonly property alias tracks: tracks
+
+    // The timeline's own parts, over this view's group: where the playhead and the
+    // marks are, which clips are picked, the tool and the drag in hand, the edits.
+    Studio.TimelineMarkers { id: markers; groupItem: clock.groupItem }
+    Studio.TimelineClock {
+        id: clock
+        manager: audioRoot.manager
+        tracks: tracks
+        markers: markers
+        axis: timeAxis
+        groupItem: audioRoot.editGroup
+        onFrames: false
+        onSeekRequested: (time) => audioRoot.seekTo(time)
+    }
+    Studio.TimelineSelection {
+        id: selection
+        manager: audioRoot.manager
+        tracks: tracks
+        keysTo: timelineKeys
+    }
+    Studio.TimelineGesture {
+        id: gesture
+        axis: timeAxis
+        tracks: tracks
+    }
+    Studio.TimelineCommands {
+        id: commands
+        manager: audioRoot.manager
+        tracks: tracks
+        edits: timelineEdits
+        axis: timeAxis
+        clock: clock
+        selection: selection
+        rangeSources: audioRoot.selectionSources
+    }
+    Studio.TimelineEdits {
+        id: timelineEdits
+        manager: audioRoot.manager
+        tracks: tracks
+        chains: audioRoot.chains
+        // Sound is cut between frames: a stretch ends where it is heard to. A picture
+        // the edit reaches - footage heard whole, a split's picture half - stays on frames.
+        frameStep: 0
+        pictureFrameStep: clock.frameStep
+        // A key takes what the lanes here show, and what is linked to it.
+        heardOnly: true
+        markIn: clock.markIn
+        markOut: clock.markOut
+        ripple: gesture.rippleArmed
+        rippleEveryLane: Studio.AppSettings.rippleEveryLane
+        snapReach: audioRoot.snapPixels / Math.max(1e-6, timeAxis.timeScale)
+        snapExtras: clock.snapExtras
+        loneElement: audioRoot.isContainer ? null : audioRoot.editGroup
+        onWrapped: audioRoot.refreshEditGroup()
+        onSelectRequested: (refs, alone) => selection.select(refs, false, alone)
+        onSelectionCleared: selection.clear()
+        onHoldViewRequested: audioRoot.holdView()
+        onMarksCleared: audioRoot.clearSelection()
+        onSeekRequested: (time) => clock.requestSeek(time)
+    }
+    Studio.TimelineKeys {
+        id: timelineKeys
+        manager: audioRoot.manager
+        tracks: tracks
+        edits: timelineEdits
+        axis: timeAxis
+        markers: markers
+        clock: clock
+        selection: selection
+        gesture: gesture
+        commands: commands
+        shown: audioRoot.active && audioRoot.lanes.length > 0
+        Accessible.name: i18n("Audio editor")
+        Accessible.description: audioRoot.hasSelection
+            ? i18n("Selected %1 to %2", audioRoot.formatTime(audioRoot.selectionStart), audioRoot.formatTime(audioRoot.selectionEnd)) : ""
+        // With nothing picked, the menu key opens the stretch's menu at the playhead.
+        menuWithoutClip: audioRoot.lanes.length > 0
+        onMenuRequested: audioRoot.openMenu(selection.clip, audioRoot.playheadTime)
+    }
+
+    // A graph edit may have moved the node into another container, or wired a
+    // container around it after it became active.
+    Connections {
+        target: tracks
+        function onChanged() { audioRoot.refreshEditGroup() }
+    }
+    Connections {
+        target: audioRoot.manager.connections
+        function onCountChanged() { audioRoot.refreshEditGroup() }
+    }
+    // An undo or a redo keeps the view where it is, as the edit it takes back or makes again did:
+    // a ripple undone lengthens the programme without zooming the view out.
+    Connections {
+        target: audioRoot.manager
+        function onUndoStepping() { audioRoot.holdView() }
+        // A lane locked on the timeline holds its clips here too.
+        function onLocksChanged() { tracks.rebuild() }
+    }
+
+    readonly property real totalSpan: Math.max(1, audioRoot.segments.reduce((end, s) => Math.max(end, s.start + s.duration), 0))
+
+    Studio.TimeAxis {
+        id: timeAxis
+        viewWidth: Math.max(1, laneArea.width - audioRoot.gutterWidth)
+        totalSpan: audioRoot.totalSpan
+        // Well past fitting everything: a piece being moved wants somewhere to go.
+        minZoom: 0.05
+    }
+
+    // Its own controller and engine, the way the preview has its own. The
+    // controller is parked offscreen and asks a pixel of its target, as the
+    // preview's is: a sound split off footage is heard through the page, and
+    // drawn here that page would show whole under the lanes and be rendered
+    // at the editor's size every frame it changes.
+    Item {
+        x: -100000
+        y: -100000
+
+        Studio.PlaybackController {
+            id: controller
+            target: audioRoot.active ? audioRoot.heardNode : null
+            loop: audioRoot.loop
+            loopFrom: audioRoot.hasSelection ? audioRoot.selectionStart : 0
+            loopTo: audioRoot.hasSelection ? audioRoot.selectionEnd : 0
+            speed: Studio.Shuttle.speed
+            reverse: Studio.Shuttle.reverse
+            textureWidth: 1
+            textureHeight: 1
+        }
+    }
+    readonly property alias controller: controller
+
+    Studio.MiniAudioEngine {
+        id: engine
+        target: audioRoot.active && audioRoot.heardNode && audioRoot.heardNode.audioPart ? audioRoot.heardNode.audioPart : null
+        // Played backwards, nothing is heard.
+        playing: controller.playing && !controller.starting && !controller.reverse
+        timestamp: audioRoot.heardNode ? audioRoot.heardNode.timestamp : 0
+        volume: Studio.PlaybackPrefs.level
+        speed: controller.speed
+    }
+    readonly property alias engine: engine
+
+    // The loudness of everything the container plays, for the loudness lane.
+    Studio.LoudnessAnalysis {
+        id: loudness
+        audioPart: engine.target
+        duration: audioRoot.totalSpan
+        focusTime: timeAxis.timeAt(timeAxis.viewWidth / 2)
+        mayRender: audioRoot.chains.mayRender
+    }
+
+    readonly property bool playing: controller.playing
+    readonly property real playheadTime: audioRoot.heardNode && audioRoot.heardNode.timestamp !== undefined ? audioRoot.heardNode.timestamp : 0
+    readonly property real endTime: audioRoot.totalSpan
+    // Whether the monitor loops; the user's, shared by every transport. The
+    // controller runs the selection over and over when there is one, else everything.
+    readonly property bool loop: Studio.PlaybackPrefs.loop
+
+    onActiveChanged: {
+        if (!audioRoot.active && controller.playing) controller.pause()
+    }
+    onPlayheadTimeChanged: {
+        timeAxis.follow(audioRoot.playheadTime)
+    }
+
+    function seekTo(t) {
+        controller.pauseForSeek()
+        if (controller.target) controller.target.timestamp = Math.max(0, t)
+    }
+
+    function togglePlay() {
+        let node = controller.target
+        if (controller.playing) return controller.pause()
+        if (node && !controller.reverse && node.timestamp >= node.duration) node.timestamp = node.t
+        controller.play()
+    }
+
+    // Play In to Out (Shift+Space), as in the preview: from the in mark, stopping at the out mark.
+    Studio.RangePlay {
+        id: rangePlay
+        monitor: audioRoot
+        span: audioRoot.hasSelection ? { from: audioRoot.selectionStart, to: audioRoot.selectionEnd } : null
+    }
+    function playInToOut() { rangePlay.toggle() }
+    readonly property bool playingInToOut: rangePlay.playing
+
+    property bool spectrogram: false
+
+    // Lanes heard alone, by source: the timeline's solo, the file's clips its
+    // lanes' (TimelineTracks::soloFile). Monitoring only, never saved nor undone;
+    // a lone element has nothing to be heard alone against.
+    readonly property var soloed: tracks.soloedFiles
+    readonly property bool canSolo: !!tracks.groupItem
+    function toggleSolo(source) {
+        tracks.soloFile(source, !audioRoot.soloed.includes(source))
+    }
+
+    // Each lane's channel height, by file (its folder and name: two takes named
+    // alike in two folders are two lanes, and the project may move), where it
+    // was dragged away from fitting: saved with what is edited, as the
+    // timeline's lanes keep theirs.
+    readonly property var heightNotes: audioRoot.editGroup ? audioRoot.manager.editorNotes(audioRoot.editGroup) : null
+    readonly property var laneHeights: {
+        try { return JSON.parse(audioRoot.heightNotes?.heights || "{}") } catch (e) { return {} }
+    }
+    function heightKey(source) { return source.split("/").slice(-2).join("/") }
+    function laneHeight(source) { return audioRoot.laneHeights[audioRoot.heightKey(source)] ?? audioRoot.fittedChannelHeight }
+    // No height (0) gives the lane back its fitted one.
+    function setLaneHeight(source, h) {
+        if (!audioRoot.editGroup) return
+        let next = Object.assign({}, audioRoot.laneHeights)
+        if (h > 0) next[audioRoot.heightKey(source)] = Math.round(Math.max(36, Math.min(240, h)))
+        else delete next[audioRoot.heightKey(source)]
+        audioRoot.manager.setNodeProperty(audioRoot.editGroup, "heights", Object.keys(next).length ? JSON.stringify(next) : "")
+    }
+    // What fills the view with no lane resized; lanes never shrink past legible.
+    readonly property real fittedChannelHeight: {
+        let channels = 0
+        for (let i = 0; i < laneRepeater.count; ++i) {
+            let lane = laneRepeater.itemAt(i)
+            if (lane) channels += lane.channelCount
+        }
+        let room = body.laneRoom - audioRoot.lanes.length * (audioRoot.labelHeight + 1)
+        return channels > 0 ? Math.max(48, Math.min(120, room / channels)) : 80
+    }
+
+    // A stretch of some lanes, in the container's clock: the in and out marks, the
+    // timeline's, over the lanes picked (every lane for none).
+    readonly property real selectionStart: clock.rangeFrom
+    readonly property real selectionEnd: Math.min(clock.rangeTo, audioRoot.totalSpan)
+    // A lane gone keeps its place here, and with it nothing to take: the marks are the timeline's too, and stay.
+    property var selectionSources: []
+    // Marks let go of, anywhere, take the lanes picked with them.
+    Connections {
+        target: clock
+        function onHasRangeChanged() { if (!clock.hasRange) audioRoot.selectionSources = [] }
+    }
+    readonly property bool hasSelection: clock.hasRange && audioRoot.selectionEnd > audioRoot.selectionStart + 0.5
+    // Whether a lane is in the stretch.
+    function inSelection(source) { return audioRoot.hasSelection && (audioRoot.selectionSources.length === 0 || audioRoot.selectionSources.includes(source)) }
+    readonly property real snapPixels: 8
+
+    // On clip edges, the playhead, the marks and the markers, as the timeline's
+    // snapping has it (N; Shift or Ctrl the other way for one drag).
+    function snap(time, modifiers) {
+        let mods = modifiers === undefined ? Studio.ModifierWatcher.modifiers : modifiers
+        return clock.snapsNow(mods) && timeAxis.timeScale > 0 ? tracks.snapPoint(time, audioRoot.snapPixels / timeAxis.timeScale, [], clock.snapExtras) : time
+    }
+
+    // "M:SS.cc"
+    function formatTime(ms) {
+        let cs = Math.max(0, Math.round(ms / 10))
+        let s = Math.floor(cs / 100)
+        return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") + "." + String(cs % 100).padStart(2, "0")
+    }
+
+    function clearSelection() {
+        audioRoot.selectionSources = []
+        if (clock.hasRange) clock.clearMarks()
+    }
+
+    // The marks put round `a` to `b` over `sources` (every lane for none).
+    function setSelection(a, b, sources) {
+        if (sources !== undefined) audioRoot.selectionSources = sources
+        clock.setMarks(Math.max(0, Math.min(a, b)), Math.min(audioRoot.totalSpan, Math.max(a, b)))
+    }
+
+    // The lanes from `a` to `b`, both sources, in the order they are drawn.
+    function sourcesBetween(a, b) {
+        let i = audioRoot.laneSources.indexOf(a), j = audioRoot.laneSources.indexOf(b)
+        if (i < 0 || j < 0) return a ? [a] : []
+        return audioRoot.laneSources.slice(Math.min(i, j), Math.max(i, j) + 1)
+    }
+
+    function laneAt(y) {
+        let lane = laneColumn.childAt(10, y)
+        return lane && lane.laneData ? lane : null
+    }
+    function sourceAt(y) {
+        let lane = audioRoot.laneAt(y)
+        return lane ? lane.laneData.source : ""
+    }
+
+    Studio.AudioEditorEdits {
+        id: edits
+        chains: audioRoot.chains
+        manager: audioRoot.manager
+        group: audioRoot.editGroup
+        tracks: audioRoot.isContainer ? tracks : null
+    }
+
+    // An edit changes what is there, not where you are looking: the axis is
+    // frozen across it, then held at the scale and left edge it had.
+    function holdView() {
+        timeAxis.frozenScale = timeAxis.timeScale
+        timeAxis.frozen = true
+        timeAxis.holdView(timeAxis.frozenScale)
+        holdRestore.restart()
+    }
+
+    Timer {
+        id: holdRestore
+        interval: 0
+        onTriggered: {
+            // The lanes read now, not a moment later as after an undo, which would rescale the
+            // view once let go: the span is what the edit left, and the scale is kept over it.
+            if (tracks.groupItem) tracks.rebuild()
+            if (timeAxis.viewWidth > 0) timeAxis.holdScale(timeAxis.frozenScale, timeAxis.heldEdge)
+            timeAxis.frozen = false
+        }
+    }
+
+    // ---- the pointer, as the timeline's: a press on a piece picks it (TimelineSelection.pick),
+    // and a drag past the drag distance is one of the timeline's (TimelineEdits.startDrag),
+    // drawn by the gesture until it is let go.
+    function pickPiece(ref, modifiers) { selection.pick(ref, modifiers, !!(modifiers & Qt.AltModifier)) }
+    // The lane a clip is on, as the timeline lists it, for what a drag carries.
+    function laneInfoOf(ref) {
+        const clip = tracks.laneCount >= 0 ? tracks.clipFor(ref) : null
+        return clip && clip.targetRef ? tracks.lanes.find(l => l.index === clip.lane) ?? null : null
+    }
+    // Where on the timeline's lanes a drag of `ref` is: its own lane, which a sound keeps here.
+    function laneYOf(ref) {
+        const lane = ref ? audioRoot.laneInfoOf(ref) : null
+        return lane ? lane.y + lane.height / 2 : 0
+    }
+    property var dragRef: null
+    // `how` "clip", "trim" (an `edge`; where it meets the next piece the cut rolls) or "spacer"; `holder` abandon()s it on Escape.
+    function startDrag(how, ref, edge, modifiers, time, holder) {
+        // With the trim tool, the bar slips what the piece plays (Alt: slides it between its neighbours).
+        if (how === "clip" && gesture.trimArmed) how = modifiers & Qt.AltModifier ? "slide" : "slip"
+        let index = ref ? tracks.clipIndexOf(ref) : -1, partner = -1
+        if (how === "trim" && !gesture.rippleArmed) {
+            const other = tracks.neighbour(index, edge === "right")
+            const row = tracks.clip(index), o = other >= 0 ? tracks.clip(other) : null
+            if (o && Math.abs((edge === "right" ? o.start - row.end : row.start - o.end)) < 1) {
+                partner = edge === "right" ? other : index
+                index = edge === "right" ? index : other
+                edge = "roll"
+            }
+        }
+        const state = timelineEdits.startDrag(how, index, edge, partner, modifiers, time, selection.refs)
+        if (state === undefined || state === null) return false
+        audioRoot.dragRef = ref
+        audioRoot.dragHolder = holder
+        gesture.begin()
+        gesture.draw(state)
+        return true
+    }
+    function dragTo(time, modifiers) {
+        if (!audioRoot.dragHolder) return
+        dragScroll.viewX = timeAxis.viewXOf(time)
+        dragScroll.modifiers = modifiers
+        gesture.draw(timelineEdits.dragTo(time, audioRoot.laneYOf(audioRoot.dragRef), clock.snapsNow(modifiers)))
+    }
+    // Near either end the view scrolls along, faster the closer the pointer, as on the timeline;
+    // the drag follows to where the pointer now is in time.
+    Timer {
+        id: dragScroll
+        property real viewX: 0
+        property int modifiers: 0
+        interval: 16
+        repeat: true
+        running: !!audioRoot.dragHolder && !audioRoot.dragHolder.scrollsItself && gesture.dragging
+        onTriggered: {
+            const margin = 36, x = dragScroll.viewX
+            const dx = x < margin ? -(margin - x) : x > timeAxis.viewWidth - margin ? x - (timeAxis.viewWidth - margin) : 0
+            if (!dx) return
+            const max = Math.max(0, timeAxis.contentWidth - timeAxis.viewWidth / 2)
+            const before = timeAxis.scrollX
+            timeAxis.scrollX = Math.max(Math.min(0, timeAxis.scrollX), Math.min(max, timeAxis.scrollX + dx * 0.5))
+            if (timeAxis.scrollX !== before) audioRoot.dragTo(timeAxis.timeAt(x), dragScroll.modifiers)
+        }
+    }
+    function endDrag(write) {
+        if (!audioRoot.dragHolder) return
+        audioRoot.dragHolder = null
+        audioRoot.dragRef = null
+        const refused = write && gesture.moveRefs.length > 0 && !gesture.moveValid ? gesture.moveRefs : null
+        gesture.end(write ? () => timelineEdits.writeDrag() : null)
+        // A move onto another clip goes back, eased, as on the timeline.
+        if (refused) gesture.settle()
+    }
+
+    function joinable(a, b) { return edits.revision >= 0 && tracks.laneCount >= 0 && timelineEdits.canJoin([a.ref, b.ref]) }
+    function joinPieces(a, b) { timelineEdits.joinClips([a.ref, b.ref]) }
+
+    // Takes the selection out, as Delete does: `ripple` closes the gap behind it.
+    function removeSelection(ripple) { if (audioRoot.hasSelection) commands.removeRange(ripple) }
+
+    // Never dropOntoCanvas: a Canvas is a picture, the one thing this view has none of.
+    function dropAt(node, viewX) { return audioRoot.addAt(node, audioRoot.snap(timeAxis.timeAt(viewX - audioRoot.gutterWidth))) }
+    // In the group, which an element alone is given first.
+    function addAt(node, time) { return timelineEdits.ensureGroup() ? edits.addAtTime(node, time) : time }
+
+    function chainIsActive(ref) {
+        return Studio.SourceChain.from(ref).some(n => n === audioRoot.activeNodeItem || n === audioRoot.manager.selectedNode)
+    }
+
+    // The piece being worked on, where an effect goes with no stretch picked out.
+    readonly property var currentSegment: audioRoot.segments.find(s => audioRoot.chainIsActive(s.ref)) || null
+
+    // Where an effect from the header lands: just the selected stretch of the
+    // selected lanes, else the piece being worked on.
+    function applyEffect(component) {
+        if (audioRoot.hasSelection) timelineEdits.applyToRange(component, audioRoot.selectionStart, audioRoot.selectionEnd, audioRoot.selectionSources)
+        else edits.applyToWhole(component, audioRoot.currentSegment ? audioRoot.currentSegment.ref : audioRoot.activeNodeItem)
+    }
+
+    // The label under a ducked stretch: which other lane is talking there.
+    function duckedUnder(segment, from, to) { return audioRoot.segments.length >= 0 && edits.revision >= 0 ? edits.duckedUnder(segment, from, to) : "" }
+
+    Kirigami.PlaceholderMessage {
+        anchors.centerIn: parent
+        width: parent.width - Kirigami.Units.largeSpacing * 4
+        visible: audioRoot.lanes.length === 0
+        icon.name: "audio-x-generic"
+        text: i18n("Nothing to hear here")
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+        visible: audioRoot.lanes.length > 0
+
+        AudioEditorHeader {
+            Layout.fillWidth: true
+            axis: timeAxis
+            spectrogram: audioRoot.spectrogram
+            gesture: gesture
+            clock: clock
+            hasSelection: audioRoot.hasSelection
+            selectionStart: audioRoot.selectionStart
+            selectionEnd: audioRoot.selectionEnd
+            formatTime: audioRoot.formatTime
+            onSpectrogramToggled: (on) => audioRoot.spectrogram = on
+        }
+
+        Item {
+            id: body
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            // What the lanes may take before the loudness lane stops following them and holds the bottom.
+            readonly property real laneRoom: body.height - ruler.height - loudnessLane.height - loudnessLane.gap - timeScroll.room
+
+            AudioRuler {
+                id: ruler
+                x: audioRoot.gutterWidth
+                width: parent.width - audioRoot.gutterWidth - laneScroll.room
+                axis: timeAxis
+                tracks: tracks
+                clock: clock
+                keysTo: timelineKeys
+            }
+            Rectangle {
+                width: audioRoot.gutterWidth
+                height: ruler.height
+                color: Kirigami.Theme.backgroundColor
+                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: ruler.edgeColor }
+            }
+
+            Flickable {
+                id: laneArea
+                // Hover reaches a parent's handler whatever the lanes over the select area take.
+                HoverHandler { id: laneHover }
+                anchors.top: ruler.bottom
+                height: Math.min(laneColumn.implicitHeight, body.laneRoom)
+                // The lanes, and the ruler and loudness with them, leave their scroll bar a strip of its own.
+                width: parent.width - laneScroll.room
+                contentHeight: laneColumn.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                interactive: false
+                ScrollBar.vertical: Studio.GutterScrollBar {
+                    id: laneScroll
+                    parent: body
+                    x: laneArea.width
+                    y: laneArea.y
+                    height: laneArea.height
+                }
+
+                AudioLaneSelectArea {
+                    width: laneArea.width
+                    height: Math.max(laneArea.height, laneColumn.implicitHeight)
+                    view: audioRoot
+                    axis: timeAxis
+                    z: 1
+                    pointerInside: laneHover.hovered
+                    pointer: Qt.point(laneHover.point.position.x, laneHover.point.position.y + laneArea.contentY)
+                }
+
+                Column {
+                    id: laneColumn
+                    width: laneArea.width
+                    z: 2
+
+                    // Counted, with the lane read out of the array: a model of
+                    // objects is copied into QVariant maps that keep raw node
+                    // pointers, and those dangle once a node is destroyed.
+                    Repeater {
+                        id: laneRepeater
+                        model: audioRoot.lanes.length
+
+                        AudioLane {
+                            required property int index
+                            readonly property var laneEntry: audioRoot.lanes[index] ?? audioRoot.noLane
+                            width: laneColumn.width
+                            view: audioRoot
+                            axis: timeAxis
+                            laneData: laneEntry
+                            channelHeight: audioRoot.laneHeight(laneEntry.source)
+                        }
+                    }
+                }
+            }
+
+            // Right under the last lane, the way a lane of its own would be.
+            LoudnessLane {
+                id: loudnessLane
+                readonly property real gap: 6
+                y: laneArea.y + laneArea.height + gap
+                width: parent.width - laneScroll.room
+                gutterWidth: audioRoot.gutterWidth
+                axis: timeAxis
+                analysis: loudness
+                target: audioRoot.loudnessTarget
+            }
+
+            // Under them all, as the timeline's: zoomed in, the way along.
+            Studio.AxisScrollBar {
+                id: timeScroll
+                objectName: "audioTimeScroll"
+                axis: timeAxis
+                x: audioRoot.gutterWidth
+                width: ruler.width
+                anchors.bottom: parent.bottom
+            }
+
+            // Over the ruler, the lanes and the loudness alike.
+            Item {
+                x: audioRoot.gutterWidth
+                width: ruler.width
+                height: body.height
+                clip: true
+                z: 30
+                Studio.TimePlayhead {
+                    groupItem: audioRoot.heardNode
+                    timeScale: timeAxis.timeScale
+                    scrollX: timeAxis.scrollX
+                }
+            }
+
+            // Over everything, taking only the wheel: Ctrl zooms about the pointer.
+            Studio.WheelRail {
+                objectName: "audioWheelRail"
+                anchors.fill: parent
+                timeAreaX: audioRoot.gutterWidth
+                axis: timeAxis
+                vertical: laneArea
+                frozen: timeAxis.frozen
+                z: 40
+            }
+        }
+
+        AudioTransport {
+            Layout.fillWidth: true
+            visible: audioRoot.showTransport
+            node: controller.target
+            playing: audioRoot.playing
+            loop: audioRoot.loop
+            totalSpan: audioRoot.totalSpan
+            onPlayToggled: audioRoot.togglePlay()
+            onSeekRequested: (time) => audioRoot.seekTo(time)
+            onStepRequested: (direction) => audioRoot.seekTo(audioRoot.playheadTime + direction * 1000)
+            onLoopToggled: (on) => Studio.PlaybackPrefs.loop = on
+        }
+    }
+
+    Studio.NodeDropArea {
+        objectName: "audioDropArea"
+        anchors.fill: parent
+        z: 80
+        manager: audioRoot.manager
+        useDropCoordinates: false
+        keysTo: timelineKeys
+        // Where the last sound of this drop ends: the next one follows it.
+        property real landedEnd: 0
+        onNodeReady: (node, dropX, dropY, index) => landedEnd = index > 0 ? audioRoot.addAt(node, landedEnd) : audioRoot.dropAt(node, dropX)
+    }
+
+    // The timeline's menu: what can be done to the picked clips, or to the
+    // stretch between the marks; besides, the stretch played on its own.
+    Studio.MenuLoader {
+        id: contextMenu
+        // Named through the view: inside the menu, `tracks` would be its own.
+        sourceComponent: Studio.ClipMenu {
+            manager: audioRoot.manager
+            tracks: audioRoot.tracks
+            edits: audioRoot.timelineEdits
+            clock: audioRoot.clock
+            selection: audioRoot.selection
+            commands: audioRoot.commands
+            keys: audioRoot.keys
+            player: audioRoot
+        }
+    }
+    // For `clip` (a row of tracks.clips) at `time`, or for the stretch and the place with none.
+    function openMenu(clip, time) {
+        const row = clip && clip.targetRef ? clip : null
+        contextMenu.load().openFor(row, time, row ? row.lane : -1)
+    }
+
+    Studio.FocusFrame {
+        radius: 0
+        z: 90
+        shown: timelineKeys.activeFocus && Studio.ModifierWatcher.keyboardNavigating
+    }
+
+    // A clip opened from the page it is on (a double-click on its lane): the way back.
+    readonly property var openedFrom: activeHolder.shownGroup
+    Studio.NodeContainer {
+        id: activeHolder
+        manager: audioRoot.manager
+        node: audioRoot.isContainerNode(audioRoot.activeNodeItem) ? null : audioRoot.activeNodeItem
+    }
+
+    // A rung of the window's Escape: the drag in flight (its area is `dragHolder`
+    // and abandon()s it) goes first, then the tool, then the selection, then the
+    // piece in hand, then back to the page the clip was opened from.
+    property var dragHolder: null
+    readonly property bool gestureActive: audioRoot.dragHolder !== null
+    readonly property bool canUnwind: audioRoot.active && audioRoot.lanes.length > 0
+                                      && (audioRoot.gestureActive || audioRoot.hasSelection || gesture.activeTool !== "" || audioRoot.pieceInHand || !!audioRoot.openedFrom)
+    readonly property bool pieceInHand: !!audioRoot.manager.selectedNode && audioRoot.currentSegment !== null
+    function unwind() {
+        if (audioRoot.dragHolder) audioRoot.dragHolder.abandon()
+        else if (gesture.activeTool !== "") gesture.activeTool = ""
+        else if (audioRoot.hasSelection) audioRoot.clearSelection()
+        else if (audioRoot.pieceInHand) selection.clear()
+        else if (audioRoot.openedFrom) audioRoot.manager.activeNode = audioRoot.openedFrom
+    }
+}

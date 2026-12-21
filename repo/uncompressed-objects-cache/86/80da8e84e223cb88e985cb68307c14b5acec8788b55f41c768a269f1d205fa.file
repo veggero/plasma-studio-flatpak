@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Exposure
+ * @description Brightness in stops, with lift, gamma, gain and offset wheels.
+ * @keywords brightness lift gamma gain offset stops levels
+ * @typedef {Effect} Exposure
+ * @category Color Grading
+ * @icon brightness-high
+ * @weight 100
+ * @param {slider<-3,3>} exposure - Exposure
+ * @unit exposure EV
+ * @param {colorwheel<-1,1>} lift - Lift
+ * @param {colorwheel<0,2>} gamma - Gamma
+ * @param {colorwheel<0,4>} gain - Gain
+ * @param {colorwheel<-1,1>} offset - Offset
+ */
+import QtQuick
+import Studio
+
+Effect {
+    perPixel: true
+    property real exposure: 0.0
+
+    property vector3d offset: Qt.vector3d(0.0, 0.0, 0.0)
+    property vector3d lift: Qt.vector3d(0.0, 0.0, 0.0)
+    property vector3d gain: Qt.vector3d(1.0, 1.0, 1.0)
+    property vector3d gamma: Qt.vector3d(1.0, 1.0, 1.0)
+
+    fragmentShader: "qrc:/shaders/exposure.frag.qsb"
+}

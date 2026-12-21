@@ -1,0 +1,93 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The picture a tone curve works on, as a faint red, green and blue
+// histogram behind the curve: a small still of it, taken again whenever
+// something upstream changes or the playhead moves while paused.
+Item {
+    id: root
+
+    // The element whose picture is measured: the curve node's target.
+    property var picture: null
+    property var manager
+    // [red, green, blue] heights, dark to light.
+    property var bins: []
+
+    readonly property var measured: root.picture ? (root.picture.outputSource ?? root.picture) : null
+
+    function refresh() { if (root.visible && root.measured) settle.restart() }
+
+    // While a still is taken the node is rendered by the manager's hidden
+    // preview, as a node's card does it; then one small grab.
+    property bool holding: false
+    function hold(on) {
+        if (!root.manager || root.holding === on) return
+        root.holding = on
+        on ? root.manager.beginStill() : root.manager.endStill()
+    }
+    Component.onDestruction: hold(false)
+
+    Timer {
+        id: settle
+        interval: 60
+        onTriggered: { root.hold(true); grabber.restart() }
+    }
+    Timer {
+        id: grabber
+        interval: 180
+        onTriggered: {
+            let item = root.measured
+            if (!item) { root.hold(false); return }
+            let ok = item.grabToImage(result => {
+                root.bins = Studio.ToneHistogram.bins(result.image, 64)
+                canvas.requestPaint()
+                root.hold(false)
+            }, Qt.size(96, 54))
+            if (!ok) root.hold(false)
+        }
+    }
+
+    onVisibleChanged: refresh()
+    onMeasuredChanged: refresh()
+    Component.onCompleted: refresh()
+
+    Connections {
+        target: root.manager
+        ignoreUnknownSignals: true
+        // Only what feeds the picture changes it.
+        function onNodeParamsChanged(n) { if (root.picture && root.manager.chainFrom(root.picture).includes(n)) root.refresh() }
+    }
+    Connections {
+        target: root.picture
+        ignoreUnknownSignals: true
+        function onTimestampChanged() { if (!root.picture.playing) root.refresh() }
+    }
+
+    Canvas {
+        id: canvas
+        anchors.fill: parent
+        opacity: 0.35
+        onPaint: {
+            let ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            let colors = ["rgba(255,70,70,0.55)", "rgba(70,210,110,0.5)", "rgba(80,140,255,0.55)"]
+            for (let c = 0; c < root.bins.length; ++c) {
+                let h = root.bins[c]
+                ctx.beginPath()
+                ctx.moveTo(0, height)
+                for (let i = 0; i < h.length; ++i) ctx.lineTo(i / (h.length - 1) * width, height - h[i] * height * 0.92)
+                ctx.lineTo(width, height)
+                ctx.closePath()
+                ctx.fillStyle = colors[c]
+                ctx.fill()
+            }
+        }
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+    }
+}

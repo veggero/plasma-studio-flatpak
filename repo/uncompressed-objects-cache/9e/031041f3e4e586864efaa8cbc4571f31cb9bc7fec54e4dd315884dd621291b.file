@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render color
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+
+// The file's colour: Rec.709 SDR at 8 or 10 bits, or Rec.2100 HDR (PQ or
+// HLG) at 10. Ten bits need HEVC, AV1 or ProRes, so asking for them on H.264
+// moves the codec along; ProRes has no 8-bit choice.
+OutputSetting {
+    id: root
+
+    readonly property string family: root.node ? Studio.ExportFormats.codecFamily(root.node.videoCodec, root.node.outputDepth) : ""
+    readonly property bool deep: root.family === "prores" || (!!root.node && root.node.outputDepth.startsWith("10"))
+    // Stills carry the one depth their format has, in SDR.
+    readonly property bool fixed: ["png", "gif", ""].includes(root.family)
+    readonly property string deepCodec: root.family === "av1" ? "av1" : root.family === "prores" ? "prores" : "h265"
+    readonly property var options: [
+        { label: i18n("Rec.709 · 8-bit SDR"), deep: false, transfer: "SDR" },
+        { label: i18n("Rec.709 · 10-bit SDR"), deep: true, transfer: "SDR" },
+        { label: i18n("Rec.2100 PQ · 10-bit HDR"), deep: true, transfer: "PQ" },
+        { label: i18n("Rec.2100 HLG · 10-bit HDR"), deep: true, transfer: "HLG" }
+    ].filter(o => o.deep || root.family !== "prores")
+    readonly property string transfer: root.deep && !root.fixed && !!root.node ? root.node.transfer : "SDR"
+
+    Studio.OutputCombo {
+        model: root.options.map(o => o.label)
+        currentIndex: root.options.findIndex(o => o.deep === root.deep && o.transfer === root.transfer)
+        richText: root.summary.colorLabel
+        enabled: !root.fixed
+        onActivated: (index) => {
+            const o = root.options[index]
+            if (!o.deep) root.writeValues({ outputDepth: "8-bit", transfer: "SDR" })
+            else root.writeValues({ outputDepth: "10-bit (HEVC)", videoCodec: root.deepCodec, transfer: o.transfer })
+        }
+    }
+}

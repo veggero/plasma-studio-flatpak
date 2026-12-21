@@ -1,0 +1,160 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// A media file becoming a node: made by the drop target that takes it, inside
+// that drop's undo step, or added at once with add(). A trimmed stretch lands
+// wrapped in a Clip.
+QtObject {
+    id: root
+
+    required property var manager
+    // The timeline's edits (TimelineEdits), which place an added file on its
+    // lanes when the page plays out over time; null for none.
+    property var lanes: null
+    // Where the last file added landed on the lanes, { lane, end }, or null.
+    property var landed: null
+
+    // Whether make() brings `source` in as the nodes of its drawing.
+    function drawsNodes(source, nodeType, asImage) { return nodeType === "Image" && !asImage && Studio.SvgImport.isSvgFile(String(source)) }
+
+    // The node `source` becomes, at graph position (x, y), not placed anywhere
+    // yet. An SVG comes in as the group of nodes it draws, or as an image when
+    // `asImage` asks for one or its drawing cannot be read.
+    function make(source, nodeType, x, y, asImage) {
+        if (!nodeType) return null
+        // A video file that only holds sound is an Audio: its own length, its
+        // waveform; a sound file that only holds a picture is a Video.
+        if (nodeType === "Video" || nodeType === "Audio") {
+            const held = Studio.MediaResolver.nodeTypeFor(String(source), true)
+            if (held === "Video" || held === "Audio") nodeType = held
+        }
+        let drawing = root.drawsNodes(source, nodeType, asImage) ? root.manager.importSvg(String(source)) : null
+        if (drawing) return drawing
+        let node = root.manager.createNode(nodeType, x || 0, y || 0)
+        // An effect's file (a .srt, a .cube) goes into the setting it reads it from.
+        if (node) root.manager.setNodeProperty(node, root.manager.mediaPathProperty(node) || "source", String(source))
+        return node
+    }
+
+    // `trim` is { inTime, outTime } in media ms, or null for the whole file.
+    // Into whatever the drop target put it in; a node nothing holds keeps the whole file.
+    function applyTrim(node, trim) {
+        if (!node || !trim) return
+        let owner = root.manager.containerOf(node)
+        if (!owner) return
+        let clip = root.manager.ensureModifier(node, owner, "Clip")
+        if (!clip) return
+        root.manager.setNodeProperty(clip, "start", trim.inTime)
+        root.manager.setNodeProperty(clip, "duration", Math.max(1, trim.outTime - trim.inTime))
+    }
+
+    // How long `source` lasts on the lanes as `node` reads it, `trim` taken: a
+    // still as long as a clip is, a Video given a numbered picture as the run it starts.
+    function lengthOf(source, trim, node) {
+        if (trim) return trim.outTime - trim.inTime
+        const run = node && Studio.JSDocParser.getComponentName(node) === "Video" ? Studio.MediaLibrary.sequenceOf(String(source)) : null
+        return run?.durationMs || Studio.MediaLibrary.info(String(source)).durationMs || Studio.AppSettings.stillSeconds * 1000
+    }
+
+    // Into the group being edited, at its playhead - on the lanes when it has
+    // them - or as the document when there is none. `how` is "insert" or
+    // "overwrite" for a three-point edit onto the lanes (TimelineEdits.placeFile);
+    // `at` is a time on the lanes to use instead of the playhead. `asImage` as make() takes it.
+    function add(source, nodeType, trim, how, at, asImage) {
+        root.manager.journal.beginGesture(i18nc("@action:undo %1 a file's name", "Add %1", Studio.MediaResolver.fileName(String(source))))
+        let node = root.make(source, nodeType, 0, 0, asImage)
+        root.landed = null
+        if (!node) { root.manager.journal.cancelGesture(); return null }
+        root.place(node, source, trim, how, at)
+        root.manager.journal.endGesture()
+        return node
+    }
+
+    // A node made from `source` into the group being edited, as add() puts it.
+    function place(node, source, trim, how, at) {
+        if (root.lanes?.takesFiles) {
+            let shape = trim ? (n => root.applyTrim(n, trim)) : null
+            root.landed = how ? root.lanes.placeFile(node, shape, root.lengthOf(source, trim, node), how, at ?? -1)
+                              : root.lanes.addAtPlayhead(node, shape, at ?? -1)
+            return
+        }
+        root.manager.dropOntoCanvas(node, 0, 0)
+        if (!trim) return
+        root.applyTrim(node, trim)
+        let owner = root.manager.containerOf(node)
+        let delay = owner ? root.manager.ensureModifier(node, owner, "Delay") : null
+        if (delay) root.manager.setNodeProperty(delay, "dT", owner.timestamp)
+    }
+
+    // `files` ({ file, ... } to make, or { node } made) without the files that
+    // are there but give nothing to show or hear - empty, damaged, not what
+    // their names say - each said in a notice of its own, rather than made a
+    // clip that only says "Cannot read file".
+    function readable(files) {
+        return files.filter(f => {
+            const why = f.node ? "" : Studio.MediaResolver.readError(String(f.file))
+            if (why !== "") Studio.AppNotifier.unreadableFile(Studio.MediaResolver.localPath(String(f.file)), why)
+            return why === ""
+        })
+    }
+
+    // Several files as one step, on the lanes one after another: each
+    // { file, type, trim } to make, or { node, file, trim } already made.
+    function addAll(files, how, asImage) {
+        files = root.readable(files)
+        if (files.length === 0) return
+        root.manager.journal.beginGesture(files.length === 1 ? i18nc("@action:undo %1 a file's name", "Add %1", Studio.MediaResolver.fileName(String(files[0].file)))
+                                                             : i18ncp("@action:undo", "Add %1 File", "Add %1 Files", files.length))
+        root.landed = null
+        // Files effects read go on the clips selected before the others land and are selected.
+        const worn = f => !f.node && Studio.MediaResolver.effectTypeFor(String(f.file)) !== ""
+        for (const f of files.filter(worn)) root.wear(f.file, f.type)
+        for (const f of files.filter(f => !worn(f))) {
+            let at = root.landed?.end ?? -1
+            if (f.node) root.place(f.node, f.file, f.trim ?? null, how, at)
+            else root.add(f.file, f.type, f.trim, how, at, asImage)
+        }
+        root.manager.journal.endGesture()
+    }
+
+    // What the effect `nodeType` goes on when its file is added rather than
+    // dropped: the top of each selected element's chain, as a drop onto its
+    // clip takes it, once an element, and only one the effect works on.
+    function wearers(nodeType) {
+        const port = Studio.JSDocParser.getNodeInputs(nodeType).find(p => p.name === "target")
+        let out = [], elements = []
+        for (const n of root.manager.selectedNodes) {
+            const element = root.manager.isPinned(n) ? null : root.manager.elementBehind(n)
+            if (!element || elements.includes(element)) continue
+            elements.push(element)
+            const chain = root.manager.elementChain(element)
+            const top = chain[chain.length - 1]
+            if (port && root.manager.selectionSatisfiesType(top, port.type) && Studio.GraphTypes.effectFits(root.manager, top, nodeType)) out.push(top)
+        }
+        return out
+    }
+
+    // A file an effect reads (a .srt, a .cube), as that effect on top of the
+    // effects of each of wearers(); with none, a hint where it goes.
+    function wear(source, nodeType) {
+        const on = root.wearers(nodeType)
+        if (on.length === 0) {
+            Studio.AppNotifier.info(i18n("Select a clip for %1", Studio.MediaResolver.fileName(String(source))),
+                                    i18n("Or drag it onto a clip in the timeline or the preview."))
+            return null
+        }
+        let first = null
+        for (const top of on) {
+            const node = root.make(source, nodeType, 0, 0)
+            if (!node) continue
+            root.manager.placeOrAppend(node, root.manager.effectsTop(top))
+            first = first ?? node
+        }
+        if (first && on.length === 1) root.manager.selectedNode = first
+        return first
+    }
+}

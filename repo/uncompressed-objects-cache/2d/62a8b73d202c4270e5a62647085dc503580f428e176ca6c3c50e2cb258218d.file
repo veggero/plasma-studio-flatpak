@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Two chips over the 3D picture's top edge: on the left what the handles do
+// and along which axes, on the right how the view looks - its lens, framing
+// the selection, the floor.
+Item {
+    id: bar
+
+    required property var tool
+
+    anchors.fill: parent
+    z: 12
+
+    // Just above the picture, or inside its top when the view is too tight;
+    // under those of the view's own chips over the corner it would meet (where
+    // the selection sits, how it moves), short of the picture's bottom.
+    readonly property real chipY: {
+        const top = tool.topInset + Kirigami.Units.largeSpacing
+        let y = Math.max(top, tool.pictureRect.y - modes.height - Kirigami.Units.largeSpacing)
+        for (const c of [...tool.cornerChips].sort((a, b) => a.y - b.y))
+            if (c.x < modes.x + modes.width && modes.x < c.x + c.width && c.y < y + modes.height)
+                y = Math.max(y, c.y + c.height + Kirigami.Units.smallSpacing)
+        return Math.max(top, Math.min(y, tool.pictureRect.y + tool.pictureRect.height - modes.height - Kirigami.Units.largeSpacing))
+    }
+
+    Studio.CanvasChip {
+        id: modes
+        objectName: "scene3DModes"
+        x: Math.max(tool.topInset + Kirigami.Units.largeSpacing, bar.tool.pictureRect.x)
+        y: bar.chipY
+
+        contentItem: RowLayout {
+            spacing: 0
+
+            // The mode is one string, so its buttons are one list.
+            Repeater {
+                model: [
+                    { mode: "move", text: i18nc("@action:button 3D handles", "Move"), icon: "transform-move", hint: i18n("Ctrl snaps to the floor grid") },
+                    { mode: "turn", text: i18nc("@action:button 3D handles", "Rotate"), icon: "transform-rotate",
+                      hint: i18n("Ctrl turns in %1° steps", String(bar.tool.gizmo.turnStep)) },
+                    { mode: "stretch", text: i18nc("@action:button 3D handles", "Scale"), icon: "transform-scale", hint: i18n("Ctrl scales in tenths") },
+                ]
+
+                delegate: ToolButton {
+                    required property var modelData
+                    text: modelData.text
+                    icon.name: modelData.icon
+                    checkable: true
+                    autoExclusive: true
+                    Binding on checked { value: bar.tool.mode === modelData.mode }
+                    onClicked: bar.tool.mode = modelData.mode
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    ToolTip.text: modelData.hint
+                }
+            }
+
+            Studio.CanvasChipSeparator {}
+
+            ToolButton {
+                id: spaceButton
+                text: bar.tool.localAxes ? i18nc("@action:button handle axes", "Local") : i18nc("@action:button handle axes", "Global")
+                icon.name: "arrow-down"
+                icon.width: 12
+                icon.height: 12
+                LayoutMirroring.enabled: true
+                enabled: bar.tool.mode !== "stretch"
+                down: spaceMenu.visible || pressed
+                onClicked: spaceMenu.popup(spaceButton, 0, spaceButton.height + Kirigami.Units.smallSpacing)
+                ToolTip.visible: hovered && !spaceMenu.visible
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18n("Handle axes")
+
+                Menu {
+                    id: spaceMenu
+                    MenuItem {
+                        text: i18nc("@action:inmenu handle axes", "Local")
+                        checkable: true
+                        checked: bar.tool.localAxes
+                        onTriggered: bar.tool.localAxes = true
+                    }
+                    MenuItem {
+                        text: i18nc("@action:inmenu handle axes", "Global")
+                        checkable: true
+                        checked: !bar.tool.localAxes
+                        onTriggered: bar.tool.localAxes = false
+                    }
+                }
+            }
+        }
+    }
+
+    Studio.CanvasChip {
+        objectName: "scene3DView"
+        x: Math.min(bar.width - width - Kirigami.Units.largeSpacing, bar.tool.pictureRect.x + bar.tool.pictureRect.width - width)
+        y: bar.chipY
+
+        contentItem: RowLayout {
+            spacing: 0
+
+            ToolButton {
+                id: lensButton
+                text: bar.tool.flatLens ? i18nc("@action:button 3D projection", "Orthographic") : i18nc("@action:button 3D projection", "Perspective")
+                icon.name: "camera-photo"
+                down: lensMenu.visible || pressed
+                onClicked: lensMenu.popup(lensButton, 0, lensButton.height + Kirigami.Units.smallSpacing)
+                ToolTip.visible: hovered && !lensMenu.visible
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18n("Projection and view angle")
+
+                Menu {
+                    id: lensMenu
+                    MenuItem {
+                        text: i18nc("@action:inmenu 3D projection", "Perspective")
+                        checkable: true
+                        checked: !bar.tool.flatLens
+                        onTriggered: if (bar.tool.flatLens) bar.tool.toggleProjection()
+                    }
+                    MenuItem {
+                        text: i18nc("@action:inmenu 3D projection", "Orthographic")
+                        checkable: true
+                        checked: bar.tool.flatLens
+                        onTriggered: if (!bar.tool.flatLens) bar.tool.toggleProjection()
+                    }
+                    MenuSeparator {}
+                    MenuItem { text: i18nc("@action:inmenu 3D view", "Front"); onTriggered: bar.tool.lookAlong(0, 0) }
+                    MenuItem { text: i18nc("@action:inmenu 3D view", "Right"); onTriggered: bar.tool.lookAlong(0, 90) }
+                    MenuItem { text: i18nc("@action:inmenu 3D view", "Top"); onTriggered: bar.tool.lookAlong(-90, 0) }
+                    MenuSeparator {}
+                    MenuItem { text: i18nc("@action:inmenu", "Frame All"); icon.name: "zoom-fit-best"; onTriggered: bar.tool.frameAll() }
+                    MenuItem { text: i18nc("@action:inmenu", "Reset View"); icon.name: "view-refresh"; enabled: bar.tool.framing !== null; onTriggered: bar.tool.resetView() }
+                }
+            }
+
+            ToolButton {
+                text: i18nc("@action:button", "Frame selection")
+                icon.name: "zoom-fit-selection"
+                enabled: bar.tool.picked !== null
+                onClicked: bar.tool.frameSelection()
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18n("Frame the selection")
+            }
+
+            ToolButton {
+                objectName: "floorButton"
+                text: i18nc("@action:button the 3D ground grid", "Floor")
+                icon.name: "view-grid"
+                checkable: true
+                checked: bar.tool.floorShown
+                onToggled: bar.tool.floorShown = checked
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18n("Ground grid")
+            }
+        }
+    }
+}

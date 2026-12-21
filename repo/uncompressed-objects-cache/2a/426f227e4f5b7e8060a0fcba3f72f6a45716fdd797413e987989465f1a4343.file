@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Saturation across, value down, over the hue the bar beside it is showing.
+Item {
+    id: square
+
+    required property Studio.ColorPicker picker
+
+    component Layer: Rectangle {
+        anchors.fill: parent
+        radius: Kirigami.Units.cornerRadius
+    }
+
+    Layer { color: Qt.hsva(square.picker.hue / 360, 1, 1, 1) }
+    Layer {
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0; color: "#ffffffff" }
+            GradientStop { position: 1.0; color: "#00ffffff" }
+        }
+    }
+    Layer {
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: "#00000000" }
+            GradientStop { position: 1.0; color: "#ff000000" }
+        }
+    }
+    Layer { color: "transparent"; border.width: 1; border.color: Qt.rgba(0, 0, 0, 0.25) }
+
+    // Two rings, light over dark, visible against every corner.
+    Item {
+        width: Kirigami.Units.iconSizes.small
+        height: width
+        x: square.picker.saturation * square.width - width / 2
+        y: (1 - square.picker.value) * square.height - height / 2
+        Rectangle { anchors.fill: parent; radius: width / 2; color: "transparent"; border.width: 2; border.color: "#ffffff" }
+        Rectangle { anchors.fill: parent; anchors.margins: 2; radius: width / 2; color: "transparent"; border.width: 1; border.color: Qt.rgba(0, 0, 0, 0.6) }
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        preventStealing: true
+        cursorShape: Qt.CrossCursor
+        function pick(mx, my) { square.picker.setSaturationValue(mx / Math.max(1, width), 1 - my / Math.max(1, height)) }
+        onPressed: (mouse) => pick(mouse.x, mouse.y)
+        onPositionChanged: (mouse) => { if (pressed) pick(mouse.x, mouse.y) }
+    }
+}

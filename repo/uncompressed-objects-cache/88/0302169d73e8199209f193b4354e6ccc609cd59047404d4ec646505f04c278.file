@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// A Breeze combo box whose popup is a small panel of controls rather than a
+// list: a summary on the button, the parts that make it up underneath.
+ComboBox {
+    id: root
+
+    property string richText
+    property string iconName
+    // Shorter forms of richText for a narrow box (OutputComboLabel.shorter).
+    property var shorterTexts: null
+    property int textElide: Text.ElideRight
+    // The panel's body, given the width it may take.
+    property Component panel
+    readonly property alias panelItem: panelLoader.item
+
+    Layout.fillWidth: true
+    // As tall as the settings fields beside it.
+    implicitHeight: Studio.SettingStyle.fieldHeight
+    font: Studio.SettingStyle.font
+    model: []
+    displayText: ""
+
+    OutputComboLabel {
+        text: root.richText
+        iconName: root.iconName
+        shorter: root.shorterTexts
+        elide: root.textElide
+    }
+
+    popup: Popup {
+        y: root.height + 2
+        width: Math.max(root.width, Kirigami.Units.gridUnit * 16)
+        x: root.width - width
+        padding: Kirigami.Units.largeSpacing
+        Kirigami.OverlayZStacking.layer: Kirigami.OverlayZStacking.Menu
+        z: Kirigami.OverlayZStacking.z
+
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration } }
+        exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Kirigami.Units.shortDuration } }
+
+        contentItem: Loader {
+            id: panelLoader
+            sourceComponent: root.panel
+            active: root.popup.visible
+        }
+        background: Kirigami.ShadowedRectangle {
+            radius: Kirigami.Units.cornerRadius
+            color: Kirigami.Theme.backgroundColor
+            border.color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, Kirigami.Theme.frameContrast)
+            border.width: 1
+            shadow.xOffset: 0
+            shadow.yOffset: 2
+            shadow.color: Qt.rgba(0, 0, 0, 0.3)
+            shadow.size: 8
+        }
+    }
+}

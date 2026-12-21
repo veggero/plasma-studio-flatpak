@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// The one box several selected elements are dragged by: which of them it
+// covers, the box over them, and the placement writes that move, turn and
+// resize the whole set together.
+QtObject {
+    property var tool: null
+
+    // The selected direct children of the group in scope that are on screen
+    // and not locked, in paint order: a hidden or locked one picked in the
+    // tree stays where it is. Membership is by source chain.
+    readonly property var members: {
+        let mgr = tool ? tool.manager : null
+        let g = tool ? tool.node : null
+        if (!mgr || !g || g.targets === undefined) return []
+        let chosen = mgr.selectedNodes
+        if (chosen.length < 2 || mgr.lockRevision < 0) return []
+        return Studio.SourceChain.pickable(g).filter(t => t && tool.elementShows(t) && (g.shows === undefined || g.shows(t))
+                                                    && !mgr.isLocked(t) && chosen.some(s => Studio.SourceChain.contains(t, s)))
+    }
+
+    readonly property bool active: members.length > 1
+    property bool dragging: false
+    // Per-element state at gesture start: [{ node, ox, oy, m, tx, ty, shear }].
+    property var held: []
+    property rect heldBox
+    // What the gesture in flight is doing to the box, in the group's space.
+    property matrix4x4 xform
+
+    readonly property rect box: {
+        if (dragging) return heldBox
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+        for (let m of members) {
+            x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y)
+            x1 = Math.max(x1, m.x + m.width); y1 = Math.max(y1, m.y + m.height)
+        }
+        return x0 === Infinity ? Qt.rect(0, 0, 0, 0) : Qt.rect(x0, y0, x1 - x0, y1 - y0)
+    }
+
+    function cornerPos(ax, ay) {
+        let b = box
+        let v = xform.times(Qt.vector4d(b.x + b.width * ax, b.y + b.height * ay, 0, 1))
+        return tool.scopedToScreen(v.x / v.w, v.y / v.w)
+    }
+
+    // A matrix read off a property is a live view of it; held state has to be a copy.
+    function matrixValue(m) { return Qt.matrix4x4().times(m) }
+
+    // One undo step for the gesture; false when no member has a placement to write.
+    function begin(text) {
+        heldBox = box
+        tool.beginEdit(text)
+        let out = []
+        for (let t of members) {
+            let p = tool.manager.ensurePlacement(t, tool.node)
+            if (!p || !p.target) continue
+            out.push({ node: p, ox: p.target.x, oy: p.target.y, m: matrixValue(p.matrix),
+                       tx: p.translationX, ty: p.translationY, shear: p.shearY })
+        }
+        xform = Qt.matrix4x4()
+        held = out
+        if (!out.length) { tool.cancelEdit(); return false }
+        dragging = true
+        return true
+    }
+
+    function end() {
+        if (!dragging) return
+        dragging = false
+        held = []
+        xform = Qt.matrix4x4()
+        tool.endEdit()
+    }
+
+    function move(dx, dy) {
+        let a = Qt.matrix4x4()
+        a.translate(Qt.vector3d(dx, dy, 0))
+        xform = a
+        for (let h of held) {
+            tool.setProp(h.node, "translationX", h.tx + dx)
+            tool.setProp(h.node, "translationY", h.ty + dy)
+        }
+    }
+
+    // `a` transforms the group's space about the handle's pivot; `shearDy` tells
+    // the decomposition the slant, or it comes back as a rotation.
+    function apply(a, shearDy) {
+        xform = a
+        for (let h of held)
+            tool.setPlacementMatrix(h.node, Studio.Placement.rebase(a, h.ox, h.oy, h.m), shearDy === undefined ? undefined : { shearY: h.shear + shearDy })
+    }
+}

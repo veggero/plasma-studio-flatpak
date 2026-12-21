@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="/Studio">/run/build/plasmastudio/qml/Studio</file>
+
+  </qresource>
+</RCC>

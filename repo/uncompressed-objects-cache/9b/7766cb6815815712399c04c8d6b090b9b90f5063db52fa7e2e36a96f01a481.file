@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name White Balance
+ * @description Balances the picture for the color of the light it was shot in.
+ * @keywords temperature tint kelvin color cast neutral
+ * @typedef {Effect} WhiteBalance
+ * @category Color Grading
+ * @icon whitebalance
+ * @weight 50
+ * @param {slider<2000,12000>} temperature - Temperature
+ * @unit temperature K
+ * @param {slider<-150,150>} tint - Tint
+ * @param {widget} pickNeutral - Neutral
+ */
+import QtQuick
+import Studio
+
+Effect {
+    perPixel: true
+    // The light the picture is taken to be lit by, in kelvin: lower cools it, higher warms it.
+    property real temperature: 6500
+    // Green (negative) to magenta (positive).
+    property real tint: 0
+
+    readonly property matrix4x4 balance: GradeMath.whiteBalance(temperature, tint)
+    readonly property bool neutral: temperature === 6500 && tint === 0
+
+    fragmentShader: "qrc:/shaders/whitebalance.frag.qsb"
+}

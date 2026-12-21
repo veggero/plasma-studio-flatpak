@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A file's still, cropped to fill and faded in once it has loaded; a sound
+// shows its waveform instead, anything without a picture its kind's icon, and
+// a file that cannot be read a warning.
+Rectangle {
+    id: root
+
+    // A still's URL, "" while it is being made.
+    property string source
+    // A sound's URL, to draw instead of a still.
+    property string waveform
+    property string kind
+    // A light veil, for the pointer over it.
+    property bool dimmed: false
+    // While set, a still from further into the file shows instead, the last
+    // one given held until the next is made.
+    property bool scrubbing: false
+    property string scrub
+    onScrubChanged: if (root.scrub !== "") scrubImage.source = root.scrub
+    // How the project turns the file's picture (NodeManager::fileTurn): the
+    // still mirrored left to right when `mirror`, then turned `turn` degrees clockwise.
+    property int turn: 0
+    property bool mirror: false
+    // A file that gives nothing to show or hear (MediaLibrary.readError).
+    property bool unreadable: false
+
+    radius: 4
+    color: Kirigami.Theme.alternateBackgroundColor
+
+    // The still as stored, in a box turned so that, turned back, it fills the thumbnail.
+    Item {
+        id: box
+        readonly property bool across: root.turn % 180 !== 0
+        anchors.centerIn: parent
+        width: across ? root.height : root.width
+        height: across ? root.width : root.height
+        // A rotation goes before the transforms: mirrored after it, the turn goes the other way.
+        rotation: root.mirror ? -root.turn : root.turn
+        transform: Scale { origin.x: box.width / 2; xScale: root.mirror ? -1 : 1 }
+
+        Image {
+            id: image
+            anchors.fill: parent
+            source: root.source
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            visible: false
+            sourceSize: Qt.size(Math.ceil(parent.width * Screen.devicePixelRatio), Math.ceil(parent.height * Screen.devicePixelRatio))
+        }
+
+        // Small stills on disk, read at once so a sweep across them does not blink.
+        Image {
+            id: scrubImage
+            anchors.fill: parent
+            fillMode: Image.PreserveAspectCrop
+            visible: false
+            sourceSize: image.sourceSize
+        }
+
+        Kirigami.ShadowedTexture {
+            anchors.fill: parent
+            radius: root.radius
+            color: "transparent"
+            source: root.scrubbing && scrubImage.status === Image.Ready ? scrubImage : image.status === Image.Ready ? image : null
+            opacity: image.status === Image.Ready ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+        }
+    }
+
+    Studio.AudioWaveform {
+        anchors.fill: parent
+        anchors.margins: 4
+        visible: root.waveform !== "" && !root.unreadable
+        source: root.waveform
+        windowStart: 0
+        // A glyph, not a meter: quiet speech still reads as sound.
+        gain: 2.5
+        windowDuration: hasWaveform ? Studio.AudioPeaks.durationMs(root.waveform) : 1
+        color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.55)
+        opacity: hasWaveform ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+        Component.onCompleted: if (root.waveform !== "") Studio.AudioPeaks.request(root.waveform)
+    }
+
+    Kirigami.Icon {
+        anchors.centerIn: parent
+        width: Kirigami.Units.iconSizes.medium
+        height: width
+        visible: (root.waveform === "" || root.unreadable) && image.status !== Image.Ready
+        source: root.unreadable ? "data-warning"
+              : ({ video: "video-x-generic", audio: "audio-x-generic", subtitles: "add-subtitle", lut: "color-management" })[root.kind] ?? "image-x-generic"
+        opacity: root.unreadable ? 0.8 : 0.35
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        radius: root.radius
+        color: "white"
+        opacity: root.dimmed ? 0.1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+}

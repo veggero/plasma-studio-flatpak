@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Toggle
+ * @description A switch or a checkbox, on or off.
+ * @keywords switch checkbox interactive
+ * @typedef {UIControl} UIToggle
+ * @category Interface
+ * @icon checkbox
+ * @weight 96
+ * @param {string} label - Text
+ * @param {bool} checked - On
+ * @param {combobox<Switch,Checkbox>} toggleStyle - Style
+ * @param {bool} enabled - Enabled
+ * @param {number} width - Width
+ * @param {number} height - Height
+ * @param {color} accentColor - Accent
+ * @param {color} textColor - Text color
+ * @param {color} backgroundColor - Background
+ * @param {number} cornerRadius - Corner radius
+ * @param {font} fontFamily - Font
+ * @param {number} fontSize - Font size
+ */
+import QtQuick
+import QtQuick.Controls.Basic as Controls
+import Studio as Studio
+
+Studio.UIControl {
+    id: root
+    name: "Toggle"
+    width: 200
+    height: 36
+
+    property string label: "Toggle"
+    property bool checked: false
+    property string toggleStyle: "Switch"
+
+    control: toggle
+    pressable: true
+    role: toggleStyle === "Checkbox" ? "checkbox" : "switch"
+    accessibleName: label
+
+    readonly property bool box: toggleStyle === "Checkbox"
+    readonly property bool hot: pointerOver && enabled
+    // The switch's track, or the checkbox's square.
+    readonly property real mark: Math.min(height - 8, Math.round(fontSize * 1.35))
+
+    Controls.Switch {
+        id: toggle
+        anchors.fill: parent
+        text: root.label
+        checked: root.checked
+        font.family: root.fontFamily
+        font.pixelSize: root.fontSize
+        opacity: root.enabled ? 1 : 0.4
+        Accessible.name: root.accessibleName
+        onToggled: { root.checked = checked; root.edited() }
+
+        // A ring round the whole row when the keyboard is on it.
+        background: Rectangle {
+            radius: root.box ? Math.min(root.radius, 8) : root.height / 2
+            color: "transparent"
+            border.width: root.focused ? 2 : 0
+            border.color: root.accentColor
+        }
+
+        indicator: Item {
+            x: Math.round(root.mark * 0.3)
+            anchors.verticalCenter: parent.verticalCenter
+            width: root.box ? root.mark : Math.round(root.mark * 1.8)
+            height: root.mark
+
+            // The switch: a track and a knob that widens under a press.
+            Rectangle {
+                visible: !root.box
+                anchors.fill: parent
+                radius: height / 2
+                color: toggle.checked ? (root.hot ? Qt.lighter(root.accentColor, 1.1) : root.accentColor) : (root.hot ? root.hairlineHover : root.track)
+                Behavior on color { ColorAnimation { duration: 120 } }
+                Rectangle {
+                    readonly property real d: parent.height - 6
+                    width: toggle.down ? d * 1.2 : d
+                    height: d
+                    radius: d / 2
+                    y: 3
+                    x: toggle.checked ? parent.width - width - 3 : 3
+                    color: toggle.checked ? root.accentText : root.knob
+                    Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                    Behavior on width { NumberAnimation { duration: 90 } }
+                }
+            }
+
+            // The checkbox: a square that fills with the accent and a tick.
+            Rectangle {
+                visible: root.box
+                anchors.fill: parent
+                radius: Math.min(root.radius, width * 0.28)
+                color: toggle.checked ? (root.hot ? Qt.lighter(root.accentColor, 1.1) : root.accentColor) : root.backgroundColor
+                border.width: toggle.checked ? 0 : 2
+                border.color: root.hot ? root.hairlineHover : root.hairline
+                Behavior on color { ColorAnimation { duration: 90 } }
+                Studio.UIGlyph {
+                    anchors.centerIn: parent
+                    name: toggle.checked ? "Check" : ""
+                    size: parent.width * 0.8
+                    color: root.accentText
+                }
+            }
+        }
+
+        contentItem: Text {
+            leftPadding: toggle.indicator.x * 2 + toggle.indicator.width
+            text: toggle.text
+            font: toggle.font
+            renderType: Text.CurveRendering
+            color: root.textColor
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+    }
+}

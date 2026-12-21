@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Radial Blur
+ * @description Blurs more and more away from a center point.
+ * @keywords zoom spin
+ * @typedef {Blur} RadialBlur
+ * @category Graphical Effects
+ * @icon blur
+ * @group Blur
+ * @weight 99
+ * @param {slider<0,1>} centerX - Center X
+ * @param {slider<0,1>} centerY - Center Y
+ * @param {slider<0,1>} start - Start
+ * @param {slider<0,1>} end - End
+ */
+import QtQuick
+import Studio
+
+Blur {
+    levels: 6
+
+    property real centerX: 0.5
+    property real centerY: 0.5
+    // Distance from the centre where the blur starts and where it reaches
+    // full radius, 1 being the far corner of the element.
+    property real start: 0.3
+    property real end: 1
+
+    property vector2d center: Qt.vector2d(centerX, centerY)
+    property real aspect: height > 0 ? width / height : 1
+
+    fragmentShader: "qrc:/shaders/radialblur.frag.qsb"
+}

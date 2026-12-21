@@ -1,0 +1,30 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtCore
+
+// What the pointer lines up with, remembered per user: snapping as a whole,
+// each kind of target, and how near is near enough. The rulers share the
+// group, as the other half of lining things up.
+Settings {
+    category: "Snapping"
+
+    property bool snapping: true
+    property bool rulers: true
+    property bool page: true
+    property bool guides: true
+    property bool objectEdges: true
+    property bool objectCenters: true
+    property bool pathPoints: true
+    property bool layoutCells: true
+    property bool grid: false
+    property bool wholePixels: true
+    // The pull distance, in screen pixels.
+    property int distance: 8
+
+    // The targets as SnapResolver reads them.
+    readonly property var targets: ({
+        page: page, guides: guides, objectEdges: objectEdges, objectCenters: objectCenters,
+        pathPoints: pathPoints, layoutCells: layoutCells, grid: grid, wholePixels: wholePixels
+    })
+}

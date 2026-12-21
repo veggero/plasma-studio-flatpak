@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Local Contrast
+ * @description Adds punch to texture and fine detail, or evens out shadows and highlights.
+ * @keywords clarity structure detail texture
+ * @typedef {Effect} LocalContrast
+ * @category Color Grading
+ * @icon contrast
+ * @weight 80
+ * @group Clarity
+ * @param {slider<0,3>} detail - Detail
+ * @param {slider<0,2>} highlights - Highlights
+ * @param {slider<0,2>} shadows - Shadows
+ * @param {slider<0.02,1>} midtoneRange - Midtone range
+ * @unit detail %
+ * @unit highlights %
+ * @unit shadows %
+ * @unit midtoneRange %
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    // The contrast of small differences in lightness, 1 leaving them as they are.
+    property real detail: 1.5
+    // The contrast of larger differences, above and below their surroundings.
+    property real highlights: 1
+    property real shadows: 1
+    // How far apart in lightness two tones may be and still count as detail, 1 being black to white.
+    property real midtoneRange: 0.15
+
+    readonly property real range: Math.max(midtoneRange, 0.01)
+    readonly property bool contrasting: detail !== 1 || highlights !== 1 || shadows !== 1
+
+    // Picture pixels to an element pixel, as its consumers ask for it.
+    readonly property real density: Math.max(textureWidth, 1) / Math.max(width, 1)
+    // How many levels of detail are worked on, each twice as coarse as the one
+    // before, the last in part: as many as reach a sixteenth of the longer side.
+    readonly property real depth: Math.min(Math.max(Math.log2(Math.max(width, height) / 16 * density) - 2, 2), 9)
+    // A level-n pyramid reaches 2^(n + 2) picture pixels.
+    sourcePadding: Math.pow(2, Math.ceil(depth) + 2) / density
+    sourcePadsWithin: true
+
+    readonly property size pictureSize: root.source.textureSize
+    readonly property int levelFormat: root.bitDepth > 16 ? ShaderEffectSource.RGBA32F : ShaderEffectSource.RGBA16F
+
+    // One level of the pyramids, three groups wide (contrastlevel.frag).
+    component Level: ShaderEffect {
+        id: pass
+        required property int level
+        required property Item source
+        readonly property vector2d fromSize: Qt.vector2d(Math.ceil(root.pictureSize.width / (1 << (level - 1))),
+                                                         Math.ceil(root.pictureSize.height / (1 << (level - 1))))
+        readonly property vector2d toSize: Qt.vector2d(Math.ceil(fromSize.x / 2), Math.ceil(fromSize.y / 2))
+        readonly property real range: root.range
+        readonly property real detail: root.detail
+        readonly property real shadows: root.shadows
+        readonly property real highlights: root.highlights
+        width: toSize.x * 3
+        height: toSize.y
+        blending: false
+        fragmentShader: "qrc:/shaders/contrastlevel.frag.qsb"
+        readonly property var output: ShaderEffectSource {
+            sourceItem: pass
+            hideSource: true
+            visible: false
+            live: root.contrasting && pass.level <= Math.ceil(root.depth)
+            format: root.levelFormat
+            textureSize: Qt.size(pass.width, pass.height)
+        }
+    }
+    // One level of the rebuild, what it and the levels above it move the lightness by (contrastcollapse.frag).
+    component Gather: ShaderEffect {
+        id: gather
+        required property int level
+        required property Item fine
+        required property Item coarse
+        required property Item above
+        readonly property vector2d fineSize: Qt.vector2d(Math.ceil(root.pictureSize.width / (1 << level)),
+                                                         Math.ceil(root.pictureSize.height / (1 << level)))
+        readonly property vector2d coarseSize: Qt.vector2d(Math.ceil(fineSize.x / 2), Math.ceil(fineSize.y / 2))
+        readonly property real weight: Math.min(Math.max(root.depth - level, 0), 1)
+        readonly property bool topmost: level + 1 >= Math.ceil(root.depth)
+        width: fineSize.x
+        height: fineSize.y
+        blending: false
+        fragmentShader: "qrc:/shaders/contrastcollapse.frag.qsb"
+        readonly property var output: ShaderEffectSource {
+            sourceItem: gather
+            hideSource: true
+            visible: false
+            live: root.contrasting && gather.level < Math.ceil(root.depth)
+            format: root.levelFormat
+            textureSize: Qt.size(gather.width, gather.height)
+        }
+    }
+    Level { id: level1; level: 1; source: root.source }
+    Level { id: level2; level: 2; source: level1.output }
+    Level { id: level3; level: 3; source: level2.output }
+    Level { id: level4; level: 4; source: level3.output }
+    Level { id: level5; level: 5; source: level4.output }
+    Level { id: level6; level: 6; source: level5.output }
+    Level { id: level7; level: 7; source: level6.output }
+    Level { id: level8; level: 8; source: level7.output }
+    Level { id: level9; level: 9; source: level8.output }
+    Level { id: level10; level: 10; source: level9.output }
+    Gather { id: gathered9; level: 9; fine: level9.output; coarse: level10.output; above: level10.output }
+    Gather { id: gathered8; level: 8; fine: level8.output; coarse: level9.output; above: gathered9.output }
+    Gather { id: gathered7; level: 7; fine: level7.output; coarse: level8.output; above: gathered8.output }
+    Gather { id: gathered6; level: 6; fine: level6.output; coarse: level7.output; above: gathered7.output }
+    Gather { id: gathered5; level: 5; fine: level5.output; coarse: level6.output; above: gathered6.output }
+    Gather { id: gathered4; level: 4; fine: level4.output; coarse: level5.output; above: gathered5.output }
+    Gather { id: gathered3; level: 3; fine: level3.output; coarse: level4.output; above: gathered4.output }
+    Gather { id: gathered2; level: 2; fine: level2.output; coarse: level3.output; above: gathered3.output }
+    Gather { id: gathered1; level: 1; fine: level1.output; coarse: level2.output; above: gathered2.output }
+    readonly property var pyramid: level1.output
+    readonly property var gathered: gathered1.output
+    readonly property vector2d levelSize: Qt.vector2d(Math.ceil(pictureSize.width / 2), Math.ceil(pictureSize.height / 2))
+
+    fragmentShader: "qrc:/shaders/localcontrast.frag.qsb"
+}

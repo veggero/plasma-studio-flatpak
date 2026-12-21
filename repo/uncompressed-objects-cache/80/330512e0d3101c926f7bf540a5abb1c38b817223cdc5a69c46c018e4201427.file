@@ -1,0 +1,142 @@
+/**
+ * @edit LayoutGrid
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// A column, row or grid opened for editing: a numbered patch over each
+// element it arranges, and dragging one onto another moves it to that place.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var layoutNode: editTarget
+
+    function toScreen(lx, ly) {
+        return layoutNode ? placementToScreen(layoutNode, layoutNode.x + lx, layoutNode.y + ly) : Qt.point(0, 0)
+    }
+    function toLayout(sx, sy) {
+        if (!layoutNode) return Qt.point(0, 0)
+        let p = placementToLocal(layoutNode, sx, sy)
+        return Qt.point(p.x - layoutNode.x, p.y - layoutNode.y)
+    }
+
+    // A layout rect as the pixels it covers, all four corners since the layout may be turned.
+    function screenBox(r) {
+        let ps = [toScreen(r.x, r.y), toScreen(r.x + r.width, r.y), toScreen(r.x, r.y + r.height), toScreen(r.x + r.width, r.y + r.height)]
+        let x0 = Math.min(...ps.map(p => p.x)), y0 = Math.min(...ps.map(p => p.y))
+        return Qt.rect(x0, y0, Math.max(...ps.map(p => p.x)) - x0, Math.max(...ps.map(p => p.y)) - y0)
+    }
+
+    // Where each element is drawn, in list order.
+    readonly property var slots: {
+        if (!layoutNode || layoutNode.copyRect === undefined) return []
+        let out = []
+        for (let i = 0; i < layoutNode.targets.length; ++i) out.push(layoutNode.copyRect(i))
+        return out
+    }
+
+    property int dragging: -1
+    property int dropAt: -1
+    property point carry: Qt.point(0, 0)
+
+    function startDrag(index) {
+        dragging = index
+        dropAt = index
+        carry = Qt.point(0, 0)
+        setInteracting(true)
+        dragStarted()
+    }
+
+    function aimAt(sx, sy) {
+        let p = toLayout(sx, sy)
+        dropAt = Studio.LayoutPlacement.nearestSlot(tool.slots, p.x, p.y)
+    }
+
+    // One write, which setPortOrder records as its own undo step.
+    function finishDrag() {
+        if (dragging >= 0 && dropAt >= 0 && dropAt !== dragging && layoutNode)
+            manager.setPortOrder(layoutNode, "targets", Studio.LayoutPlacement.moved(Array.from(layoutNode.targets), dragging, dropAt))
+        cancelDragState()
+    }
+
+    function cancelDragState() {
+        if (dragging === -1) return
+        dragging = -1
+        dropAt = -1
+        carry = Qt.point(0, 0)
+        setInteracting(false)
+        dragEnded()
+    }
+
+    function cancelDrag() {
+        if (dragging === -1) return false
+        cancelDragState()
+        return true
+    }
+
+    Repeater {
+        model: tool.slots
+
+        delegate: Item {
+            id: patch
+            required property int index
+            required property var modelData
+            readonly property rect box: tool.screenBox(modelData)
+            readonly property bool held: tool.dragging === patch.index
+            readonly property bool aimed: tool.dropAt === patch.index && tool.dragging !== -1
+
+            x: Math.round(box.x + (held ? tool.carry.x : 0))
+            y: Math.round(box.y + (held ? tool.carry.y : 0))
+            width: Math.round(box.width)
+            height: Math.round(box.height)
+            z: held ? 12 : 11
+            opacity: held ? 0.85 : 1
+
+            Rectangle {
+                anchors.fill: parent
+                color: patch.aimed && !patch.held ? Qt.alpha(palette.highlight, 0.25) : "transparent"
+                border.color: palette.highlight
+                border.width: patch.held || patch.aimed ? 2 : 1
+            }
+
+            Rectangle {
+                width: 22
+                height: 22
+                radius: width / 2
+                x: 4
+                y: 4
+                color: palette.highlight
+                Text { anchors.centerIn: parent; text: patch.index + 1; color: palette.highlightedText; font.bold: true }
+            }
+
+            MouseArea {
+                id: grab
+                anchors.fill: parent
+                cursorShape: Qt.SizeAllCursor
+                acceptedButtons: Qt.LeftButton
+                preventStealing: true
+                property bool swept: false
+                property point origin: Qt.point(0, 0)
+
+                onPressed: (event) => { swept = false; origin = Qt.point(event.x, event.y) }
+                onPositionChanged: (event) => {
+                    if (!swept) {
+                        if (Math.hypot(event.x - origin.x, event.y - origin.y) < 4) return
+                        swept = true
+                        tool.startDrag(patch.index)
+                    }
+                    tool.carry = Qt.point(event.x - origin.x, event.y - origin.y)
+                    let p = grab.mapToItem(tool, event.x, event.y)
+                    tool.aimAt(p.x, p.y)
+                }
+                onReleased: { if (swept) { swept = false; tool.finishDrag() } }
+                onCanceled: { swept = false; tool.cancelDragState() }
+            }
+        }
+    }
+}

@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// How the node being edited sits inside the group: `xform` is the product of
+// the matrices between the selection and `editNode`, about editNode's corner,
+// `xformNode` the plain placement among them. Each matrix acts on its own
+// target's frame, so it is taken about that target's corner: under a
+// Perspective, a Transform that moved the picture across the page moved the
+// frame its corners are drawn in.
+QtObject {
+    id: resolver
+
+    property var selection: null
+    property var editNode: null
+
+    readonly property var placement: {
+        let m = Qt.matrix4x4()
+        let plain = null
+        if (resolver.editNode && resolver.selection) {
+            const e = resolver.editNode
+            for (let n of Studio.SourceChain.from(resolver.selection, e)) {
+                let comp = Studio.JSDocParser.getComponentName(n)
+                if (!Studio.JSDocParser.typeDerivesFrom(comp, "MatrixTransform")) continue
+                const t = n.target
+                m = m.times(t ? Studio.Placement.aboutOrigin(n.matrix, e.x - t.x, e.y - t.y) : n.matrix)
+                if (!plain && Studio.JSDocParser.isPlacementType(comp)) plain = n
+            }
+        }
+        return { xform: m, node: plain }
+    }
+
+    readonly property matrix4x4 xform: placement.xform
+    readonly property var xformNode: placement.node
+}

@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// The node canvas's colours and sizes, in the theme of the view it sits in.
+Item {
+    id: look
+
+    readonly property bool darkCanvas: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
+    readonly property color canvasColor: look.darkCanvas ? Qt.darker(Kirigami.Theme.backgroundColor, 1.18)
+                                                         : Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.1)
+    readonly property color dotColor: Qt.alpha(Kirigami.Theme.textColor, look.darkCanvas ? 0.09 : 0.13)
+    readonly property color cardColor: Kirigami.Theme.backgroundColor
+    readonly property color cardBorder: Qt.alpha(Kirigami.Theme.textColor, look.darkCanvas ? 0.2 : 0.28)
+    readonly property color separatorColor: Qt.alpha(Kirigami.Theme.textColor, look.darkCanvas ? 0.07 : 0.1)
+    readonly property real cardWidth: 180
+    readonly property real valuesCardWidth: 300
+    // How far down a card its header's middle is: a card put at a point has it there.
+    readonly property real headerMiddle: 15
+    // The canvas's grid, which its dots draw and a card snaps to.
+    readonly property real gridStep: 20
+    readonly property var framePalette: ["#f67400", "#e93a9a", "#3daee9", "#27ae60", "#9b59b6", "#16a085", "#7f8c8d"]
+    // A frame's box around what it holds: a margin around, and room for the title above.
+    readonly property real frameMargin: 12
+    readonly property real frameTitle: 30
+    readonly property size emptyFrame: Qt.size(320, 200)
+
+    function formatNumber(v) {
+        if (typeof v !== "number" || isNaN(v)) return "–"
+        let a = Math.abs(v)
+        return a >= 100 ? String(Math.round(v)) : String(parseFloat(v.toFixed(a >= 10 ? 1 : 2)))
+    }
+}

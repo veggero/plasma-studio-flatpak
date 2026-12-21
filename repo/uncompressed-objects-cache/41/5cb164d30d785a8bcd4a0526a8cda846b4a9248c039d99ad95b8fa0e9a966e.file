@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Dialogs
+import Studio as Studio
+import StudioEditor as Studio
+
+// The file picker a node that reads one gets on the way in, so an empty node
+// is not left behind invisible. It is titled after the node and shows the
+// files that node can read first. Backing out of it takes back the step that
+// added the node, so a cancelled Image leaves nothing behind, not even a step
+// to redo; a node that was
+// already there, asked for its file again, keeps what it has.
+QtObject {
+    id: root
+
+    required property var manager
+
+    // The node's empty `path` input when it is the setting the node leads
+    // with, or "". A sky further down it can do without, and a `path<save>`
+    // is a destination, not something it needs to draw.
+    function pathKeyFor(node) {
+        const key = node ? Studio.JSDocParser.leadingSetting(node) : ""
+        const type = key !== "" ? Studio.JSDocParser.propertyType(node, key) : null
+        return type && type.kind === Studio.PropertyKind.Path && !type.saveDialog && String(node[key] || "") === "" ? key : ""
+    }
+
+    // `made`: the node was added by the step last done.
+    function promptFor(node, made) {
+        const d = root.pickerFor(node, made)
+        if (d) d.open()
+    }
+
+    // The dialog promptFor opens for node, set up, or null when it asks nothing.
+    function pickerFor(node, made) {
+        const key = root.pathKeyFor(node)
+        if (key === "") return null
+        const files = !Studio.JSDocParser.propertyType(node, key).dirDialog
+        // A new dialog for every node: one given other filters after a pick
+        // opened with no filter chosen at all (Qt's GTK dialog), listing every file.
+        if (files) {
+            root.dialog.destroy()
+            root.dialog = fileDialog.createObject(root)
+        }
+        const d = files ? root.dialog : folders
+        d.targetNode = node
+        d.propKey = key
+        d.madeAt = made ? root.manager.undoCount() : -1
+        d.madeAs = made ? root.manager.undoText : ""
+        d.nodeName = node.name || Studio.JSDocParser.getNodeName(node)
+        if (files) d.nameFilters = Studio.MediaResolver.nameFiltersFor(Studio.JSDocParser.getComponentName(node))
+        return d
+    }
+
+    // The step that added the node, taken back when it is still the last one done.
+    function backOut(d) {
+        if (d.madeAt >= 0 && d.targetNode && root.manager.undoCount() === d.madeAt && root.manager.undoText === d.madeAs)
+            root.manager.takeBack()
+        d.targetNode = null
+        d.madeAt = -1
+    }
+
+    property FileDialog dialog: fileDialog.createObject(root)
+
+    property Component fileDialog: Component {
+        FileDialog {
+            id: picker
+            property var targetNode: null
+            property string propKey: ""
+            property string nodeName: ""
+            property int madeAt: -1
+            property string madeAs: ""
+            title: i18nc("@title:window %1 is a node", "Choose a File for %1", nodeName)
+            currentFolder: Studio.LastFolder.folder
+            fileMode: FileDialog.OpenFile
+            onAccepted: {
+                Studio.LastFolder.remember(selectedFile)
+                if (targetNode && propKey !== "") root.manager.setNodeProperty(targetNode, propKey, selectedFile)
+                madeAt = -1
+            }
+            onRejected: root.backOut(picker)
+        }
+    }
+
+    property FolderDialog folders: FolderDialog {
+        property var targetNode: null
+        property string propKey: ""
+        property string nodeName: ""
+        property int madeAt: -1
+        property string madeAs: ""
+        title: i18nc("@title:window %1 is a node", "Choose a Folder for %1", nodeName)
+        currentFolder: Studio.LastFolder.folder
+        onAccepted: {
+            Studio.LastFolder.rememberFolder(selectedFolder)
+            if (targetNode && propKey !== "") root.manager.setNodeProperty(targetNode, propKey, selectedFolder)
+            madeAt = -1
+        }
+        onRejected: root.backOut(folders)
+    }
+}

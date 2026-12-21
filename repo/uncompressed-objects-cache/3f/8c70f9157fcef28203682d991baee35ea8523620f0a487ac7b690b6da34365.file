@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The sources the scene on air holds but does not show, outlined where they
+// would be with their name, so they can be found and picked: a click selects
+// one. `node` is the Scenes node the preview shows.
+Studio.EditorTool {
+    id: overlay
+
+    property bool shown: true
+    readonly property var scene: node && node.liveScene !== undefined ? node.liveScene : null
+
+    // Hiding and showing are edits; re-read after each.
+    property int revision: 0
+    Connections {
+        target: overlay.manager
+        function onUndoStateChanged() { overlay.revision++ }
+    }
+    readonly property var sources: {
+        const s = overlay.scene
+        if (overlay.revision < 0 || !overlay.shown || !s || s.targets === undefined) return []
+        return Studio.SourceChain.pickable(s).filter(t => t && t.width > 0 && t.height > 0 && !s.shows(t))
+    }
+
+    anchors.fill: parent
+
+    Repeater {
+        model: overlay.sources
+        delegate: Item {
+            id: box
+            required property var modelData
+            readonly property var element: overlay.manager ? (overlay.manager.elementBehind(modelData) || modelData) : modelData
+            // The scene fills the Scenes node's box, so its space is the node's, moved to its corner.
+            readonly property real dx: overlay.scene.x - overlay.node.x
+            readonly property real dy: overlay.scene.y - overlay.node.y
+            readonly property point a: overlay.scopedToScreen(modelData.x + dx, modelData.y + dy)
+            readonly property point b: overlay.scopedToScreen(modelData.x + modelData.width + dx, modelData.y + modelData.height + dy)
+            readonly property bool picked: !!overlay.manager && overlay.manager.selectedNodes.some(n => Studio.SourceChain.contains(box.modelData, n))
+            x: Math.round(Math.min(a.x, b.x))
+            y: Math.round(Math.min(a.y, b.y))
+            width: Math.round(Math.abs(b.x - a.x))
+            height: Math.round(Math.abs(b.y - a.y))
+            opacity: 0
+
+            Component.onCompleted: opacity = 1
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+            // Dashes in the highlight colour over a dark hairline, readable on any picture.
+            Rectangle {
+                anchors.fill: parent
+                color: box.picked || tap.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.12) : "transparent"
+                border.width: 1
+                border.color: Qt.rgba(0, 0, 0, 0.35)
+                Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+            }
+            Shape {
+                anchors.fill: parent
+                ShapePath {
+                    strokeColor: Kirigami.Theme.highlightColor
+                    strokeWidth: box.picked ? 2 : 1.5
+                    strokeStyle: ShapePath.DashLine
+                    dashPattern: [4, 3]
+                    fillColor: "transparent"
+                    startX: 0.5; startY: 0.5
+                    PathLine { x: box.width - 0.5; y: 0.5 }
+                    PathLine { x: box.width - 0.5; y: box.height - 0.5 }
+                    PathLine { x: 0.5; y: box.height - 0.5 }
+                    PathLine { x: 0.5; y: 0.5 }
+                }
+            }
+
+            // What it is, on a chip at its top-left corner.
+            Rectangle {
+                x: Kirigami.Units.smallSpacing
+                y: Kirigami.Units.smallSpacing
+                width: label.implicitWidth + Kirigami.Units.smallSpacing * 3
+                height: label.implicitHeight + 4
+                radius: height / 2
+                color: Qt.rgba(0, 0, 0, 0.6)
+                visible: box.width > width + Kirigami.Units.smallSpacing * 2 && box.height > height + Kirigami.Units.smallSpacing * 2
+                RowLayout {
+                    id: label
+                    anchors.centerIn: parent
+                    spacing: 3
+                    Kirigami.Icon {
+                        source: "view-hidden"
+                        color: "white"
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small * 0.75
+                        Layout.preferredHeight: Layout.preferredWidth
+                    }
+                    Label {
+                        text: box.element ? box.element.name : ""
+                        color: "white"
+                        font: Kirigami.Theme.smallFont
+                    }
+                }
+            }
+
+            HoverHandler { id: tap; cursorShape: Qt.PointingHandCursor }
+            TapHandler { onTapped: if (overlay.manager) overlay.manager.selectedNode = box.modelData }
+            ToolTip.text: i18n("%1 is hidden in this scene", box.element ? box.element.name : "")
+            ToolTip.visible: tap.hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+}

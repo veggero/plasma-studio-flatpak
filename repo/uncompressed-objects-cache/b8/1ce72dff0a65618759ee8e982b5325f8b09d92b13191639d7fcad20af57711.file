@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A node at the other end of a wire, drawn as the sidebar's link chips are:
+// its icon, its name and a detail. Clicking it selects the node.
+AbstractButton {
+    id: root
+
+    required property var manager
+    required property var node
+    property string detail
+
+    hoverEnabled: true
+    activeFocusOnTab: true
+    implicitHeight: Studio.SettingStyle.fieldHeight
+    leftPadding: Kirigami.Units.smallSpacing * 2
+    rightPadding: Kirigami.Units.smallSpacing * 2
+    onClicked: root.manager.selectedNode = root.node
+
+    ToolTip.text: i18n("Select %1", Studio.NodeStyle.nameOf(root.node))
+    ToolTip.visible: hovered
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+
+    background: Rectangle {
+        radius: Studio.SettingStyle.fieldRadius
+        color: Qt.alpha(Kirigami.Theme.highlightColor, root.pressed ? 0.32 : root.hovered ? 0.24 : 0.16)
+        border.color: Qt.alpha(Kirigami.Theme.highlightColor, root.hovered || root.visualFocus ? 0.9 : 0.5)
+        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+    contentItem: RowLayout {
+        spacing: Kirigami.Units.smallSpacing * 1.5
+        Kirigami.Icon {
+            source: Studio.NodeStyle.icon(root.node)
+            color: Kirigami.Theme.highlightColor
+            isMask: true
+            Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.8)
+            Layout.preferredHeight: Layout.preferredWidth
+        }
+        Label {
+            text: Studio.NodeStyle.nameOf(root.node)
+            font: Studio.SettingStyle.font
+            elide: Text.ElideRight
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 9
+        }
+        Label {
+            visible: text !== ""
+            text: root.detail
+            font: Studio.SettingStyle.smallFont
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+        }
+    }
+}

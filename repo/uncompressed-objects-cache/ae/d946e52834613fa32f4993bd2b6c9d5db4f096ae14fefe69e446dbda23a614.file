@@ -1,0 +1,369 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A clip's fades, and a sound's volume over its length, as the timeline's
+// clips and the audio editor's pieces both draw them: up from silence (or
+// transparent) through its fade in, along its volume, and down through its
+// fade out. A sound's volume is a line in dB, 0 dB just under the clip's
+// title and silence at the bottom, through the keyframes of its Audio Volume
+// as points, or held at its one level. A picture's knees ride its top corners
+// and its fades shade what they hide.
+// The presses are the view's pointer's: it asks hit() what is where, and
+// startDrag(), dragTo() and commit() for a drag - drawn from the gesture's
+// envelopeDrag until it is let go, written then as one undo step - and
+// doubleClick() and openMenu() for the rest. The knees drag sideways; the
+// line drags up and down (with keyframes the stretch under the pointer,
+// both its ends by as many dB); a point drags anywhere between its
+// neighbours; a double-click on the line adds a point and on a point takes it
+// away; a right-click on a point offers to remove it or reset the volume.
+Item {
+    id: env
+
+    // The clip's top node, and what it is: "audio" draws a volume, anything else its picture's fades.
+    required property var ref
+    required property string kind
+    // Where the clip starts and how long it lasts, on its container's clock.
+    required property real clipStart
+    required property real duration
+    // The time its left edge shows the keys of, as a trim or a slip in hand moves what is under it.
+    property real keyOrigin: clipStart
+    required property real timeScale
+    property bool hovered: false
+    property bool selected: false
+    required property Studio.NodeManager manager
+    required property Studio.TimelineEdits edits
+    required property Studio.TimelineGesture gesture
+    // Whose revision says the chain or its keyframes changed.
+    required property Studio.AudioChains chains
+
+    // Where 0 dB is drawn from: just under the title line, clear of the name.
+    property real ceiling: 0
+    property color lineColor: "white"
+    property color kneeFill: "white"
+    property color kneeBorder: Qt.rgba(0, 0, 0, 0.25)
+    // What a sound's fades hide, over its waveform.
+    property color shadeColor: Qt.rgba(0, 0, 0, 0.25)
+
+    readonly property bool sound: kind === "audio"
+    function fadeComponent(what) { return sound ? (what === "fadeIn" ? "AudioFadeIn" : "AudioFadeOut") : (what === "fadeIn" ? "FadeIn" : "FadeOut") }
+
+    readonly property var fadeInNode: fadeInLink.modifier
+    readonly property var fadeOutNode: fadeOutLink.modifier
+    readonly property Studio.ChainModifier fadeInLink: Studio.ChainModifier { manager: env.manager; node: env.ref; type: env.fadeComponent("fadeIn") }
+    readonly property Studio.ChainModifier fadeOutLink: Studio.ChainModifier { manager: env.manager; node: env.ref; type: env.fadeComponent("fadeOut") }
+    // Looked for again as the chain changes: a level or an envelope may put one in under the clip's top.
+    readonly property var volumeNode: ref && sound && chains.revision >= 0 ? edits.modifierIn(ref, "AudioVolume") : null
+    // Its keyframes, [{ t, v }] on the container's clock; none for a volume that holds.
+    readonly property var keyed: volumeNode && (volumeNode.animations || []).length >= 0 && chains.revision >= 0 ? edits.envelopeOf(ref) : []
+
+    // A drag in progress on this clip, else what the nodes say.
+    readonly property var dragging: gesture.envelopeDrag && gesture.envelopeDrag.ref === ref ? gesture.envelopeDrag : null
+    readonly property real fadeIn: dragging && dragging.what === "fadeIn" ? dragging.value : fadeInNode && !fadeInNode.bypassed ? fadeInNode.fadeDuration : 0
+    readonly property real fadeOut: dragging && dragging.what === "fadeOut" ? dragging.value : fadeOutNode && !fadeOutNode.bypassed ? fadeOutNode.fadeDuration : 0
+    readonly property real level: dragging && dragging.what === "level" ? dragging.value : volumeNode ? volumeNode.volume : 1
+    // The points the line runs through: the keyframes, or a point dragged among them.
+    readonly property var points: dragging && dragging.points ? dragging.points : keyed
+    // The line as points, a volume that holds as its two ends; none at full volume with no Audio Volume.
+    readonly property var linePoints: points.length ? points : volumeNode ? [{ t: clipStart, v: level }, { t: clipStart + duration, v: level }] : []
+    // The level a fade starts in from or ends out at: the rest of a ramp a split left on the clip beside.
+    readonly property real inFrom: fadeInNode && !fadeInNode.bypassed ? fadeInNode.fadeFrom : 0
+    readonly property real outTo: fadeOutNode && !fadeOutNode.bypassed ? fadeOutNode.fadeTo : 0
+
+    // ---- the scale: a sound's 0 dB at `unityY`, silence at `floorY`, rangeDb between.
+    readonly property real rangeDb: 50
+    readonly property real unityY: Math.max(3, Math.min(height - 4, ceiling + 2))
+    readonly property real floorY: sound ? height - 2 : height
+    function dbOf(v) { return v > 0 ? 20 * Math.log10(v) : -Infinity }
+    function yOfLevel(v) { return unityY + Math.min(1, -dbOf(Math.min(1, v)) / rangeDb) * (floorY - unityY) }
+    // The level a line drawn at `y` stands for: near the top snaps to 0 dB, the bottom edge is silence.
+    function levelOfY(y) {
+        if (y >= floorY - 1) return 0
+        const db = -Math.max(0, y - unityY) / Math.max(1, floorY - unityY) * rangeDb
+        return db > -0.5 ? 1 : Math.pow(10, db / 20)
+    }
+    function xOf(t) { return (t - keyOrigin) * timeScale }
+    function tAt(x) { return keyOrigin + x / timeScale }
+    // The volume at `t`, held flat past either end of the keyframes.
+    function valueAt(t) {
+        const p = points
+        if (!p.length) return level
+        if (t <= p[0].t) return p[0].v
+        for (let i = 1; i < p.length; ++i)
+            if (t <= p[i].t) return p[i - 1].v + (p[i].v - p[i - 1].v) * (t - p[i - 1].t) / Math.max(1, p[i].t - p[i - 1].t)
+        return p[p.length - 1].v
+    }
+    // Where the line is at `x`; a picture's runs along its top.
+    function lineYAt(x) { return sound ? yOfLevel(valueAt(tAt(x))) : 6 }
+    readonly property real levelY: sound ? yOfLevel(level) : 6
+
+    readonly property real inX: Math.min(width / 2, fadeIn * timeScale)
+    readonly property real outX: Math.max(width / 2, width - fadeOut * timeScale)
+    // A fade a split left longer than half the clip is drawn as far as it
+    // goes, its knee on the ramp halfway.
+    readonly property real inEndX: Math.min(width, fadeIn * timeScale)
+    readonly property real outEndX: Math.max(0, width - fadeOut * timeScale)
+    // How high a ramp has come at `x`: `share` of the way from silence to the
+    // line - of a sound's gain, as the fade turns it up, drawn on the dB scale.
+    function rampY(x, share) { return sound ? yOfLevel(valueAt(tAt(x)) * share) : floorY - (floorY - lineYAt(x)) * share }
+    function inYAt(x) { return fadeIn > 0 ? rampY(x, inFrom + (1 - inFrom) * Math.min(1, x / (fadeIn * timeScale))) : lineYAt(x) }
+    function outYAt(x) { return fadeOut > 0 ? rampY(x, outTo + (1 - outTo) * Math.min(1, (width - x) / (fadeOut * timeScale))) : lineYAt(x) }
+    // A sound's fade not pulled yet waits above the line, clear of the volume's
+    // first and last points, which sit on the clip's ends.
+    readonly property real restKneeY: Math.max(3.5, unityY - 9)
+    readonly property real inKneeY: sound && fadeIn <= 0 ? restKneeY : inYAt(inX)
+    readonly property real outKneeY: sound && fadeOut <= 0 ? restKneeY : outYAt(outX)
+    readonly property bool showHandles: hovered || selected || dragging !== null
+    // A clip left at its own level with no fades draws no line until it is pointed at.
+    readonly property bool shaped: fadeIn > 0 || fadeOut > 0 || volumeNode !== null
+
+    function pointNear(x, y) { return sound ? points.findIndex(p => Math.abs(xOf(p.t) - x) <= 6 && Math.abs(yOfLevel(p.v) - y) <= 6) : -1 }
+
+    // What a press at (x, y) would grab: "fadeIn", "fadeOut", "point", "level" or "".
+    function hit(x, y) {
+        // Only its own clip: a piece's points past a cut, or a knee hanging over
+        // its end, are not the neighbour's to grab.
+        if (!visible || !ref || x < 0 || x > width) return ""
+        // A fade not pulled yet sits on the clip's end, where a trim grips too:
+        // there the line and above it start the fade, below it the end trims.
+        // A captions clip's cues take the press below its name strip, so the
+        // strip's lower half trims.
+        const below = y > lineYAt(x) + (sound ? 2 : kind === "captions" ? 0 : 5)
+        if (pointNear(x, y) >= 0) return "point"
+        if (Math.hypot(x - inX, y - inKneeY) <= 7 && !(fadeIn <= 0 && below)) return "fadeIn"
+        if (Math.hypot(x - outX, y - outKneeY) <= 7 && !(fadeOut <= 0 && below)) return "fadeOut"
+        // The line runs through the middle of the clip, where a move grabs
+        // it: it is only taken once it shows for good or the clip is picked.
+        if (sound && x > inX && x < outX && Math.abs(y - lineYAt(x)) <= 4 && (shaped || selected)) return "level"
+        return ""
+    }
+
+    // ---- a drag: what the press at (x, y), at `time`, grabbed as `what`; then where it is.
+    function startDrag(what, x, y, time) {
+        if (what === "fadeIn" || what === "fadeOut") {
+            const value = what === "fadeIn" ? fadeIn : fadeOut
+            return { ref: ref, what: what, value: value, start: value, from: time, fade: fadeComponent(what) }
+        }
+        if (what === "point") return { ref: ref, what: what, base: points, points: points, index: pointNear(x, y) }
+        if (what !== "level") return null
+        if (!points.length) return { ref: ref, what: what, value: level, start: level }
+        // The stretch between the two points round the press; past either end, that end.
+        const t = tAt(x), p = points
+        let moves = t <= p[0].t ? [0] : t >= p[p.length - 1].t ? [p.length - 1] : []
+        for (let i = 0; !moves.length && i + 1 < p.length; ++i) if (t >= p[i].t && t <= p[i + 1].t) moves = [i, i + 1]
+        return { ref: ref, what: "segment", base: p, points: p, moves: moves, startY: y }
+    }
+    function dragTo(d, x, y, time) {
+        const out = Object.assign({}, d)
+        if (d.what === "fadeIn" || d.what === "fadeOut") {
+            // A fade moves by as much as the pointer, at most to half the clip,
+            // or as long as one a split left longer, whose knee shows at the half.
+            const half = Math.max(duration / 2, d.start)
+            out.value = Math.max(0, Math.min(half, d.what === "fadeIn" ? d.start + time - d.from : d.start - time + d.from))
+        } else if (d.what === "level") {
+            out.value = levelOfY(y)
+        } else if (d.what === "segment") {
+            // Both ends by the same number of dB; silence counts as the bottom of the scale.
+            const shift = (d.startY - y) / Math.max(1, floorY - unityY) * rangeDb
+            out.points = d.base.map((q, i) => {
+                if (!d.moves.includes(i)) return q
+                const db = Math.min(0, Math.max(-rangeDb, Math.max(-rangeDb, dbOf(q.v)) + shift))
+                return { t: q.t, v: db <= -rangeDb + 0.5 ? 0 : Math.pow(10, db / 20) }
+            })
+        } else if (d.what === "point" && d.index >= 0) {
+            const p = d.base, i = d.index
+            const lo = i > 0 ? p[i - 1].t + 1 : clipStart
+            const hi = i + 1 < p.length ? p[i + 1].t - 1 : clipStart + duration
+            // On the clock its points are drawn on, which a time node may bend from the pointer's.
+            out.points = p.map((q, k) => k === i ? { t: Math.max(lo, Math.min(hi, tAt(x))), v: levelOfY(y) } : q)
+        }
+        return out
+    }
+    // The drag let go, written as one undo step; one put back where it started writes nothing.
+    function commit(d) {
+        if (d.what === "fadeIn" || d.what === "fadeOut") {
+            if (Math.round(d.value) !== Math.round(d.start)) edits.setFade(d.ref, d.fade, Math.round(d.value))
+        } else if (d.what === "level") {
+            if (d.value !== d.start) edits.setLevel(d.ref, d.value)
+        } else if (d.points && JSON.stringify(d.points) !== JSON.stringify(d.base)) {
+            edits.setEnvelope(d.ref, d.points)
+        }
+    }
+
+    // A double-click on a point takes it away (two at least stay), on the line adds one there.
+    function doubleClick(what, x, y) {
+        if (what === "point") {
+            const i = pointNear(x, y)
+            if (i >= 0 && points.length > 2) edits.setEnvelope(ref, points.filter((p, k) => k !== i), i18n("Remove Volume Point"))
+            return true
+        }
+        if (what !== "level") return false
+        const t = Math.max(clipStart, Math.min(clipStart + duration, tAt(x)))
+        const base = points.length ? points : [{ t: clipStart, v: level }, { t: clipStart + duration, v: level }]
+        edits.setEnvelope(ref, base.concat([{ t: t, v: valueAt(t) }]).sort((a, b) => a.t - b.t), i18n("Add Volume Point"))
+        return true
+    }
+
+    // A right-click on a point, or on a line with points: its menu. Whether it opened.
+    function openMenu(what, x, y) {
+        if (!(what === "point" || (what === "level" && points.length))) return false
+        const menu = pointMenu.createObject(env, { point: what === "point" ? pointNear(x, y) : -1 })
+        menu.popup(env, x, y)
+        return true
+    }
+    Component {
+        id: pointMenu
+        Menu {
+            id: menu
+            property int point: -1
+            onClosed: menu.destroy()
+            MenuItem {
+                text: i18n("Remove Point")
+                icon.name: "edit-delete"
+                enabled: menu.point >= 0 && env.points.length > 2
+                onTriggered: env.edits.setEnvelope(env.ref, env.points.filter((p, k) => k !== menu.point), i18n("Remove Volume Point"))
+            }
+            MenuItem {
+                text: i18n("Reset to Full Volume")
+                icon.name: "edit-undo"
+                onTriggered: env.edits.resetLevel(env.ref)
+            }
+        }
+    }
+
+    // ---- a picture: what its fades hide, darkened, and their ramps.
+    Shape {
+        anchors.fill: parent
+        visible: !env.sound && (env.fadeIn > 0 || env.fadeOut > 0)
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            strokeColor: "transparent"
+            fillColor: Qt.rgba(0, 0, 0, 0.4)
+            startX: 0; startY: env.levelY
+            PathLine { x: env.inEndX; y: env.levelY }
+            PathLine { x: env.inEndX; y: env.inYAt(env.inEndX) }
+            PathLine { x: 0; y: env.inYAt(0) }
+        }
+        ShapePath {
+            strokeColor: "transparent"
+            fillColor: Qt.rgba(0, 0, 0, 0.4)
+            startX: env.width; startY: env.levelY
+            PathLine { x: env.outEndX; y: env.levelY }
+            PathLine { x: env.outEndX; y: env.outYAt(env.outEndX) }
+            PathLine { x: env.width; y: env.outYAt(env.width) }
+        }
+    }
+    Shape {
+        anchors.fill: parent
+        visible: !env.sound
+        opacity: env.shaped || env.showHandles ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            strokeColor: "white"
+            strokeWidth: 1.5
+            fillColor: "transparent"
+            startX: 0; startY: env.inYAt(0)
+            PathLine { x: env.inEndX; y: env.inYAt(env.inEndX) }
+            PathMove { x: env.outEndX; y: env.levelY }
+            PathLine { x: env.outEndX; y: env.levelY }
+            PathMove { x: env.outEndX; y: env.outYAt(env.outEndX) }
+            PathLine { x: env.width; y: env.outYAt(env.width) }
+        }
+    }
+
+    // ---- a sound: the ramps from silence up to the line, the line through its points.
+    // Points along [a, b]: its ends, every keyframe between, and a few more on a ramp, which bends over a sloping line.
+    function along(a, b, y, steps) {
+        const out = [Qt.point(a, y(a))]
+        for (let i = 1; i < steps; ++i) out.push(Qt.point(a + (b - a) * i / steps, y(a + (b - a) * i / steps)))
+        for (const p of points) { const x = xOf(p.t); if (x > a && x < b) out.push(Qt.point(x, y(x))) }
+        out.push(Qt.point(b, y(b)))
+        return out.sort((p, q) => p.x - q.x)
+    }
+    readonly property var inRamp: sound && fadeIn > 0 && width > 0 ? along(0, inEndX, x => inYAt(x), 12) : []
+    readonly property var outRamp: sound && fadeOut > 0 && width > 0 ? along(outEndX, width, x => outYAt(x), 12) : []
+    readonly property var linePath: sound && width > 0 ? along(Math.min(inEndX, outEndX), outEndX, x => lineYAt(x), 1) : []
+
+    Shape {
+        anchors.fill: parent
+        visible: env.sound
+        opacity: env.shaped ? 1 : env.showHandles ? 0.6 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        preferredRendererType: Shape.CurveRenderer
+        // What the fades hide, shaded down from the top to each ramp.
+        ShapePath {
+            strokeColor: "transparent"
+            fillColor: env.inRamp.length ? env.shadeColor : "transparent"
+            PathPolyline { path: env.inRamp.length ? [Qt.point(0, 0)].concat(env.inRamp, [Qt.point(env.inEndX, 0)]) : [] }
+        }
+        ShapePath {
+            strokeColor: "transparent"
+            fillColor: env.outRamp.length ? env.shadeColor : "transparent"
+            PathPolyline { path: env.outRamp.length ? [Qt.point(env.outEndX, 0)].concat(env.outRamp, [Qt.point(env.width, 0)]) : [] }
+        }
+        ShapePath {
+            strokeColor: env.lineColor
+            strokeWidth: 1.6
+            fillColor: "transparent"
+            joinStyle: ShapePath.RoundJoin
+            strokeStyle: env.shaped ? ShapePath.SolidLine : ShapePath.DashLine
+            dashPattern: [4, 3]
+            PathPolyline { path: env.linePath }
+        }
+        ShapePath {
+            strokeColor: env.lineColor
+            strokeWidth: 1.6
+            fillColor: "transparent"
+            joinStyle: ShapePath.RoundJoin
+            PathPolyline { path: env.inRamp }
+        }
+        ShapePath {
+            strokeColor: env.lineColor
+            strokeWidth: 1.6
+            fillColor: "transparent"
+            joinStyle: ShapePath.RoundJoin
+            PathPolyline { path: env.outRamp }
+        }
+    }
+
+    // The keyframes.
+    Repeater {
+        model: env.sound ? env.points.length : 0
+        Rectangle {
+            objectName: "envelopePoint"
+            required property int index
+            readonly property var point: env.points[index] ?? { t: 0, v: 1 }
+            readonly property bool held: !!env.dragging && env.dragging.what === "point" && env.dragging.index === index
+            x: env.xOf(point.t) - width / 2
+            y: env.yOfLevel(point.v) - height / 2
+            width: held ? 10 : 8
+            height: width
+            radius: width / 2
+            color: held ? env.lineColor : env.kneeFill
+            border.width: 1.6
+            border.color: Qt.colorEqual(env.kneeFill, env.lineColor) ? env.kneeBorder : env.lineColor
+        }
+    }
+
+    component Knee: Rectangle {
+        width: 7
+        height: 7
+        radius: 3.5
+        color: env.kneeFill
+        border.color: env.kneeBorder
+        required property real kneeY
+        y: kneeY - height / 2
+        opacity: env.showHandles || (env.fadeIn > 0 || env.fadeOut > 0) ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    Knee { objectName: "fadeInKnee"; x: env.inX - width / 2; kneeY: env.inKneeY; visible: env.fadeIn > 0 || env.showHandles }
+    Knee { objectName: "fadeOutKnee"; x: env.outX - width / 2; kneeY: env.outKneeY; visible: env.fadeOut > 0 || env.showHandles }
+}

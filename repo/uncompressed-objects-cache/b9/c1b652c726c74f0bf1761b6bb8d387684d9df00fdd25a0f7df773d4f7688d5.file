@@ -1,0 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Audio Pitch
+ * @description Shifts the pitch without changing the length.
+ * @keywords tone semitones transpose
+ * @typedef {AudioEffect} AudioPitch
+ * @category Audio Effects
+ * @icon music-note-16th
+ * @weight 13
+ * @param {slider<0.5, 2>} pitch - Pitch
+ */
+import Studio
+
+AudioEffect {
+    effectName: "pitch"
+
+    property real pitch: 1.0
+}

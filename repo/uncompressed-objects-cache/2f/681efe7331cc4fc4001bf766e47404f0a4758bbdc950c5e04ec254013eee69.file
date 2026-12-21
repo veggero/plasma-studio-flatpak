@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Contrast
+ * @description Spreads the tones away from a pivot, or pulls them in.
+ * @keywords punch pivot tone
+ * @typedef {Effect} Contrast
+ * @category Color Grading
+ * @icon contrast
+ * @weight 95
+ * @param {slider<0,3>} contrast - Contrast
+ * @param {slider<0,1>} pivot - Pivot
+ */
+import QtQuick
+import Studio
+
+Effect {
+    perPixel: true
+    property real contrast: 1.0
+    // The tone that stays where it is, as the picture encodes it.
+    property real pivot: 0.5
+    fragmentShader: "qrc:/shaders/contrast.frag.qsb"
+}

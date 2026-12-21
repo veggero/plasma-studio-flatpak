@@ -1,0 +1,223 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Shader
+ * @description Changes the picture by GLSL code you write: a function giving the colour of each point.
+ * @keywords glsl code custom script program fragment shadertoy
+ * @typedef {Effect} Shader
+ * @category Graphical Effects
+ * @icon code-context
+ * @weight 101
+ * @param {widget} codeEditor - Code
+ * @internal {string} code - Code
+ * @internal {string} workingCode - Code that compiled
+ * @internal {string} ownSlots - Values of the code's own
+ * @reset code
+ * @reset workingCode
+ * @reset ownSlots
+ * @param {number} own1 - Value 1
+ * @param {number} own2 - Value 2
+ * @param {number} own3 - Value 3
+ * @param {number} own4 - Value 4
+ * @param {number} own5 - Value 5
+ * @param {number} own6 - Value 6
+ * @param {number} own7 - Value 7
+ * @param {number} own8 - Value 8
+ * @param {color} ownColor1 - Colour 1
+ * @param {color} ownColor2 - Colour 2
+ * @param {color} ownColor3 - Colour 3
+ * @param {color} ownColor4 - Colour 4
+ * @param {slider<0,1>} valueA - A
+ * @param {slider<0,1>} valueB - B
+ * @param {slider<0,1>} valueC - C
+ * @param {slider<0,1>} valueD - D
+ * @param {color} tint - Tint
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    // One function, effect(uv), around which ShaderCode writes the rest.
+    property string code: "// The colour of each point: uv is (0, 0) at the top left, (1, 1) at the bottom right.\n"
+        + "// picture(uv) is the input's colour there. TIME is in seconds, SIZE in pixels,\n"
+        + "// A, B, C, D are sliders and TINT a colour, shown once the code reads them.\n"
+        + "// A value of your own is a line like: uniform float strength = 0.5; // 0 to 2\n"
+        + "// A pass, run first and kept as a picture for the rest to read: vec4 passName(vec2 uv) { ... }\n"
+        + "vec4 effect(vec2 uv) {\n"
+        + "    vec4 c = picture(uv);\n"
+        + "    float grey = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));\n"
+        + "    return vec4(mix(c.rgb, grey * TINT.rgb, A), c.a);\n"
+        + "}\n"
+    // The last code typed that compiled, drawn while `code` does not, so a
+    // mistake left in a saved project renders as the preview showed it.
+    property string workingCode: ""
+    property real valueA: 0.5
+    property real valueB: 0
+    property real valueC: 0
+    property real valueD: 0
+    property color tint: "#e0b070"
+    // The spare properties the code's own values sit in (ShaderCode.ownSlots).
+    property string ownSlots: ""
+    property real own1: 0
+    property real own2: 0
+    property real own3: 0
+    property real own4: 0
+    property real own5: 0
+    property real own6: 0
+    property real own7: 0
+    property real own8: 0
+    property color ownColor1: "white"
+    property color ownColor2: "white"
+    property color ownColor3: "white"
+    property color ownColor4: "white"
+
+    // Why the code is not what is shown, and on which of its lines; read by the code box.
+    readonly property alias codeError: baked.error
+    readonly property alias codeErrorLine: baked.errorLine
+
+    ShaderCode {
+        id: baked
+        code: root.code
+        ownSlots: root.ownSlots
+    }
+    ShaderCode {
+        id: working
+        code: baked.error !== "" ? root.workingCode : ""
+        ownSlots: root.ownSlots
+    }
+    // The code that is drawn, and what it declares.
+    readonly property ShaderCode shown: baked.error === "" || root.workingCode === "" ? baked : working
+    // Read by the code box, which saves them (ownSlots) and starts new values where declared.
+    readonly property alias typedSlots: baked.slotsNow
+    readonly property alias typedValues: baked.values
+
+    // Named, spanned and started as the code declares them; the spare ones and
+    // A to D or Tint the code does not read are left out of the settings.
+    readonly property var settingNames: root.byKey(root.shown.values, v => v.label)
+    readonly property var settingTypes: root.byKey(root.shown.values.filter(v => !v.colour), v => "slider<" + v.min + "," + v.max + ">")
+    readonly property var settingDefaults: root.byKey(root.shown.values, v => v.start)
+    function byKey(values, of) {
+        const out = {}
+        for (const v of values) out[v.key] = of(v)
+        return out
+    }
+    readonly property var unusedSettings: {
+        const used = root.shown.values.map(v => v.key)
+        const spare = ["own1", "own2", "own3", "own4", "own5", "own6", "own7", "own8", "ownColor1", "ownColor2", "ownColor3", "ownColor4"]
+        const builtIn = { valueA: "A", valueB: "B", valueC: "C", valueD: "D", tint: "TINT" }
+        return spare.filter(k => !used.includes(k)).concat(Object.keys(builtIn).filter(k => !root.shown.uses.includes(builtIn[k])))
+    }
+
+    // The uniforms the wrapper declares, by name.
+    readonly property vector2d shaderSize: Qt.vector2d(Math.max(1, width), Math.max(1, height))
+    readonly property real shaderSeconds: root.timestamp / 1000
+    // Not premultiplied, as picture() hands colours over.
+    readonly property vector4d shaderTint: Qt.vector4d(tint.r, tint.g, tint.b, tint.a)
+    readonly property vector4d ownColorValue1: Qt.vector4d(ownColor1.r, ownColor1.g, ownColor1.b, ownColor1.a)
+    readonly property vector4d ownColorValue2: Qt.vector4d(ownColor2.r, ownColor2.g, ownColor2.b, ownColor2.a)
+    readonly property vector4d ownColorValue3: Qt.vector4d(ownColor3.r, ownColor3.g, ownColor3.b, ownColor3.a)
+    readonly property vector4d ownColorValue4: Qt.vector4d(ownColor4.r, ownColor4.g, ownColor4.b, ownColor4.a)
+
+    // The passes, a stage per round of each, each kept as a picture the
+    // stages after it and effect() read. Not clamped, not premultiplied.
+    readonly property real shaderRound: 0
+    // A stage's picture in texels: the element's at the source's
+    // resolution, a pass at 1/2 size half that. A preview zoomed far into a
+    // big element would want more than any graphics card holds sixteen of:
+    // past 4096 texels on its longer side it is drawn coarser, in proportion.
+    function passSize(scale) {
+        const full = Qt.size(root.source.textureSize.width / Math.max(1e-6, root.srcRect.z) / scale,
+                             root.source.textureSize.height / Math.max(1e-6, root.srcRect.w) / scale)
+        const fit = Math.min(1, 4096 / Math.max(full.width, full.height, 1))
+        return Qt.size(Math.max(1, Math.ceil(full.width * fit)), Math.max(1, Math.ceil(full.height * fit)))
+    }
+    readonly property var stageOutputs: [stage0.output, stage1.output, stage2.output, stage3.output,
+                                         stage4.output, stage5.output, stage6.output, stage7.output,
+                                         stage8.output, stage9.output, stage10.output, stage11.output,
+                                         stage12.output, stage13.output, stage14.output, stage15.output]
+    // Pass `n`'s last round; for a pass not run, a texture all the same.
+    function passOutput(n, before) {
+        const at = root.shown.passStages[n]
+        return n < before && at !== undefined ? root.stageOutputs[at] ?? root.source : root.source
+    }
+    component Stage: Loader {
+        id: stage
+        required property int index
+        readonly property var plan: root.shown.stages[index] ?? null
+        readonly property var output: item ? item.output : null
+        active: plan !== null && !root.bypassed && root.drawsTarget
+        sourceComponent: ShaderEffect {
+            id: pass
+            readonly property size size: root.passSize(stage.plan?.scale ?? 1)
+            width: size.width
+            height: size.height
+            blending: false
+            fragmentShader: stage.plan?.shader ?? ""
+            readonly property var source: root.source
+            readonly property vector4d srcRect: root.srcRect
+            // A pass's own size: a step of 1.0 / SIZE is one of its texels.
+            readonly property vector2d shaderSize: root.shaderSize.times(1 / (stage.plan?.scale ?? 1))
+            readonly property real shaderSeconds: root.shaderSeconds
+            readonly property real valueA: root.valueA
+            readonly property real valueB: root.valueB
+            readonly property real valueC: root.valueC
+            readonly property real valueD: root.valueD
+            readonly property vector4d shaderTint: root.shaderTint
+            readonly property real own1: root.own1
+            readonly property real own2: root.own2
+            readonly property real own3: root.own3
+            readonly property real own4: root.own4
+            readonly property real own5: root.own5
+            readonly property real own6: root.own6
+            readonly property real own7: root.own7
+            readonly property real own8: root.own8
+            readonly property vector4d ownColorValue1: root.ownColorValue1
+            readonly property vector4d ownColorValue2: root.ownColorValue2
+            readonly property vector4d ownColorValue3: root.ownColorValue3
+            readonly property vector4d ownColorValue4: root.ownColorValue4
+            readonly property real shaderRound: stage.plan?.round ?? 0
+            readonly property var passTexture1: root.passOutput(0, stage.plan?.pass ?? 0)
+            readonly property var passTexture2: root.passOutput(1, stage.plan?.pass ?? 0)
+            readonly property var passTexture3: root.passOutput(2, stage.plan?.pass ?? 0)
+            readonly property var passTexture4: root.passOutput(3, stage.plan?.pass ?? 0)
+            readonly property var passTexture5: root.passOutput(4, stage.plan?.pass ?? 0)
+            readonly property var passTexture6: root.passOutput(5, stage.plan?.pass ?? 0)
+            readonly property var roundBefore: (stage.plan?.round ?? 0) > 0 ? root.stageOutputs[stage.index - 1] ?? root.source : root.source
+            readonly property var output: ShaderEffectSource {
+                sourceItem: pass
+                hideSource: true
+                visible: false
+                // Half floats keep values past 1 and below 0 and filter everywhere; deeper for a deeper target.
+                format: root.bitDepth > 16 ? ShaderEffectSource.RGBA32F : ShaderEffectSource.RGBA16F
+                textureSize: pass.size
+            }
+        }
+    }
+    Stage { id: stage0; index: 0 }
+    Stage { id: stage1; index: 1 }
+    Stage { id: stage2; index: 2 }
+    Stage { id: stage3; index: 3 }
+    Stage { id: stage4; index: 4 }
+    Stage { id: stage5; index: 5 }
+    Stage { id: stage6; index: 6 }
+    Stage { id: stage7; index: 7 }
+    Stage { id: stage8; index: 8 }
+    Stage { id: stage9; index: 9 }
+    Stage { id: stage10; index: 10 }
+    Stage { id: stage11; index: 11 }
+    Stage { id: stage12; index: 12 }
+    Stage { id: stage13; index: 13 }
+    Stage { id: stage14; index: 14 }
+    Stage { id: stage15; index: 15 }
+    readonly property var passTexture1: root.passOutput(0, 6)
+    readonly property var passTexture2: root.passOutput(1, 6)
+    readonly property var passTexture3: root.passOutput(2, 6)
+    readonly property var passTexture4: root.passOutput(3, 6)
+    readonly property var passTexture5: root.passOutput(4, 6)
+    readonly property var passTexture6: root.passOutput(5, 6)
+
+    fragmentShader: root.shown.shader
+}

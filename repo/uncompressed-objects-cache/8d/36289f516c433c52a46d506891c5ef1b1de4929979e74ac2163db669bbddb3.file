@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// The wiring the mask tools and the drop area share.
+QtObject {
+    // The direct child of `group` under (cx, cy) a mask goes over: one a click
+    // there could pick (drawn now, not hidden, not locked by `manager`) that is
+    // not itself a mask chain - `preferred` when it is one of those, else the topmost.
+    function contentUnder(group, cx, cy, manager, preferred) {
+        if (!group || group.targets === undefined) return null
+        let ts = Studio.SourceChain.pickable(group)
+        const takes = t => !!t && !chainHasMask(t)
+            && (group.elementIsPlaying === undefined || group.elementIsPlaying(t))
+            && (group.shows === undefined || group.shows(t))
+            && !(manager && manager.isLocked(t))
+            && !!t.getTargetFromPoint(cx - t.x, cy - t.y)
+        if (preferred && ts.includes(preferred) && takes(preferred)) return preferred
+        for (let i = ts.length - 1; i >= 0; --i)
+            if (takes(ts[i])) return ts[i]
+        return null
+    }
+
+    // What a mask drawn at (x, y) over the viewed `node` shows through: the
+    // group's child there - the selected one, `preferred`, when the point is
+    // on it - or outside a group the node itself, effects and all.
+    function contentAt(node, hitTest, x, y, preferred) {
+        if (!node) return null
+        if (node.targets !== undefined) return contentUnder(node, x + node.x, y + node.y, hitTest.manager, preferred)
+        return hitTest.childAt(x, y) ? node : null
+    }
+
+    function chainHasMask(top) {
+        for (let n = top; n; n = n.target ?? null)
+            if (Studio.JSDocParser.typeDerivesFrom(Studio.JSDocParser.getComponentName(n), "MaskBase")) return true
+        return false
+    }
+
+    // Wraps `top` with `made` in place, keeping its slot. Plain connects: placeOrAppend would move the selection mid-gesture.
+    function spliceAbove(manager, top, made) {
+        let container = manager.containerOf(top)
+        let port = manager.containerPortKeyOf(top)
+        let idx = manager.containerIndexOf(top)
+        manager.connect(top, made, "target")
+        if (container) manager.connect(made, container, port, idx)
+    }
+
+    // A white-to-clear Gradient on `shape`, under its placement; the caller aims it.
+    function fadeOver(manager, shape, placement) {
+        let grad = manager.createNode("Gradient", 100, 100)
+        if (!grad) return null
+        manager.setNodeProperty(grad, "first", "white")
+        manager.setNodeProperty(grad, "second", "transparent")
+        if (placement) manager.connect(grad, placement, "target")
+        manager.connect(shape, grad, "target")
+        return grad
+    }
+
+    // A `comp` range measuring `content`, and a mask showing `content` through
+    // its matte for the grades put on it: on top of the page `content` is on,
+    // or of `group` with no content, or of the page made round `content` when
+    // it is shown alone. The mask, or null.
+    function rangeOver(manager, comp, content, group) {
+        let range = manager.createNode(comp, 100, 100)
+        let mask = range ? manager.createNode("GradeMask", 100, 100) : null
+        if (!mask) return null
+        manager.connect(range, mask, "target")
+        let page = content ? manager.containerOf(content) : group
+        if (page) {
+            // What holds it: the chain `content` is in, its effects and placement and all,
+            // and the mask goes on the page that shows it - not into a lane, as a clip.
+            if (content) content = page[manager.containerPortKeyOf(content)][manager.containerIndexOf(content)] ?? content
+            page = manager.shownGroup(page)
+            const port = manager.groupPortKeyOf(page) || "targets"
+            manager.connect(mask, page, port, page[port].length)
+        } else if (content) {
+            manager.dropOntoCanvas(mask, 0, 0)
+            page = manager.activeNode
+            if (page && page.targets !== undefined) content = manager.placementIn(content, page) ?? content
+        }
+        if (content) {
+            manager.connect(content, range, "content")
+            manager.connect(content, mask, "content")
+        }
+        return mask
+    }
+
+    // The mask over the chain `top` heads, showing `content` through it, or null.
+    function maskOver(manager, top, content) {
+        let made = manager.createNode("GradeMask", 100, 100)
+        if (!made) return null
+        spliceAbove(manager, top, made)
+        // A node shown alone went on a page of its own as the mask was drawn,
+        // through a placement when it had to be slid there (a Crop): the mask
+        // shows that through, where the page has it.
+        const page = manager.activeNode
+        if (content && page && page.targets !== undefined && !Array.from(page.targets).includes(content))
+            content = manager.placementIn(content, page) ?? content
+        if (content) manager.connect(content, made, "content")
+        return made
+    }
+}

@@ -1,0 +1,71 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Range Base
+ * @description Base for the range mattes: measures each pixel of its content and keeps a window of a 0..1 measure as alpha - a mask shape computed from the picture itself.
+ * @typedef {Element2D} RangeBase
+ * @param {Element2D} content - Content
+ * @param {slider<0,1>} rangeLow - Low
+ * @param {slider<0,1>} rangeHigh - High
+ * @param {slider<0,0.5>} rangeFeather - Feather
+ * @internal {number} rangeMode - Mode
+ */
+import QtQuick
+import Studio
+
+Element2D {
+    id: root
+
+    // The element being measured: a reference, not a chain.
+    property Item content
+    // The kept window over the measure, with its own soft edge.
+    property real rangeLow: 0.5
+    property real rangeHigh: 1
+    property real rangeFeather: 0.1
+    // What Color Range keys: the colour, and how far from its hue (in
+    // degrees), saturation and lightness a pixel is kept, each window fading
+    // out over `softness` of its width. Declared here so the shader binds.
+    property color rangeColor: "white"
+    property real hueRange: 30
+    property real saturationRange: 0.25
+    property real lightnessRange: 0.4
+    property real softness: 0.5
+    // One of: 1 luminance, 2 colour similarity. Set by the concrete types.
+    property real rangeMode: 1
+
+    x: content ? content.x : 0
+    y: content ? content.y : 0
+    width: content ? content.width : 0
+    height: content ? content.height : 0
+    bitDepth: content ? content.bitDepth : 8
+
+    property var contentSource: TextureHelper {
+        id: helper
+        rootItem: root
+        targetItem: root.content
+    }
+
+    // Content nothing holds runs on this range's clock, as a mask's does; a
+    // mask reading it as well is timed as this range is.
+    readonly property bool contentHeld: !!content && content.held
+    function pushContentState() {
+        if (!content || contentHeld) return
+        const live = root.elementIsPlaying(content)
+        content.playing = root.playing && live
+        content.speed = root.speed
+        content.betweenFrames = root.betweenFrames
+        if (live) updateTimestampOf(content)
+    }
+    onTimestampChanged: pushContentState()
+    onPlayingChanged: pushContentState()
+    onSpeedChanged: pushContentState()
+    onBetweenFramesChanged: pushContentState()
+    onContentHeldChanged: pushContentState()
+    Component.onCompleted: pushContentState()
+
+    // What part of the node the texture holds, in its 0..1 space.
+    property vector4d contentRect: helper.uvRect
+
+    fragmentShader: "qrc:/shaders/rangeselect.frag.qsb"
+}

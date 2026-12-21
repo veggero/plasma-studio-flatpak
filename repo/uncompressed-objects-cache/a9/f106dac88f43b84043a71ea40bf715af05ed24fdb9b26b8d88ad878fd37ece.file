@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting AudioCapture inputLevel
+ * @setting CameraCapture audioLevel
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a microphone is picking up, heard or not, and which device that is:
+// the one asked for, or the default standing in when it is missing, and
+// whether the preview is muted for it. Left out while the device is off.
+SettingRow {
+    id: root
+
+    readonly property var capture: root.sourceItem ? root.sourceItem.audioPart : null
+    readonly property bool open: !!root.capture && root.capture.captureDevice !== ""
+    readonly property bool failed: !!root.capture && root.capture.captureFailed
+    readonly property bool idle: !root.open && !root.failed
+    Studio.CaptureMeter {
+        id: meter
+        capture: root.capture
+        active: root.open && root.visible
+    }
+    readonly property real floorDb: meter.floorDb
+    readonly property real levelDb: meter.levelDb
+    readonly property real holdDb: meter.holdDb
+    function fraction(db) { return (db - root.floorDb) / -root.floorDb }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: root.open
+            spacing: Kirigami.Units.smallSpacing
+
+            Rectangle {
+                id: track
+                objectName: "inputMeter"
+                Layout.fillWidth: true
+                implicitHeight: Kirigami.Units.smallSpacing * 2
+                radius: height / 2
+                color: Qt.alpha(Kirigami.Theme.textColor, 0.12)
+                Rectangle {
+                    width: track.width * root.fraction(root.levelDb)
+                    height: parent.height
+                    radius: parent.radius
+                    color: root.levelDb > -3 ? Kirigami.Theme.negativeTextColor
+                         : root.levelDb > -12 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.positiveTextColor
+                }
+                Rectangle {
+                    visible: root.holdDb > root.floorDb
+                    x: Math.min(track.width - width, track.width * root.fraction(root.holdDb))
+                    width: 2
+                    height: parent.height
+                    color: Kirigami.Theme.textColor
+                    opacity: 0.6
+                }
+            }
+            Label {
+                text: root.levelDb > root.floorDb ? i18nc("a level in decibels", "%1 dB", String(Math.round(root.levelDb))) : "-∞"
+                font: Studio.SettingStyle.font
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                horizontalAlignment: Text.AlignRight
+                Layout.preferredWidth: widest.advanceWidth
+            }
+            TextMetrics {
+                id: widest
+                font: Studio.SettingStyle.font
+                text: i18nc("a level in decibels", "%1 dB", "-60")
+            }
+        }
+
+        Label {
+            objectName: "inputDevice"
+            Layout.fillWidth: true
+            font: Studio.SettingStyle.smallFont
+            wrapMode: Text.WordWrap
+            readonly property bool warns: root.failed || (!!root.capture && (root.capture.captureSubstituted || root.capture.captureDropouts > 0))
+            color: root.failed ? Kirigami.Theme.negativeTextColor : warns ? Kirigami.Theme.neutralTextColor : Studio.SettingStyle.muted(Kirigami.Theme)
+            text: {
+                if (!root.capture) return ""
+                if (root.failed) return i18n("Could not be opened")
+                const device = root.capture.captureDevice
+                if (root.capture.captureSubstituted) return i18n("Not connected. Using %1.", device)
+                if (root.capture.captureDropouts > 0) return i18np("%2, dropped out once", "%2, dropped out %1 times", root.capture.captureDropouts, device)
+                if (root.capture.captureLoopback) return i18nc("@info the speakers are silent so the sound is not captured twice", "%1, preview muted", device)
+                return device
+            }
+        }
+    }
+}

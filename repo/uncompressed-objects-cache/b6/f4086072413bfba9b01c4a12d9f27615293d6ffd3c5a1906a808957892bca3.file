@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Invert Polarity
+ * @description Flips the waveform, to cancel it against the original.
+ * @keywords phase flip
+ * @typedef {AudioEffect} AudioInvert
+ * @category Audio Effects
+ * @icon edit-select-invert
+ * @weight 9
+ * @group Channels
+ */
+import QtQuick
+import Studio
+
+AudioEffect {
+    effectName: "invert"
+}

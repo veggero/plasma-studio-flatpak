@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// A menu made the first time it is asked for, not with the view it belongs
+// to: a document's menus hold some three hundred entries, and making them all
+// as it opened was two fifths of the time a document took to open, for menus
+// most documents never show. `sourceComponent` is the menu; load() makes it,
+// `item` is it once made.
+Loader {
+    active: false
+    // The menu, made now if it was not yet.
+    function load() {
+        active = true
+        return item
+    }
+}

@@ -1,0 +1,33 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Rotate
+ * @description Turns the element about an origin.
+ * @keywords turn angle spin
+ * @typedef {MatrixTransform} Rotate
+ * @category Position and Geometry
+ * @icon transform-rotate
+ * @weight 94
+ * @group Basic Transform
+ * @param {number} angle - Angle
+ * @param {number} originX - Origin X
+ * @param {number} originY - Origin Y
+ * @param {bool} expand - Expand to fill
+ * @hide matrix
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.MatrixTransform {
+    property real angle: 0
+    property real originX: target ? target.width / 2 : 0
+    property real originY: target ? target.height / 2 : 0
+
+    // Scale the picture up as it turns, by the least that keeps its box covered.
+    property bool expand: false
+
+    matrix: Studio.Placement.rotation(angle, originX, originY,
+                                      expand && target ? target.width : 0,
+                                      expand && target ? target.height : 0)
+}

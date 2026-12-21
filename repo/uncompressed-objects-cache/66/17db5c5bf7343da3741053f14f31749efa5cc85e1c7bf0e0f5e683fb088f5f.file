@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Crop aspectControl
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// A Crop's shape: the common ratios, a swap to the other way round (5:4,
+// 3:4, 2:3...), and a lock that holds the part kept at the shape it has now,
+// or lets it go free.
+SettingRow {
+    id: root
+
+    readonly property var presets: ["Free", "Original", "1:1", "4:5", "4:3", "3:2", "16:9", "9:16"]
+    readonly property string stored: String(root.sourceItem?.aspect ?? "Free")
+    // The same ratio the other way round; "Original" turned is the picture's sides swapped.
+    function swapped(aspect) {
+        if (aspect === "Original") {
+            const t = root.sourceItem?.target
+            return t && t.width > 0 && t.height > 0 ? Studio.CropMath.ratioName(t.height, t.width) : aspect
+        }
+        const parts = aspect.split(":")
+        return parts.length === 2 ? parts[1] + ":" + parts[0] : aspect
+    }
+    // Crops picked together swap only when they keep one ratio, and Original only on one
+    // picture: each would otherwise take the first's turned the other way.
+    readonly property bool canSwap: root.stored !== "Free"
+        && root.nodes.every(n => !n || String(n.aspect) === root.stored) && (root.stored !== "Original" || root.nodes.filter(n => !!n).length === 1)
+        && Math.abs(Studio.CropMath.ratio(root.stored, root.sourceItem?.target?.width ?? 1, root.sourceItem?.target?.height ?? 1) - 1) > 1e-3
+    // A ratio turned takes the place of the one it turns (3:4 for 4:3); any other of the node's own gets a row of its own.
+    readonly property int presetIndex: root.presets.indexOf(root.stored) >= 0 ? root.presets.indexOf(root.stored) : root.presets.indexOf(root.swapped(root.stored))
+    readonly property var options: root.presetIndex >= 0 ? root.presets.map((p, i) => i === root.presetIndex ? root.stored : p) : root.presets.concat([root.stored])
+
+    // The row stands for the crop's `aspect`, which the document records.
+    function choose(value) {
+        if (root.manager) root.manager.setNodesProperty(root.nodes.filter(n => !!n), "aspect", value, i18nc("@action:undo", "Change Aspect"))
+    }
+
+    ChoiceControl {
+        name: root.visibleName
+        options: root.options
+        storedIndex: Math.max(0, root.options.indexOf(root.stored))
+        onActivated: (index) => root.choose(root.options[index])
+    }
+
+    ToolButton {
+        objectName: "aspectSwap"
+        Layout.alignment: Qt.AlignTop
+        enabled: root.canSwap
+        icon.name: "object-rotate-right"
+        display: AbstractButton.IconOnly
+        text: i18nc("@action:button", "Swap width and height")
+        ToolTip.text: root.canSwap ? i18nc("@info:tooltip %1 the ratio it swaps to", "Swap width and height (%1)", root.swapped(root.stored)) : text
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        onClicked: root.choose(root.swapped(root.stored))
+    }
+
+    ToolButton {
+        objectName: "aspectLock"
+        Layout.alignment: Qt.AlignTop
+        checkable: true
+        checked: root.stored !== "Free"
+        icon.name: checked ? "object-locked" : "object-unlocked"
+        display: AbstractButton.IconOnly
+        text: i18nc("@action:button", "Lock aspect")
+        ToolTip.text: text
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        onToggled: {
+            const kept = root.sourceItem ? root.sourceItem.kept : null
+            root.choose(checked && kept ? Studio.CropMath.ratioName(kept.width, kept.height) : "Free")
+            checked = Qt.binding(() => root.stored !== "Free")
+        }
+    }
+}

@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The mark of a place that would take what is being dragged over it: a
+// highlight ring and a faint wash over the part of `target` on screen. It is
+// drawn above the window's content, under the dragged card, so nothing
+// inside the target hides it; `settle()` marks a drop that landed.
+Item {
+    id: glow
+
+    required property Item target
+    property bool active: false
+    // Why what is over the target cannot land there; the glow turns red and says so.
+    property string refusal: ""
+    readonly property color tone: glow.refusal !== "" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.highlightColor
+
+    readonly property Item stage: glow.target && glow.target.Window.window ? glow.target.Window.contentItem : null
+    readonly property bool showing: glow.active || fade.running || glow.opacity > 0
+
+    parent: glow.showing && glow.stage ? glow.stage : glow.target
+    z: 99990
+    visible: glow.opacity > 0
+    opacity: 0
+
+    // The target's rectangle in the window, cut by every clipping ancestor.
+    function place() {
+        if (!glow.target || !glow.stage) return
+        let r = glow.target.mapToItem(null, 0, 0, glow.target.width, glow.target.height)
+        let x1 = r.x, y1 = r.y, x2 = r.x + r.width, y2 = r.y + r.height
+        for (let p = glow.target.parent; p; p = p.parent) {
+            if (!p.clip) continue
+            let c = p.mapToItem(null, 0, 0, p.width, p.height)
+            x1 = Math.max(x1, c.x); y1 = Math.max(y1, c.y)
+            x2 = Math.min(x2, c.x + c.width); y2 = Math.min(y2, c.y + c.height)
+        }
+        let w = glow.stage.width, h = glow.stage.height
+        x1 = Math.max(0, x1); y1 = Math.max(0, y1); x2 = Math.min(w, x2); y2 = Math.min(h, y2)
+        let from = glow.parent === glow.stage ? Qt.point(0, 0) : glow.parent.mapFromItem(null, 0, 0)
+        glow.x = x1 + from.x
+        glow.y = y1 + from.y
+        glow.width = Math.max(0, x2 - x1)
+        glow.height = Math.max(0, y2 - y1)
+    }
+
+    // A drop landed: the wash brightens for a moment and the glow goes out.
+    function settle() {
+        glow.place()
+        wash.opacity = 1
+        glow.opacity = 1
+        flash.restart()
+    }
+
+    onParentChanged: glow.place()
+    // A target that changes while lit (the clip under a drag) is followed.
+    onTargetChanged: if (glow.active) glow.place()
+    onActiveChanged: {
+        if (glow.active) {
+            flash.stop()
+            glow.place()
+            wash.opacity = 0.55
+        }
+        fade.to = glow.active ? 1 : 0
+        fade.duration = glow.active ? Kirigami.Units.shortDuration : Kirigami.Units.longDuration
+        fade.easing.type = Studio.Motion.easing(glow.active)
+        if (!flash.running) fade.restart()
+    }
+
+    NumberAnimation { id: fade; target: glow; property: "opacity" }
+
+    SequentialAnimation {
+        id: flash
+        PauseAnimation { duration: Kirigami.Units.shortDuration }
+        NumberAnimation {
+            target: glow; property: "opacity"; to: 0
+            duration: Kirigami.Units.longDuration; easing.type: Easing.InCubic
+        }
+    }
+
+    Rectangle {
+        id: wash
+        anchors.fill: parent
+        anchors.margins: 1
+        radius: Kirigami.Units.cornerRadius
+        color: Qt.alpha(glow.tone, glow.refusal !== "" ? 0.08 : 0.14)
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: 1
+        radius: Kirigami.Units.cornerRadius
+        color: "transparent"
+        border.width: 2
+        border.color: glow.tone
+    }
+
+    Kirigami.ShadowedRectangle {
+        anchors.centerIn: parent
+        visible: glow.refusal !== ""
+        width: Math.min(parent.width - Kirigami.Units.gridUnit, refusalRow.implicitWidth + Kirigami.Units.largeSpacing * 2)
+        height: refusalRow.implicitHeight + Kirigami.Units.smallSpacing * 3
+        radius: height / 2
+        color: Kirigami.Theme.negativeTextColor
+        shadow.size: 12
+        shadow.yOffset: 3
+        shadow.color: Qt.rgba(0, 0, 0, 0.2)
+        Row {
+            id: refusalRow
+            anchors.centerIn: parent
+            spacing: Kirigami.Units.smallSpacing
+            Kirigami.Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Kirigami.Units.iconSizes.small
+                height: width
+                source: "dialog-cancel"
+                color: "white"
+                isMask: true
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: glow.refusal
+                color: "white"
+                font.weight: Font.Medium
+            }
+        }
+    }
+}

@@ -1,0 +1,239 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A frame: a tinted, titled box that groups cards by eye and means nothing to
+// the render. Its title strip drags it with the cards inside; its edges and
+// corners resize it; a double-click on the title renames it.
+Item {
+    id: frame
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphSelection selection
+    required property Studio.GraphCamera camera
+    required property Studio.GraphCommands commands
+    required property Studio.GraphLook look
+    // What takes the keys once the frame is clicked.
+    required property Item keysTo
+    // Whether the view is gliding to an arrangement, which frames follow.
+    property bool gliding: false
+    required property int frameId
+    required property string title
+    required property color frameColor
+    required property real frameX
+    required property real frameY
+    required property real frameWidth
+    required property real frameHeight
+
+    readonly property bool selected: frame.selection.frame === frame.frameId
+    readonly property color ink: frame.look.darkCanvas ? Qt.lighter(frame.frameColor, 1.15) : Qt.darker(frame.frameColor, 1.27)
+    readonly property real titleHeight: 28
+
+    x: frame.frameX
+    y: frame.frameY
+    width: frame.frameWidth
+    height: frame.frameHeight
+    // Clean up glides the frames along with their cards.
+    Behavior on x { enabled: frame.gliding; NumberAnimation { duration: Kirigami.Units.veryLongDuration; easing.type: Easing.OutCubic } }
+    Behavior on y { enabled: frame.gliding; NumberAnimation { duration: Kirigami.Units.veryLongDuration; easing.type: Easing.OutCubic } }
+    Behavior on width { enabled: frame.gliding; NumberAnimation { duration: Kirigami.Units.veryLongDuration; easing.type: Easing.OutCubic } }
+    Behavior on height { enabled: frame.gliding; NumberAnimation { duration: Kirigami.Units.veryLongDuration; easing.type: Easing.OutCubic } }
+
+    // A frame made while the graph is on screen fades in, and one holding
+    // nothing of the group the canvas enters steps aside with its cards.
+    readonly property bool inScope: !frame.cards.scoped || frame.cards.revision >= 0 && frame.cards.frameInScope(Qt.rect(frame.frameX, frame.frameY, frame.frameWidth, frame.frameHeight))
+    property bool born: false
+    Component.onCompleted: born = true
+    opacity: frame.born && frame.inScope ? 1 : 0
+    visible: opacity > 0
+    enabled: frame.inScope
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+
+    Rectangle {
+        anchors.fill: parent
+        radius: 10
+        color: Qt.alpha(frame.frameColor, frame.look.darkCanvas ? 0.09 : 0.07)
+        border.width: frame.selected ? 2 : 1
+        border.color: Qt.alpha(frame.frameColor, frame.selected ? 0.7 : 0.3)
+        Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    // A frame deleted mid-drag lets go of the cards it carried.
+    Component.onDestruction: if (move.active) frame.selection.dragSet = []
+    Studio.UndoGesture {
+        manager: frame.manager
+        text: i18n("Move Frame")
+        active: move.active
+    }
+
+    Studio.GraphLabel {
+        x: 12
+        y: 8
+        width: Math.min(implicitWidth, frame.width - 24)
+        text: frame.title
+        color: frame.ink
+        font.weight: Font.DemiBold
+        elide: Text.ElideRight
+        opacity: rename.visible ? 0 : 0.9
+    }
+
+    Controls.TextField {
+        id: rename
+        x: 6
+        y: 3
+        width: Math.max(120, Math.min(frame.width - 12, 240))
+        visible: false
+        focus: visible
+        renderType: Text.QtRendering
+        onAccepted: { frame.manager.renameFrame(frame.frameId, text.trim() || frame.title); visible = false }
+        onActiveFocusChanged: if (!activeFocus && visible) accepted()
+        Keys.onEscapePressed: visible = false
+    }
+    function beginRename() {
+        rename.text = frame.title
+        rename.visible = true
+        rename.forceActiveFocus()
+        rename.selectAll()
+    }
+    Connections {
+        target: frame.commands
+        function onRenameFrameRequested(id) { if (id === frame.frameId) frame.beginRename() }
+    }
+
+    // The title strip: select, drag with its cards, rename, and the menu.
+    Item {
+        id: strip
+        width: parent.width
+        height: frame.titleHeight
+
+        property var carried: []
+        property point startAt: Qt.point(0, 0)
+
+        HoverHandler { cursorShape: Qt.SizeAllCursor }
+        TapHandler {
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onTapped: (point, button) => {
+                frame.keysTo.forceActiveFocus()
+                frame.selection.frame = frame.frameId
+                frame.manager.selectedNode = null
+                if (button === Qt.RightButton) frameMenuLoader.load().popup()
+            }
+            onDoubleTapped: frame.beginRename()
+        }
+        DragHandler {
+            id: move
+            target: null
+            dragThreshold: Kirigami.Units.smallSpacing
+            onActiveChanged: {
+                if (move.active) {
+                    frame.selection.frame = frame.frameId
+                    strip.startAt = Qt.point(frame.frameX, frame.frameY)
+                    strip.carried = frame.cards.cardsInFrame(Qt.rect(frame.frameX, frame.frameY, frame.frameWidth, frame.frameHeight))
+                                        .map(s => ({ slot: s, x: s.x, y: s.y }))
+                    frame.selection.dragSet = strip.carried.map(c => c.slot)
+                } else {
+                    frame.selection.dragSet = []
+                    strip.carried = []
+                }
+            }
+            onTranslationChanged: {
+                if (!move.active) return
+                let t = frame.camera.dragDelta(move.centroid)
+                let dx = Math.round(t.x), dy = Math.round(t.y)
+                frame.manager.setFrameRect(frame.frameId, Qt.rect(strip.startAt.x + dx, strip.startAt.y + dy, frame.frameWidth, frame.frameHeight))
+                for (const c of strip.carried) { c.slot.x = c.x + dx; c.slot.y = c.y + dy }
+            }
+        }
+    }
+
+    // Resizing from every edge and corner: `dx` and `dy` say which side
+    // moves, -1 for the left or top, 1 for the right or bottom.
+    Repeater {
+        model: [{ dx: -1, dy: -1 }, { dx: 0, dy: -1 }, { dx: 1, dy: -1 }, { dx: -1, dy: 0 },
+                { dx: 1, dy: 0 }, { dx: -1, dy: 1 }, { dx: 0, dy: 1 }, { dx: 1, dy: 1 }]
+        delegate: Item {
+            id: grip
+            required property var modelData
+            readonly property int dx: grip.modelData.dx
+            readonly property int dy: grip.modelData.dy
+            x: grip.dx < 0 ? -6 : grip.dx > 0 ? frame.width - 6 : 6
+            y: grip.dy < 0 ? -6 : grip.dy > 0 ? frame.height - 6 : 6
+            width: grip.dx ? 12 : frame.width - 12
+            height: grip.dy ? 12 : frame.height - 12
+            property rect start: Qt.rect(0, 0, 0, 0)
+            Studio.UndoGesture {
+                manager: frame.manager
+                text: i18n("Resize Frame")
+                active: resize.active
+            }
+
+            HoverHandler {
+                cursorShape: grip.dx * grip.dy > 0 ? Qt.SizeFDiagCursor : grip.dx * grip.dy < 0 ? Qt.SizeBDiagCursor
+                           : grip.dx ? Qt.SizeHorCursor : Qt.SizeVerCursor
+            }
+            DragHandler {
+                id: resize
+                target: null
+                onActiveChanged: if (resize.active) grip.start = Qt.rect(frame.frameX, frame.frameY, frame.frameWidth, frame.frameHeight)
+                onTranslationChanged: {
+                    if (!resize.active) return
+                    let t = frame.camera.dragDelta(resize.centroid)
+                    frame.manager.setFrameRect(frame.frameId, Studio.GraphTypes.resizedBox(grip.start, grip.dx, grip.dy, t, Qt.size(120, 60)))
+                }
+            }
+        }
+    }
+
+    Studio.MenuLoader {
+        id: frameMenuLoader
+        sourceComponent: Controls.Menu {
+            id: frameMenu
+            Controls.MenuItem {
+                text: i18n("Rename…")
+                icon.name: "edit-rename"
+                onTriggered: frame.beginRename()
+            }
+            Controls.Menu {
+                id: colours
+                title: i18n("Color")
+                icon.name: "color-management"
+            }
+            Controls.MenuItem {
+                objectName: "frameFit"
+                text: i18n("Fit to Contents")
+                icon.name: "zoom-fit-selection"
+                onTriggered: frame.commands.fitFrame(frame.frameId)
+            }
+            Controls.MenuSeparator {}
+            Controls.MenuItem {
+                text: i18n("Delete Frame")
+                icon.name: "edit-delete"
+                onTriggered: frame.manager.removeFrame(frame.frameId)
+            }
+            // The palette's colours, into the Color submenu.
+            Instantiator {
+                model: frame.look.framePalette
+                delegate: Controls.MenuItem {
+                    required property string modelData
+                    checkable: true
+                    checked: Qt.colorEqual(frame.frameColor, modelData)
+                    contentItem: Rectangle {
+                        implicitWidth: Kirigami.Units.gridUnit * 5
+                        implicitHeight: Kirigami.Units.gridUnit
+                        radius: 4
+                        color: modelData
+                    }
+                    onTriggered: frame.manager.recolorFrame(frame.frameId, modelData)
+                }
+                onObjectAdded: (index, object) => colours.insertItem(index, object)
+                onObjectRemoved: (index, object) => colours.removeItem(object)
+            }
+        }
+    }
+}

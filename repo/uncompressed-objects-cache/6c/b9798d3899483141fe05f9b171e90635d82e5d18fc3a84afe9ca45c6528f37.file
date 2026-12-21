@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+  SPDX-License-Identifier: CC0-1.0
+
+  The shared-mime-info definition for a Plasma Studio project, installed to
+  share/mime/packages. Without it the desktop file has to claim text/x-qml,
+  which offers the application as a handler for every QML file on the system.
+-->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-plasmastudio-project">
+    <comment>Plasma Studio project</comment>
+    <icon name="love.nicco.plasmastudio"/>
+    <generic-icon name="video-x-generic"/>
+
+    <!-- A project *is* a QML document, so anything that can read QML can read
+         one, and a file manager still shows it as source code where no Plasma
+         Studio is installed. -->
+    <sub-class-of type="text/x-qml"/>
+
+    <!-- And so it cannot be told apart by extension. It is recognised instead
+         by the header QmlSerializer writes at the top of every document it
+         saves (helpers/document/QmlSerializer.cpp); no hand-written QML opens
+         with that exact pair of imports. -->
+    <magic priority="60">
+      <match type="string" offset="0" value="import QtQuick as QQ\nimport Studio\n"/>
+    </magic>
+
+    <!-- The glob is what gets the content read at all: a name matching exactly
+         one type is returned without sniffing, so claiming *.qml too leaves two
+         and sends the resolver to the magic above. The weight keeps this the
+         loser of that tie, so a QML file that is not a project stays
+         text/x-qml (weight 50) rather than becoming a project by its name. -->
+    <glob pattern="*.qml" weight="10"/>
+  </mime-type>
+</mime-info>

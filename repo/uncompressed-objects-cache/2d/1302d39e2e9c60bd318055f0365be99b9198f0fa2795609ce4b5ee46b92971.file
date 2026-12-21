@@ -1,0 +1,202 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The clock and the playback buttons, for the header of whichever panel shows
+// time - the timeline, the dopesheet, the preview's own strip - so the time is
+// drawn once, beside what it is the time of.
+RowLayout {
+    id: root
+
+    // The group being played; its timestamp is the clock.
+    property var node
+    property bool playing: false
+    property bool loop: false
+    property bool showLoop: true
+    // Off where the panel draws the clock its own way.
+    property bool showClock: true
+    // A step back and forward either side of play, a second at a time.
+    property bool showSteps: false
+    // With a frame rate the clock counts frames after the seconds, else hundredths.
+    property real fps: 0
+    // For a header short of room: no go-to-start and go-to-end (Home and End still do them).
+    property bool compact: false
+    // Whether a speed control shows beside these, saying the speed itself.
+    property bool speedShown: false
+
+    signal playToggled()
+    signal stepRequested(int direction)
+    signal seekRequested(real time)
+    signal loopToggled(bool on)
+
+    spacing: Kirigami.Units.smallSpacing
+
+    component TransportButton: ToolButton {
+        Accessible.name: ToolTip.text
+        display: AbstractButton.IconOnly
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    // Read only while the clock shows: the time moves every frame.
+    readonly property string clock: clockBox.visible && root.node ? (root.fps > 0 ? Studio.Timecode.formatFrames(root.node.timestamp, root.fps)
+                                                                                 : Studio.Timecode.format(root.node.timestamp)) : "--:--:--"
+
+    // The clock; clicked, it takes a time typed in, a timecode as it reads (digits fill it from the right,
+    // "1000" ten seconds), "90 f", or "+2 s" for two seconds on, and Enter goes there.
+    Item {
+        id: clockBox
+        visible: root.showClock
+        Layout.rightMargin: Kirigami.Units.smallSpacing
+        implicitWidth: field.visible ? field.width : clockLabel.implicitWidth
+        implicitHeight: clockLabel.implicitHeight
+
+        Label {
+            id: clockLabel
+            objectName: "transportClock"
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !field.visible
+            // The part under a second is quieter than the rest.
+            text: root.clock.substring(0, 8) + "<font color=\"" + Kirigami.Theme.disabledTextColor + "\">" + root.clock.substring(8) + "</font>"
+            textFormat: Text.StyledText
+            font.family: Studio.SettingStyle.monoFamily
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
+            font.weight: Font.Medium
+        }
+        // Tab reaches it too, and Return opens the field.
+        MouseArea {
+            objectName: "transportClockButton"
+            anchors.fill: clockLabel
+            enabled: !!root.node && !field.visible
+            hoverEnabled: true
+            activeFocusOnTab: true
+            cursorShape: Qt.IBeamCursor
+            onClicked: field.begin()
+            Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            Keys.onReturnPressed: field.begin()
+            Keys.onEnterPressed: field.begin()
+            Accessible.role: Accessible.Button
+            Accessible.name: ToolTip.text
+            Accessible.onPressAction: field.begin()
+            ToolTip.visible: containsMouse || activeFocus
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18n("Type a time to go to")
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -2
+                visible: parent.activeFocus
+                color: "transparent"
+                radius: Kirigami.Units.cornerRadius
+                border.width: 1
+                border.color: Kirigami.Theme.focusColor
+            }
+        }
+        TextField {
+            id: field
+            objectName: "transportClockField"
+            visible: false
+            // Put away, it gives the keys back to the window.
+            focus: visible
+            anchors.verticalCenter: parent.verticalCenter
+            width: clockLabel.implicitWidth + Kirigami.Units.largeSpacing * 2
+            font: clockLabel.font
+            function begin() {
+                field.text = root.clock
+                field.visible = true
+                field.forceActiveFocus()
+                field.selectAll()
+            }
+            // An unreadable time stays in the field to be put right; a readable one lands on a frame.
+            onAccepted: {
+                const t = Studio.Timecode.parseFrom(field.text, root.fps, root.node.timestamp)
+                if (isNaN(t)) return field.selectAll()
+                field.visible = false
+                root.seekRequested(Math.min(Studio.Timecode.snapToFrame(t, root.fps), root.node.duration > 0 ? root.node.t + root.node.duration : t))
+            }
+            Keys.onEscapePressed: field.visible = false
+            onActiveFocusChanged: if (!activeFocus) field.visible = false
+        }
+    }
+
+    TransportButton {
+        icon.name: "media-skip-backward"
+        visible: !root.compact
+        enabled: !!root.node
+        onClicked: root.seekRequested(root.node.t)
+        ToolTip.text: Studio.Keymap.tip(i18n("Go to start"), "play.start")
+    }
+
+    TransportButton {
+        visible: root.showSteps
+        icon.name: "media-seek-backward"
+        enabled: !!root.node
+        onClicked: root.stepRequested(-1)
+        ToolTip.text: Studio.Keymap.tip(i18n("Back a second"), "play.secondBack")
+    }
+
+    Button {
+        objectName: "playPauseButton"
+        Accessible.name: ToolTip.text
+        icon.name: root.playing ? "media-playback-pause" : "media-playback-start"
+        display: AbstractButton.IconOnly
+        enabled: !!root.node
+        onClicked: root.playToggled()
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        ToolTip.text: root.playing ? Studio.Keymap.tip(i18n("Pause"), "play.toggle") : Studio.Keymap.tip(i18n("Play"), "play.toggle")
+
+        // The speed while it plays backwards, or at other than 1× with no speed control beside to say so:
+        // a tag on the button's corner, so the buttons beside it stay where they are as it comes and goes.
+        Rectangle {
+            visible: root.playing && (Studio.Shuttle.reverse || (Studio.Shuttle.speed !== 1 && !root.speedShown))
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: -Math.round(width / 3)
+            anchors.bottomMargin: -2
+            width: rate.implicitWidth + Kirigami.Units.smallSpacing * 2
+            height: rate.implicitHeight
+            radius: height / 2
+            color: Kirigami.Theme.highlightColor
+            z: 1
+            Label {
+                id: rate
+                objectName: "shuttleRate"
+                anchors.centerIn: parent
+                text: (Studio.Shuttle.reverse ? "−" : "") + Studio.Shuttle.label(Studio.Shuttle.speed)
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.highlightedTextColor
+            }
+        }
+    }
+
+    TransportButton {
+        visible: root.showSteps
+        icon.name: "media-seek-forward"
+        enabled: !!root.node
+        onClicked: root.stepRequested(1)
+        ToolTip.text: Studio.Keymap.tip(i18n("Forward a second"), "play.secondForward")
+    }
+
+    TransportButton {
+        icon.name: "media-skip-forward"
+        visible: !root.compact
+        enabled: !!root.node
+        onClicked: root.seekRequested(root.node.t + root.node.duration)
+        ToolTip.text: Studio.Keymap.tip(i18n("Go to end"), "play.end")
+    }
+
+    TransportButton {
+        visible: root.showLoop
+        icon.name: "media-repeat-all"
+        checkable: true
+        checked: root.loop
+        onToggled: root.loopToggled(checked)
+        ToolTip.text: i18n("Loop playback")
+    }
+}

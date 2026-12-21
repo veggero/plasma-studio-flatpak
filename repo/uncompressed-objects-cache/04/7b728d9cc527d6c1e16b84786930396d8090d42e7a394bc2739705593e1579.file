@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQml.Models
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The context menu behind every right-click that offers editing: an
+// EditActions' actions, plus what a multi-selection combines into.
+Controls.Menu {
+    id: editMenu
+    // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+    Component.onCompleted: contentItem.keyNavigationEnabled = false
+
+    // Handed in by a view whose actions carry shortcuts; otherwise the menu's own.
+    property var manager: editMenu.actions ? editMenu.actions.manager : null
+    property var actions: Studio.EditActions {
+        manager: editMenu.manager
+        declaresShortcuts: false
+        onPasteRequested: editMenu.manager.clipboard.paste()
+    }
+    // What the selection combines into, the nodes of its own kind first, then
+    // the containers that lay anything out, and at most ten: the rest (a
+    // Transition for two shapes) is one search away in the palette. A plain
+    // Group is not among them: it stands by Ungroup.
+    readonly property var combineCandidates: {
+        if (!editMenu.manager) return []
+        let all = editMenu.manager.combineCandidates.filter(c => c.component !== "Group")
+        let first = editMenu.manager.selectedNodes[0]
+        let kind = first ? Studio.NodeStyle.kindOf(editMenu.manager.elementBehind(first) || first) : ""
+        let rank = c => Studio.NodeStyle.kindOf(c.component) === kind ? 0 : Studio.NodeStyle.kindOf(c.component) === "geo" ? 1 : 2
+        return all.map((c, i) => ({ c: c, i: i })).sort((a, b) => rank(a.c) - rank(b.c) || a.i - b.i).slice(0, 10).map(e => e.c)
+    }
+    readonly property bool canAlign: editMenu.groupEdits.canAlign
+    readonly property Studio.GroupEdits groupEdits: Studio.GroupEdits { manager: editMenu.manager }
+
+    enter: Transition {
+        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration; easing.type: Studio.Motion.enter }
+    }
+    exit: Transition {
+        NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration; easing.type: Studio.Motion.exit }
+    }
+
+    Controls.MenuItem { action: editMenu.actions.cutAction }
+    Controls.MenuItem { action: editMenu.actions.copyAction }
+    Controls.MenuItem { action: editMenu.actions.copySvgAction }
+    Controls.MenuItem { action: editMenu.actions.pasteAction }
+    Controls.MenuItem { action: editMenu.actions.duplicateAction }
+    Controls.MenuSeparator { }
+    Controls.MenuItem { action: editMenu.actions.raiseAction }
+    Controls.MenuItem { action: editMenu.actions.lowerAction }
+    Controls.MenuItem { action: editMenu.actions.groupAction }
+    Controls.MenuItem { action: editMenu.actions.ungroupAction }
+    // Several picks line up with each other, one with its page.
+    Controls.Menu {
+        title: editMenu.manager && editMenu.manager.selectedNodes.length > 1 ? i18n("Align") : i18n("Align to Page")
+        icon.name: "align-horizontal-left"
+        enabled: editMenu.canAlign
+        Controls.MenuItem { text: i18n("Left"); icon.name: "align-horizontal-left"; onTriggered: editMenu.manager.alignSelection("left") }
+        Controls.MenuItem { text: i18n("Center"); icon.name: "align-horizontal-center"; onTriggered: editMenu.manager.alignSelection("hcenter") }
+        Controls.MenuItem { text: i18n("Right"); icon.name: "align-horizontal-right"; onTriggered: editMenu.manager.alignSelection("right") }
+        Controls.MenuItem { text: i18n("Top"); icon.name: "align-vertical-top"; onTriggered: editMenu.manager.alignSelection("top") }
+        Controls.MenuItem { text: i18n("Middle"); icon.name: "align-vertical-center"; onTriggered: editMenu.manager.alignSelection("vcenter") }
+        Controls.MenuItem { text: i18n("Bottom"); icon.name: "align-vertical-bottom"; onTriggered: editMenu.manager.alignSelection("bottom") }
+    }
+    // Shown for a photo or a clip only.
+    component TurnItem: Controls.MenuItem {
+        visible: editMenu.actions.turnable.length > 0
+        height: visible ? implicitHeight : 0
+        activeFocusOnTab: visible
+    }
+    Controls.MenuSeparator { visible: editMenu.actions.turnable.length > 0 }
+    TurnItem { objectName: "turnLeftItem"; action: editMenu.actions.turnLeftAction }
+    TurnItem { objectName: "turnRightItem"; action: editMenu.actions.turnRightAction }
+    TurnItem { objectName: "flipItem"; action: editMenu.actions.flipAction }
+    Controls.MenuSeparator { visible: editMenu.combineCandidates.length > 0 }
+    Controls.MenuItem {
+        id: combineHeading
+        objectName: "combineHeading"
+        text: i18n("Combine into")
+        enabled: false
+        visible: editMenu.combineCandidates.length > 0
+    }
+    Controls.MenuSeparator { }
+    Controls.MenuItem { action: editMenu.actions.deleteAction }
+
+    Instantiator {
+        model: editMenu.combineCandidates
+        delegate: Controls.MenuItem {
+            id: entry
+            required property var modelData
+            text: entry.modelData.text
+            icon.name: entry.modelData.icon
+            Controls.ToolTip.text: entry.modelData.description
+            Controls.ToolTip.visible: entry.hovered && entry.modelData.description !== ""
+            Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+            onTriggered: editMenu.manager.combineSelection(entry.modelData.component)
+        }
+        // After the heading, before Delete's separator.
+        onObjectAdded: (index, object) => editMenu.insertItem(combineHeading.ObjectModel.index + 1 + index, object)
+        onObjectRemoved: (index, object) => editMenu.removeItem(object)
+    }
+}

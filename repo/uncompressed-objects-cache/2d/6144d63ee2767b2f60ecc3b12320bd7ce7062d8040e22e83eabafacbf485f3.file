@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Raw Photo
+ * @description Develops a camera raw file, keeping all of its latitude.
+ * @keywords dng cr2 nef arw develop
+ * @typedef {Element2D} RawImage
+ * @category Multimedia
+ * @icon camera-photo-symbolic
+ * @weight 85
+ * @param {path} source - File
+ * @param {widget} turnControl - Turn
+ * @internal {int} turn - Turn
+ * @internal {bool} mirror - Mirror
+ * @param {combobox<@demosaicOptions>} demosaic - Demosaic
+ * @param {widget} whiteBalanceControl - White balance
+ * @param {slider<-5,5>} exposure - Exposure
+ * @unit exposure EV
+ * @param {combobox<Clip,Unclip,Reconstruct · blend,Reconstruct · rebuild>} highlights - Highlights
+ * @param {slider<0,100>} noiseReduction - Noise reduction
+ * @param {combobox<Off,All,All but distortion>} lensCorrection - Lens corrections
+ * @remember lensCorrection All
+ * @internal {combobox<As shot,Auto,Custom>} whiteBalance - White balance
+ * @internal {slider<2000,12000>} temperature - Temperature
+ * @unit temperature K
+ * @internal {slider<-150,150>} tint - Tint
+ */
+import QtQuick
+import Studio
+
+Element2D {
+    id: root
+
+    // A file that is missing or will not open stands in at its size when it was read, else a common one.
+    width: root.sourceMissing || root.loadError !== "" ? root._knownWidth || 1920 : rawImage.width
+    height: root.sourceMissing || root.loadError !== "" ? root._knownHeight || 1080 : rawImage.height
+    // Its size while its file could be read: gone since (a drive unplugged, its
+    // folder renamed), it keeps it rather than change shape on the page.
+    property int _knownWidth: 0
+    property int _knownHeight: 0
+    readonly property size _readSize: root.sourceMissing || root.loadError !== "" ? Qt.size(0, 0) : Qt.size(rawImage.width, rawImage.height)
+    on_ReadSizeChanged: if (root._readSize.width > 0 && root._readSize.height > 0) {
+        root._knownWidth = root._readSize.width
+        root._knownHeight = root._readSize.height
+    }
+    onSourceChanged: {
+        root._knownWidth = 0
+        root._knownHeight = 0
+    }
+    bitDepth: rawImage.bitDepth
+
+    property string source
+    // A turn of its file's picture, for a file shot sideways or upside down:
+    // mirrored left to right when `mirror`, then turned `turn` degrees
+    // clockwise, after what the file itself says. Its size turns with it.
+    property int turn: 0
+    property bool mirror: false
+
+    // How the sensor's mosaic becomes pixels; "Auto" is the best its layout allows.
+    property string demosaic: "Auto"
+    // "As shot" keeps the camera's balance; temperature and tint apply under "Custom".
+    property string whiteBalance: "As shot"
+    property real temperature: 5500
+    property real tint: 0
+    // In stops, on the sensor data before anything clips.
+    property real exposure: 0
+    property string highlights: "Clip"
+    property real noiseReduction: 0
+    // The corrections the camera wrote into the file for its lens, which its
+    // own JPEGs apply: "All" straightens what the lens bends, gives back the
+    // light it lost toward the corners and puts red and blue back on green at
+    // the edges; "All but distortion" leaves the shape as the lens drew it.
+    // Off for a photo of a project saved before there were any; a new one
+    // starts as the user last chose, All at first.
+    property string lensCorrection: "Off"
+    // Reset puts every lens correction back, as a first new photo starts.
+    readonly property var settingDefaults: ({ lensCorrection: "All" })
+
+    // What the file says about itself, for the settings to show.
+    readonly property var info: rawImage.info
+    readonly property real asShotTemperature: rawImage.info.asShotTemperature ?? 0
+    readonly property real asShotTint: rawImage.info.asShotTint ?? 0
+    // The balance the picture shows, however it was chosen.
+    readonly property real shownTemperature: rawImage.info.temperature ?? (root.whiteBalance === "Custom" ? root.temperature : root.asShotTemperature)
+    readonly property real shownTint: rawImage.info.tint ?? (root.whiteBalance === "Custom" ? root.tint : root.asShotTint)
+    readonly property bool developing: rawImage.busy
+    // Whether every develop setting is at its default, as the camera shot it.
+    readonly property bool asShot: root.demosaic === "Auto" && root.whiteBalance === "As shot" && root.exposure === 0
+                                   && root.highlights === "Clip" && root.noiseReduction === 0
+
+    // The demosaic algorithms this file's sensor layout offers.
+    readonly property var demosaicOptions: rawImage.demosaicOptions
+
+    // Whether the file is a raw at all: a developed picture passes through,
+    // with nothing to develop.
+    readonly property bool isRaw: rawImage.info.raw !== false
+    // What the camera wrote lens corrections for: "distortion", "vignetting", "fringes"; none for most.
+    readonly property var lensCorrections: rawImage.info.lensCorrections ?? []
+    readonly property var unusedSettings: !root.isRaw ? ["demosaic", "whiteBalanceControl", "exposure", "highlights", "noiseReduction", "lensCorrection"]
+                                        : root.lensCorrections.length === 0 ? ["lensCorrection"] : []
+
+    // A file drawn in place of `source` while an export saves other photos with this edit; never saved.
+    property string standIn: ""
+    readonly property string resolvedSource: MediaResolver.generation >= 0 ? MediaResolver.resolve(root.standIn || root.source, root) : ""
+    readonly property bool sourceMissing: (root.standIn || root.source) !== "" && root.resolvedSource === ""
+    // Why its file, which is there, gives no picture: empty, damaged, not an image; empty while it shows.
+    readonly property string loadError: root.sourceMissing ? "" : rawImage.readError
+    // The still photo it is, which an export takes the camera's EXIF from.
+    readonly property string photoFile: root.resolvedSource
+
+    RawImageHelper {
+        id: rawImage
+        source: root.resolvedSource
+        // A stand-in is another photo, with an orientation of its own.
+        turn: root.standIn ? 0 : root.turn
+        mirror: root.standIn ? false : root.mirror
+        samplingSize: Qt.size(Math.round(root.textureWidth), Math.round(root.textureHeight))
+        exact: root.exactTextureSizing
+        showing: root.onShow
+        demosaic: root.demosaic
+        whiteBalance: root.whiteBalance
+        temperature: root.temperature
+        tint: root.tint
+        exposure: root.exposure
+        highlights: root.highlights
+        noiseReduction: root.noiseReduction
+        lensCorrection: root.lensCorrection
+    }
+
+    MissingMedia {
+        objectName: "missingMedia"
+        anchors.fill: parent
+        source: root.source
+        visible: root.sourceMissing || root.loadError !== ""
+    }
+}

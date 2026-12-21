@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Sharpening
+ * @description Crisps up edges without sharpening flat noise.
+ * @keywords detail crisp unsharp
+ * @typedef {Effect} Sharpen
+ * @category Graphical Effects
+ * @icon sharpenimage
+ * @weight 95
+ * @group Detail
+ * @param {slider<0,3>} amount - Amount
+ * @param {slider<0,8>} radius - Radius
+ * @param {slider<0,0.2>} threshold - Threshold
+ */
+import QtQuick
+import Studio
+
+Effect {
+    property real amount: 0.5
+    property real radius: 2.0
+    property real threshold: 0.0
+
+    sourcePadding: Math.max(radius, 2)
+
+    fragmentShader: "qrc:/shaders/sharpen.frag.qsb"
+}

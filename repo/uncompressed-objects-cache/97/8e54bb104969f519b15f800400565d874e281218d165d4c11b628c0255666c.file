@@ -1,0 +1,645 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs
+import QtCore
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The media the project reads, one row per file however often it is used,
+// with what nothing uses yet marked; under them the takes Record nodes have
+// finished. The picked file plays at the foot, where its use is one click away.
+FocusScope {
+    id: root
+    objectName: "projectBinView"
+
+    required property var manager
+    // The timeline's edits, where a double-click or Enter puts a file in a timed project.
+    property alias lanes: mediaDrop.lanes
+
+    // "list" or "grid".
+    property string viewMode: "list"
+    // "all", "unused" or "missing".
+    property string show: "all"
+    property int currentIndex: -1
+    // The file picked, which outlives its row's place in the list.
+    property string pickedSource: ""
+    onCurrentIndexChanged: if (root.currentIndex >= 0) root.pickedSource = binModel.get(root.currentIndex, "source")
+
+    readonly property alias entries: binModel
+    readonly property alias preview: pane
+    // The row menu, once it has been opened (made then).
+    readonly property var contextMenu: rowMenuLoader.item
+    readonly property bool gridMode: root.viewMode === "grid"
+    readonly property bool rowPicked: root.currentIndex >= 0 && root.currentIndex < binModel.count
+    readonly property string currentSource: root.rowPicked ? binModel.get(root.currentIndex, "source") : ""
+    readonly property string currentKind: root.rowPicked ? binModel.get(root.currentIndex, "kind") : ""
+    readonly property int currentUses: root.rowPicked ? binModel.get(root.currentIndex, "useCount") : 0
+    readonly property bool currentMissing: root.rowPicked && binModel.get(root.currentIndex, "missing")
+    readonly property int pickedCount: binModel.pickedCount
+
+    // Asks for the timeline to be shown, with the file's clips selected.
+    signal showInLanesRequested()
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    Settings {
+        category: "ProjectBin"
+        property alias viewMode: root.viewMode
+        property alias sortBy: binModel.sortBy
+        property alias descending: binModel.descending
+    }
+
+    // The keys to the rows rather than the filter field, which keeps the
+    // scope's focus once typed into: Enter adds the file picked, not the filter.
+    function focusList() { (root.gridMode ? gridView : listView).forceActiveFocus() }
+
+    // Ctrl adds to the pick or takes from it, Shift picks the rows between;
+    // a right-click inside the pick keeps it for the menu.
+    function select(index, modifiers, button) {
+        root.currentIndex = Math.max(-1, Math.min(index, binModel.count - 1))
+        binModel.click(root.currentIndex, modifiers ?? 0, button ?? 0)
+        if (root.currentIndex < 0) return
+        let node = binModel.get(root.currentIndex, "node")
+        if (node) root.manager.clickSelect(node, 0)
+        if (root.gridMode) gridView.positionViewAtIndex(root.currentIndex, GridView.Contain)
+        else listView.positionViewAtIndex(root.currentIndex, ListView.Contain)
+    }
+
+    function clearPick() {
+        root.focusList()
+        root.pickedSource = ""
+        root.currentIndex = -1
+        binModel.pick(-1)
+    }
+
+    // A video row of a picture's file is the run of pictures it starts, which a Video plays.
+    function nodeTypeOf(index) {
+        return binModel.get(index, "kind") === "video" ? "Video" : Studio.MediaResolver.nodeTypeFor(binModel.get(index, "source") ?? "")
+    }
+
+    // The stretch picked in a file's preview, now or earlier, or null.
+    function trimFor(index) {
+        return index === root.currentIndex ? (pane.trimmed ? pane.trim : null) : pane.marks.trimOf(binModel.get(index, "source"))
+    }
+
+    // What an action on `index` takes, as MediaDrop.addAll reads it: every row
+    // picked, when it is one of them. A file nothing uses yet goes in as its
+    // own node; one already in use, or an SVG drawn as nodes, comes in again as a new clip.
+    function filesFor(index, asImage) {
+        return binModel.taken(index).map(i => {
+            let node = binModel.get(i, "node"), trim = root.trimFor(i), file = binModel.get(i, "source")
+            return node && binModel.get(i, "useCount") === 0 && !root.drawsNodes(i, asImage) ? { node: node, file: file, trim: trim }
+                                                                                            : { file: file, type: root.nodeTypeOf(i), trim: trim }
+        })
+    }
+
+    // An SVG comes in as a new group of the nodes it draws, unless asked for as an image.
+    function drawsNodes(index, asImage) { return !asImage && Studio.SvgImport.isSvgFile(binModel.get(index, "source")) }
+
+    // `how`: "insert" or "overwrite" at the timeline's in mark or playhead, else added as Enter adds.
+    function addFile(index, how, asImage) { mediaDrop.addAll(root.filesFor(index, asImage), how, asImage) }
+
+    function dropFile(index, ghost) { ghost.deliver(root.filesFor(index, false)) }
+
+    // Files shot sideways or upside down, put right: every one picked with
+    // `index` that has a picture, turned `degrees` clockwise or, with 0,
+    // flipped, in every node reading it, as one step (NodeManager::turnFiles).
+    function turnableAt(index) {
+        if (index < 0) return []
+        return binModel.taken(index).filter(i => root.manager.turns(binModel.get(i, "node"))).map(i => binModel.get(i, "source"))
+    }
+    // { turn, mirror } of the file at `index`, followed through every edit.
+    function turnOf(index) {
+        return root.manager.turnRevision >= 0 && index >= 0 ? root.manager.fileTurn(binModel.get(index, "source")) : { turn: 0, mirror: false }
+    }
+    function turnAt(index, degrees) {
+        const sources = root.turnableAt(index)
+        if (sources.length === 0) return
+        if (degrees) root.manager.turnFiles(sources, degrees)
+        else root.manager.flipFiles(sources)
+    }
+
+    function openFileMenu(index) {
+        const menu = rowMenuLoader.load()
+        menu.index = index
+        menu.taking = binModel.taken(index).length
+        menu.turnable = root.turnableAt(index).length
+        menu.popup()
+    }
+
+    function showInLanes(index) {
+        let nodes = binModel.nodesOf(index)
+        if (nodes.length > 0) root.manager.selectNodes(nodes, false)
+        root.showInLanesRequested()
+    }
+
+    function removeNodes(nodes) {
+        if (nodes.length === 0) return
+        root.manager.journal.beginGesture(i18np("Remove Unused Media", "Remove %1 Unused Media", nodes.length))
+        for (const n of nodes) root.manager.deleteNode(n)
+        root.manager.journal.endGesture()
+    }
+
+    function replaceSource(index, url) {
+        let nodes = binModel.nodesOf(index)
+        root.manager.journal.beginGesture(i18n("Replace Media"))
+        for (const n of nodes) root.manager.setNodeProperty(n, root.manager.mediaPathProperty(n), String(url))
+        root.manager.journal.endGesture()
+    }
+
+    // What a key does while the bin has focus, or null when it is not the
+    // bin's; the keys it claims win over the window's shortcuts.
+    function keyAction(event) {
+        let shift = event.modifiers & Qt.ShiftModifier
+        let plain = (event.modifiers & ~(Qt.ShiftModifier | Qt.KeypadModifier)) === 0
+        let step = root.gridMode ? 2 : 1
+        let is = (id) => Studio.Keymap.matches(event, id)
+        if (is("list.filter")) return () => filterField.forceActiveFocus()
+        if (is("list.selectAll")) return () => binModel.pickAll()
+        if (root.rowPicked && root.turnableAt(root.currentIndex).length > 0) {
+            if (is("list.turnLeft")) return () => root.turnAt(root.currentIndex, -90)
+            if (is("list.turnRight")) return () => root.turnAt(root.currentIndex, 90)
+            if (is("list.flip")) return () => root.turnAt(root.currentIndex, 0)
+        }
+        if (!plain) return null
+        switch (event.key) {
+        case Qt.Key_Up: return () => root.select(Math.max(0, root.currentIndex - step), event.modifiers)
+        case Qt.Key_Down: return () => root.select(root.currentIndex < 0 ? 0 : root.currentIndex + step, event.modifiers)
+        case Qt.Key_Left: return root.gridMode ? () => root.select(Math.max(0, root.currentIndex - 1), event.modifiers) : () => pane.step(-1, shift)
+        case Qt.Key_Right: return root.gridMode ? () => root.select(root.currentIndex + 1, event.modifiers) : () => pane.step(1, shift)
+        }
+        if (is("list.activate")) return root.rowPicked ? () => root.addFile(root.currentIndex) : null
+        if (is("edit.delete")) return binModel.pickedUnusedNodes().length > 0 ? () => root.removeNodes(binModel.pickedUnusedNodes()) : null
+        if (is("list.play")) return () => pane.togglePlay()
+        if (is("list.in")) return () => pane.setIn()
+        if (is("list.out")) return () => pane.setOut()
+        if (root.lanes?.takesFiles && root.rowPicked) {
+            if (is("list.insert")) return () => root.addFile(root.currentIndex, "insert")
+            if (is("list.overwrite")) return () => root.addFile(root.currentIndex, "overwrite")
+        }
+
+        if (is("list.clear"))
+            return pane.trimmed ? () => pane.clearTrim() : filterField.text !== "" ? () => { filterField.text = "" }
+                : binModel.pickedCount > 1 ? () => binModel.pick(root.currentIndex) : null
+        return null
+    }
+    Keys.onShortcutOverride: (event) => event.accepted = root.keyAction(event) !== null
+
+    // Worked from the keyboard, the current row wears the focus mark.
+    readonly property bool showsFocus: root.activeFocus && Studio.ModifierWatcher.keyboardNavigating
+    Keys.onPressed: (event) => {
+        let action = root.keyAction(event)
+        if (!action) return
+        action()
+        event.accepted = true
+    }
+
+    Studio.ProjectBinModel {
+        id: binModel
+        manager: root.manager
+        filter: filterField.text
+        unusedOnly: root.show === "unused"
+        missingOnly: root.show === "missing"
+        // Rows come and go under the filters; the picked file stays picked while it is listed.
+        onCountChanged: root.currentIndex = root.pickedSource === "" ? -1 : binModel.rowOfSource(root.pickedSource)
+    }
+
+    // The selection moved elsewhere to a node the bin lists: its row follows.
+    Connections {
+        target: root.manager
+        function onSelectedNodeChanged() {
+            let node = root.manager.selectedNode
+            let prop = node ? root.manager.mediaPathProperty(node) : ""
+            if (prop === "") return
+            let row = binModel.rowOfNode(node)
+            if (row >= 0) root.currentIndex = row
+        }
+    }
+
+    Studio.MediaDrop { id: mediaDrop; manager: root.manager }
+
+    // A new dialog for every row: one given other filters after a pick opened
+    // with no filter chosen at all (Qt's GTK dialog), listing every file.
+    function replaceRow(index) {
+        if (root.replaceDialog) root.replaceDialog.destroy()
+        root.replaceDialog = replaceKind.createObject(root, { index: index })
+        root.replaceDialog.open()
+    }
+    property FileDialog replaceDialog: null
+
+    Component {
+        id: replaceKind
+        FileDialog {
+            id: dialog
+            property int index: -1
+            title: i18n("Replace Media")
+            currentFolder: Studio.MediaResolver.folderOf(binModel.get(dialog.index, "source") ?? "")
+            nameFilters: Studio.MediaResolver.nameFiltersFor(root.nodeTypeOf(dialog.index), binModel.get(dialog.index, "source") ?? "")
+            onAccepted: root.replaceSource(dialog.index, selectedFile)
+        }
+    }
+
+    Studio.MenuLoader {
+        id: rowMenuLoader
+        sourceComponent: Menu {
+            id: rowMenu
+            // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+            Component.onCompleted: contentItem.keyNavigationEnabled = false
+            property int index: -1
+            readonly property bool missing: rowMenu.index >= 0 && binModel.get(rowMenu.index, "missing")
+            readonly property bool unused: rowMenu.index >= 0 && binModel.get(rowMenu.index, "useCount") === 0
+            readonly property string source: rowMenu.index >= 0 ? binModel.get(rowMenu.index, "source") : ""
+            // How many files its Add takes, as it opens.
+            property int taking: 1
+            // How many of them have a picture to turn.
+            property int turnable: 0
+
+            MenuItem {
+                objectName: "binRelinkMenuItem"
+                visible: rowMenu.missing
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18n("Relink Media…")
+                icon.name: "edit-link"
+                onTriggered: Studio.MediaResolver.requestRelink(rowMenu.source, binModel.get(rowMenu.index, "node"))
+            }
+            MenuItem {
+                text: rowMenu.taking > 1 ? i18np("Add %1 File to Project", "Add %1 Files to Project", rowMenu.taking) : i18n("Add to Project")
+                icon.name: "list-add"
+                enabled: !rowMenu.missing
+                onTriggered: root.addFile(rowMenu.index)
+            }
+            MenuItem {
+                visible: Studio.SvgImport.isSvgFile(rowMenu.source)
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18n("Add as Image")
+                icon.name: "image-x-generic"
+                enabled: !rowMenu.missing
+                onTriggered: root.addFile(rowMenu.index, "", true)
+            }
+            MenuItem { text: i18n("Show in Lanes"); icon.name: "view-media-track"; enabled: !rowMenu.unused; onTriggered: root.showInLanes(rowMenu.index) }
+            MenuItem {
+                objectName: "binOpenWith"
+                text: i18n("Open With…")
+                icon.name: "document-open"
+                enabled: !rowMenu.missing && Studio.MediaResolver.localPath(rowMenu.source) !== ""
+                onTriggered: Studio.MediaResolver.openWith(rowMenu.source)
+            }
+            MenuItem { text: i18n("Reveal in File Manager"); icon.name: "system-file-manager"; enabled: !rowMenu.missing; onTriggered: Qt.openUrlExternally(Studio.MediaResolver.folderOf(rowMenu.source)) }
+            MenuItem { text: i18n("Replace…"); icon.name: "document-swap"; onTriggered: root.replaceRow(rowMenu.index) }
+            component TurnItem: Studio.KeyMenuItem {
+                required property int degrees
+                visible: rowMenu.turnable > 0
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                onTriggered: root.turnAt(rowMenu.index, degrees)
+            }
+            MenuSeparator { visible: rowMenu.turnable > 0 }
+            TurnItem {
+                objectName: "turnLeftItem"
+                degrees: -90
+                text: rowMenu.turnable > 1 ? i18np("Rotate %1 File Left", "Rotate %1 Files Left", rowMenu.turnable) : i18n("Rotate Left")
+                icon.name: "object-rotate-left"
+                keyAction: "list.turnLeft"
+            }
+            TurnItem {
+                objectName: "turnRightItem"
+                degrees: 90
+                text: rowMenu.turnable > 1 ? i18np("Rotate %1 File Right", "Rotate %1 Files Right", rowMenu.turnable) : i18n("Rotate Right")
+                icon.name: "object-rotate-right"
+                keyAction: "list.turnRight"
+            }
+            TurnItem {
+                objectName: "flipItem"
+                degrees: 0
+                text: rowMenu.turnable > 1 ? i18np("Flip %1 File", "Flip %1 Files", rowMenu.turnable) : i18nc("@action:inmenu mirror the picture left to right", "Flip")
+                icon.name: "object-flip-horizontal"
+                keyAction: "list.flip"
+            }
+            MenuSeparator {}
+            MenuItem {
+                readonly property var picked: binModel.pickedCount > 1 && binModel.get(rowMenu.index, "picked") ? binModel.pickedUnusedNodes() : null
+                text: picked ? i18np("Remove %1 Unused Item from Project", "Remove %1 Unused Items from Project", picked.length) : i18n("Remove from Project")
+                icon.name: "edit-delete-remove"
+                enabled: picked ? picked.length > 0 : rowMenu.unused && binModel.get(rowMenu.index, "section") === "media"
+                onTriggered: root.removeNodes(picked || binModel.nodesOf(rowMenu.index))
+            }
+            MenuItem {
+                text: i18n("Remove All Unused")
+                icon.name: "edit-clear-all"
+                enabled: binModel.unusedCount > 0
+                onTriggered: root.removeNodes(binModel.unusedNodes())
+            }
+        }
+    }
+
+    Studio.MenuLoader {
+        id: binMenuLoader
+        sourceComponent: Menu {
+            id: binMenu
+            Studio.MediaSortMenu {
+                model: binModel
+                keys: ["added", "name", "date", "size", "length", "kind"]
+            }
+            Menu {
+                id: kindMenu
+                title: i18n("Show")
+                readonly property ButtonGroup kinds: ButtonGroup {}
+                Repeater {
+                    model: [{ kinds: [], text: i18n("All Kinds") }, { kinds: ["video"], text: i18n("Video") },
+                            { kinds: ["audio"], text: i18n("Audio") }, { kinds: ["image", "raw"], text: i18n("Images") }]
+                    delegate: MenuItem {
+                        required property var modelData
+                        text: modelData.text
+                        checkable: true
+                        ButtonGroup.group: kindMenu.kinds
+                        checked: binModel.kinds.join() === modelData.kinds.join()
+                        onTriggered: binModel.kinds = modelData.kinds
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle { anchors.fill: parent; color: Kirigami.Theme.backgroundColor }
+
+    // Files dropped here join the project without landing anywhere yet.
+    Studio.NodeDropArea {
+        anchors.fill: parent
+        manager: root.manager
+        useDropCoordinates: false
+        drawingsAsImages: true
+        keysTo: root
+        keys: ["text/uri-list"]
+        onNodeReady: (node, dropX, dropY) => {
+            const at = root.manager.layout.asideSpot()
+            root.manager.layout.moveNode(node, at.x, at.y)
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        Studio.PanelHeader {
+            title: i18n("Project Bin")
+            // Missing is offered while something is.
+            Studio.JoinedButtons {
+                id: filterButtons
+                objectName: "binFilter"
+                readonly property var shows: binModel.missingCount > 0 || root.show === "missing" ? ["all", "unused", "missing"] : ["all", "unused"]
+                compact: true
+                currentIndex: shows.indexOf(root.show)
+                onActivated: (index) => root.show = shows[index]
+                model: [{ text: i18n("All") }, { text: i18n("Unused") }, { text: i18n("Missing") }].slice(0, shows.length)
+            }
+            ToolButton {
+                icon.name: root.gridMode ? "view-list-icons" : "view-list-details"
+                display: AbstractButton.IconOnly
+                text: root.gridMode ? i18n("Show as List") : i18n("Show as Grid")
+                onClicked: root.viewMode = root.gridMode ? "list" : "grid"
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: text
+            }
+            ToolButton {
+                objectName: "binMore"
+                icon.name: "overflow-menu"
+                display: AbstractButton.IconOnly
+                text: i18n("More")
+                down: (!!binMenuLoader.item && binMenuLoader.item.visible)
+                onClicked: binMenuLoader.load().popup(this, 0, height)
+                ToolTip.visible: hovered && !(binMenuLoader.item && binMenuLoader.item.visible)
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18n("Sort and filter")
+            }
+        }
+
+        Kirigami.SearchField {
+            id: filterField
+            objectName: "binFilterField"
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing * 2
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            placeholderText: i18n("Filter media")
+            Keys.onDownPressed: { root.focusList(); if (root.currentIndex < 0) root.select(0) }
+        }
+
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            // A list, with the takes under their own heading.
+            ListView {
+                id: listView
+                objectName: "binList"
+                anchors.fill: parent
+                // With the rows' own inset, the highlight keeps smallSpacing * 1.5 from the edges,
+                // and clear of the scroll bar.
+                anchors.leftMargin: Kirigami.Units.smallSpacing / 2
+                anchors.rightMargin: Kirigami.Units.smallSpacing / 2 + scrollRoom
+                // The scroll bar's width while it shows; a step behind, as the bar sizes itself by the view.
+                property real scrollRoom: 0
+                Binding on scrollRoom { value: listScroll.visible ? listScroll.width : 0; delayed: true }
+                topMargin: Kirigami.Units.smallSpacing / 2
+                visible: !root.gridMode
+                clip: true
+                model: root.gridMode ? null : binModel
+                boundsBehavior: Flickable.StopAtBounds
+                activeFocusOnTab: !root.gridMode
+                // The bin's own keys move its pick, not the list's.
+                keyNavigationEnabled: false
+                onActiveFocusChanged: if (activeFocus && Studio.ModifierWatcher.keyboardNavigating && root.currentIndex < 0 && count > 0) root.select(0)
+                Accessible.role: Accessible.List
+                Accessible.name: i18n("Project media")
+
+                Kirigami.WheelHandler { target: listView }
+                ScrollBar.vertical: ScrollBar {
+                    id: listScroll
+                    parent: listView.parent
+                    anchors.top: listView.top
+                    anchors.bottom: listView.bottom
+                    anchors.right: parent.right
+                }
+
+                // Behind the rows: a click on nothing picks nothing, a right-click offers the sorting.
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onTapped: (point, button) => { if (button === Qt.RightButton) binMenuLoader.load().popup(); else root.clearPick() }
+                }
+
+                section.property: "section"
+                section.delegate: Label {
+                    required property string section
+                    width: ListView.view.width
+                    height: section === "recordings" ? Kirigami.Units.gridUnit * 1.9 : 0
+                    visible: section === "recordings"
+                    leftPadding: Kirigami.Units.smallSpacing * 2
+                    bottomPadding: 4
+                    verticalAlignment: Text.AlignBottom
+                    text: i18n("RECORDINGS")
+                    color: Kirigami.Theme.disabledTextColor
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.86
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 0.3
+                }
+
+                add: Transition {
+                    NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                    NumberAnimation { property: "x"; from: -Kirigami.Units.smallSpacing * 2; to: 0; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                }
+                remove: Transition {
+                    NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration }
+                }
+                displaced: Transition {
+                    NumberAnimation { property: "y"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                    NumberAnimation { property: "opacity"; to: 1; duration: Kirigami.Units.shortDuration }
+                }
+
+                delegate: Studio.BinRow {
+                    required property var model
+                    width: ListView.view.width
+                    panel: root
+                    section: model.section
+                    kind: model.kind
+                    name: model.name
+                    detail: model.detail
+                    duration: model.duration
+                    thumbnail: model.thumbnail
+                    useCount: model.useCount
+                    missing: model.missing
+                    picked: model.picked
+                }
+            }
+
+            // Or stills, two to a row.
+            GridView {
+                id: gridView
+                anchors.fill: parent
+                anchors.leftMargin: Kirigami.Units.smallSpacing
+                anchors.rightMargin: Kirigami.Units.smallSpacing + scrollRoom
+                // The scroll bar's width while it shows; a step behind, as the bar sizes itself by the view.
+                property real scrollRoom: 0
+                Binding on scrollRoom { value: gridScroll.visible ? gridScroll.width : 0; delayed: true }
+                topMargin: Kirigami.Units.smallSpacing / 2
+                visible: root.gridMode
+                clip: true
+                model: root.gridMode ? binModel : null
+                keyNavigationEnabled: false
+                activeFocusOnTab: root.gridMode
+                onActiveFocusChanged: if (activeFocus && Studio.ModifierWatcher.keyboardNavigating && root.currentIndex < 0 && count > 0) root.select(0)
+                Accessible.role: Accessible.List
+                Accessible.name: i18n("Project media")
+                boundsBehavior: Flickable.StopAtBounds
+                cellWidth: Math.floor(width / 2)
+                // A line more when some tile says which folders it is in.
+                cellHeight: Math.round((cellWidth - 16) * 0.595) + 35 + (binModel.detailed ? detailMetrics.height : 0)
+                FontMetrics { id: detailMetrics; font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.79 }
+
+                Kirigami.WheelHandler { target: gridView }
+                ScrollBar.vertical: ScrollBar {
+                    id: gridScroll
+                    parent: gridView.parent
+                    anchors.top: gridView.top
+                    anchors.bottom: gridView.bottom
+                    anchors.right: parent.right
+                }
+
+                // Behind the rows: a click on nothing picks nothing, a right-click offers the sorting.
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onTapped: (point, button) => { if (button === Qt.RightButton) binMenuLoader.load().popup(); else root.clearPick() }
+                }
+
+                populate: Transition {
+                    NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                }
+                add: Transition {
+                    NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                }
+                displaced: Transition {
+                    NumberAnimation { properties: "x,y"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                }
+
+                delegate: Studio.FileTile {
+                    required property var model
+                    width: gridView.cellWidth
+                    height: gridView.cellHeight
+                    panel: root
+                    name: model.name
+                    url: model.source
+                    kind: model.kind
+                    tag: ""
+                    duration: model.duration
+                    thumbnail: model.thumbnail
+                    used: model.useCount > 0
+                    picked: model.picked
+                    detail: model.detail
+                }
+            }
+
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.largeSpacing * 4
+                visible: binModel.count === 0
+                icon.name: filterField.text !== "" ? "edit-find" : root.show !== "all" ? "checkmark" : "folder-videos"
+                text: filterField.text !== "" ? i18n("Nothing matches “%1”", filterField.text)
+                    : root.show === "unused" ? i18n("Everything is used") : root.show === "missing" ? i18n("Nothing is missing")
+                    : binModel.kinds.length > 0 ? i18n("No media of these kinds") : i18n("No media")
+            }
+        }
+
+        Item {
+            id: paneSlot
+            Layout.fillWidth: true
+            readonly property bool open: root.rowPicked
+            Layout.preferredHeight: open ? pane.implicitHeight + 1 : 0
+            clip: true
+            Behavior on Layout.preferredHeight { enabled: !pane.resizing; NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+            Kirigami.Separator { anchors.left: parent.left; anchors.right: parent.right; opacity: 0.6 }
+
+            Studio.MediaPreviewPane {
+                id: pane
+                y: 1
+                width: parent.width
+                height: implicitHeight
+                manager: root.manager
+                showTitle: true
+                active: paneSlot.open && root.visible && !root.currentMissing
+                panelHeight: root.height
+                source: root.currentSource
+                kind: root.currentKind
+
+                Label {
+                    objectName: "binUse"
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: Kirigami.Theme.disabledTextColor
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+                    textFormat: Text.StyledText
+                    linkColor: Kirigami.Theme.linkColor
+                    readonly property string link: "<a href=\"%1\">%2</a>"
+                    text: root.currentMissing ? i18n("The file is missing · %1", link.arg("relink").arg(i18n("Relink…")))
+                        : root.currentUses > 0 ? i18n("Used %1× · %2", root.currentUses, link.arg("lanes").arg(i18n("Show in lanes")))
+                        : i18n("Not used · %1", link.arg("add").arg(i18n("Add to project")))
+                    onLinkActivated: (link) => {
+                        if (link === "lanes") root.showInLanes(root.currentIndex)
+                        else if (link === "add") root.addFile(root.currentIndex)
+                        else Studio.MediaResolver.requestRelink(root.currentSource, binModel.get(root.currentIndex, "node"))
+                    }
+                    HoverHandler { cursorShape: parent.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor }
+                }
+            }
+        }
+    }
+}

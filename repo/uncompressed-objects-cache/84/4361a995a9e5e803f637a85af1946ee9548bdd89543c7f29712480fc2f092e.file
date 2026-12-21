@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Video proxySwitch
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The smaller copy of a clip's footage the preview draws: the one found or
+// named, how far one being made is, or the button that makes one. Made for
+// every selected clip at once.
+SettingRow {
+    id: root
+
+    readonly property var node: root.sourceItem
+    readonly property var proxy: root.node ? root.node.proxyFile : null
+    readonly property bool making: !!root.proxy && root.proxy.making
+    readonly property string proxyPath: root.proxy ? root.proxy.path : ""
+    readonly property string facts: {
+        if (!root.proxy) return ""
+        if (root.making) return i18nc("@info a proxy file being made, %1 a percentage", "Making… %1%", Math.round(root.proxy.progress * 100))
+        if (root.proxy.chosenUnfit) return i18nc("@info", "The file chosen is not this clip's shape, length or kind of color")
+        if (root.proxyPath === "") return root.proxy.failure !== "" ? root.proxy.failure : i18nc("@info a clip without a proxy file", "None")
+        // Beside the footage it is named by the folder it is in, as it often has the footage's own name.
+        const name = Studio.Proxies.shortName(root.proxy.source, root.proxyPath)
+        return Studio.Proxies.enabled ? name : i18nc("@info %1 a proxy file the preview does not draw", "%1 (off in the preview)", name)
+    }
+    readonly property bool troubled: !!root.proxy && !root.making && (root.proxy.chosenUnfit || (root.proxyPath === "" && root.proxy.failure !== ""))
+
+    function setProxy(nodes, value) {
+        if (root.manager) root.manager.setNodesProperty(nodes, "proxy", value)
+        else nodes.forEach(n => n.proxy = value)
+    }
+
+    function sourcesOf(nodes) {
+        return nodes.filter(n => !!n && !!n.proxyFile && n.proxyFile.source !== "").map(n => n.proxyFile.source)
+    }
+
+    ProgressBar {
+        objectName: "proxyProgress"
+        visible: root.making
+        Layout.fillWidth: true
+        from: 0
+        to: 1
+        value: root.proxy ? root.proxy.progress : 0
+        ToolTip.text: root.facts
+        ToolTip.visible: progressHover.hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        HoverHandler { id: progressHover }
+    }
+    Label {
+        objectName: "proxyFacts"
+        visible: !root.making
+        Layout.fillWidth: true
+        text: root.facts
+        font: Studio.SettingStyle.font
+        color: root.troubled ? Kirigami.Theme.negativeTextColor : Studio.SettingStyle.muted(Kirigami.Theme)
+        elide: Text.ElideMiddle
+        ToolTip.text: root.proxyPath !== "" && !root.making ? Studio.NodeStyle.readablePath(root.proxyPath) : root.facts
+        ToolTip.visible: hoverArea.hovered && truncated
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        HoverHandler { id: hoverArea }
+    }
+    ToolButton {
+        objectName: "proxyMake"
+        visible: !root.making && root.proxyPath === ""
+        enabled: root.sourcesOf(root.nodes).length > 0
+        text: i18nc("@action:button make a proxy file of the clip", "Make")
+        icon.name: "run-build"
+        onClicked: Studio.Proxies.makeAll(root.sourcesOf(root.nodes))
+        ToolTip.text: i18n("Make a smaller copy of the footage for the preview to draw. Exports still read the footage itself.")
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+    ToolButton {
+        objectName: "proxyCancel"
+        visible: root.making
+        icon.name: "dialog-cancel"
+        display: AbstractButton.IconOnly
+        text: i18nc("@action:button stop making a proxy file", "Stop")
+        onClicked: root.sourcesOf(root.nodes).forEach(source => Studio.Proxies.cancel(source))
+        ToolTip.text: text
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+    ToolButton {
+        id: moreButton
+        objectName: "proxyMore"
+        icon.name: "overflow-menu"
+        display: AbstractButton.IconOnly
+        text: i18nc("@action:button", "More")
+        down: (!!moreMenuLoader.item && moreMenuLoader.item.visible) || pressed
+        onClicked: moreMenuLoader.load().popup(moreButton, 0, moreButton.height)
+        ToolTip.text: i18n("Choose the proxy file")
+        ToolTip.visible: hovered && !(moreMenuLoader.item && moreMenuLoader.item.visible)
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    Studio.MenuLoader {
+        id: moreMenuLoader
+        // Not laid out among the row's fields: the menu opens at the anchor it is given.
+        visible: false
+        sourceComponent: Menu {
+            id: moreMenu
+            MenuItem {
+                text: i18nc("@action:inmenu", "Choose Proxy File…")
+                icon.name: "document-open"
+                onTriggered: chooser.open()
+            }
+            MenuItem {
+                text: i18nc("@action:inmenu", "Find Proxy Beside the Footage")
+                icon.name: "edit-clear"
+                enabled: !!root.node && root.node.proxy !== ""
+                onTriggered: root.setProxy(root.nodes.filter(n => !!n), "")
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: Studio.Proxies.enabled ? i18nc("@action:inmenu", "Preview the Footage Itself") : i18nc("@action:inmenu", "Preview From Proxies")
+                icon.name: "view-preview"
+                onTriggered: Studio.AppSettings.useProxies = !Studio.AppSettings.useProxies
+            }
+        }
+    }
+
+    FileDialog {
+        id: chooser
+        title: i18nc("@title:window", "Choose Proxy File")
+        currentFolder: root.proxyPath !== "" ? Studio.MediaResolver.folderOf(root.proxyPath)
+                     : root.node && root.node.source ? Studio.MediaResolver.folderOf(root.node.source) : Studio.LastFolder.folder
+        nameFilters: Studio.MediaResolver.nameFiltersFor("Video")
+        // The one clip shown: the others of a selection are other footage.
+        onAccepted: root.setProxy([root.node], String(selectedFile))
+    }
+}

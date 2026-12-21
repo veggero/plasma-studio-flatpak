@@ -1,0 +1,60 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigamiaddons.components
+
+// The canvas's view options, floating top-right: previews on the cards,
+// clean up, and everything on screen.
+FloatingToolBar {
+    id: bar
+
+    required property Studio.NodeManager manager
+    required property Studio.CardShows shows
+    required property Studio.GraphCamera camera
+    required property Studio.GraphCommands commands
+
+    z: 90
+    padding: 3
+
+    contentItem: Row {
+        spacing: Kirigami.Units.smallSpacing
+
+        Controls.ToolButton {
+            objectName: "graphPreviewsButton"
+            icon.name: "view-preview"
+            text: i18n("Previews")
+            checkable: true
+            checked: bar.shows.previews
+            onToggled: bar.shows.previews = checked
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+            Controls.ToolTip.text: i18n("Show previews on the cards")
+        }
+        Controls.ToolButton {
+            objectName: "graphCleanupButton"
+            icon.name: "distribute-graph-directed"
+            text: i18n("Clean up")
+            onClicked: bar.commands.cleanUp()
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+            Controls.ToolTip.text: bar.manager.layout.arrangedByHand
+                ? i18n("Arrange the cards again")
+                : i18n("The cards arrange themselves until you move one")
+        }
+        Controls.ToolButton {
+            objectName: "graphFitButton"
+            icon.name: "zoom-fit-best"
+            display: Controls.AbstractButton.IconOnly
+            text: i18n("Fit to view")
+            onClicked: bar.camera.fitAll(true)
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+            Controls.ToolTip.text: Studio.Keymap.tip(i18n("Fit to view"), "zoom.fit")
+        }
+    }
+}

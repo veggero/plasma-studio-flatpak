@@ -1,0 +1,121 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Canvas
+ * @description The page a composition is made and exported on.
+ * @keywords page artboard frame composition resolution
+ * @typedef {Group} Canvas
+ * @category Position and Geometry
+ * @icon dialog-layers
+ * @weight 18
+ * @param {number} width - Page width
+ * @param {number} height - Page height
+ * @param {combobox<px,mm,cm,in>} unit - Unit
+ * @param {number} dpi - Resolution
+ * @unit dpi dpi
+ * @param {color} pageColor - Page color
+ * @param {color} backdropColor - Backdrop color
+ * @param {combobox<Keep size,Fit,Fill>} newElements - New elements
+ * @param {bool} clipToPage - Clip to page
+ * @param {number} gridSpacing - Grid spacing
+ * @internal {string} guides - Guides
+ * @hide sortByY
+ * @hide passThrough
+ */
+import QtQuick
+import QtQuick as QQ
+import Studio as Studio
+
+Studio.Group {
+    id: root
+    name: "Canvas"
+
+    x: 0
+    y: 0
+    width: 1920
+    height: 1080
+
+    property color pageColor: "#ffffff"
+    property color backdropColor: "#eeeeee"
+    // What happens to an element that arrives with a size of its own: one of
+    // "Keep size", "Fit", "Fill".
+    property string newElements: "Keep size"
+
+    // What the page's measurements are shown in; the page itself is always pixels.
+    property string unit: "px"
+    property real dpi: 300
+    // A video is measured in pixels and its dpi is no one's business: the two are
+    // left out where the project plays, unless the page reads in another unit.
+    readonly property var stillSettings: root.unit === "px" ? ["unit", "dpi"] : []
+    // And a page that plays is a video, its colour what is behind everything, as
+    // the new project form calls them.
+    readonly property var timedNames: ({ width: i18n("Video width"), height: i18n("Video height"), pageColor: i18n("Background") })
+
+    // The page's reference lines, in page coordinates: "V<x>" vertical, "H<y>"
+    // horizontal, comma separated ("V960, H540").
+    property string guides: ""
+
+    property real gridSpacing: 0
+
+    // Whether what sits off the page is faded down to 5%. Not a clip, so an
+    // element half off the edge can still be dragged back.
+    property bool clipToPage: false
+    // Playing, what is off the page is not drawn at all: the page is what is watched.
+    readonly property bool _pageOnly: root.clipToPage && root.playing
+    childWindow: {
+        const r = root.renderRect
+        if (!root._pageOnly) return r
+        const x = Math.max(r.x, 0), y = Math.max(r.y, 0)
+        return Qt.rect(x, y, Math.max(0, Math.min(r.x + r.width, root.width) - x), Math.max(0, Math.min(r.y + r.height, root.height) - y))
+    }
+
+    QQ.Rectangle {
+        anchors.fill: root
+        z: -1
+        color: root.pageColor
+    }
+
+    // The four bands between the page and everything the canvas renders.
+    // Faded out rather than hidden: a loaded node sits outside any parent, so
+    // a child's `visible` cannot come back once it has gone.
+    component Veil: QQ.Rectangle {
+        color: root.backdropColor
+        opacity: root._pageOnly ? 1 : root.clipToPage ? 0.95 : 0
+        z: 1
+    }
+
+    // Everything drawn: the render window, widened by any child off the edge.
+    readonly property rect _outside: Qt.rect(
+        Math.min(root.renderRect.x, root.childLeft - root.x),
+        Math.min(root.renderRect.y, root.childTop - root.y),
+        Math.max(root.renderRect.x + root.renderRect.width, root.childRight - root.x)
+            - Math.min(root.renderRect.x, root.childLeft - root.x),
+        Math.max(root.renderRect.y + root.renderRect.height, root.childBottom - root.y)
+            - Math.min(root.renderRect.y, root.childTop - root.y))
+
+    Veil {
+        x: root._outside.x
+        y: root._outside.y
+        width: Math.max(0, -root._outside.x)
+        height: root._outside.height
+    }
+    Veil {
+        x: root.width
+        y: root._outside.y
+        width: Math.max(0, root._outside.x + root._outside.width - root.width)
+        height: root._outside.height
+    }
+    Veil {
+        x: 0
+        y: root._outside.y
+        width: root.width
+        height: Math.max(0, -root._outside.y)
+    }
+    Veil {
+        x: 0
+        y: root.height
+        width: root.width
+        height: Math.max(0, root._outside.y + root._outside.height - root.height)
+    }
+}

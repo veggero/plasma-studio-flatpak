@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// What trusting a project means, said once: the first time someone lifts
+// Safe Mode. After that, "Trust Project" is one click.
+Kirigami.PromptDialog {
+    id: root
+
+    signal trusted()
+
+    title: i18n("Run this project's scripts?")
+    subtitle: i18n("Scripts can read and write your files. Trust only projects you made or got from someone you trust.")
+    iconName: "security-medium"
+    preferredWidth: Kirigami.Units.gridUnit * 28
+    maximumWidth: preferredWidth
+    standardButtons: Kirigami.Dialog.NoButton
+
+    customFooterActions: [
+        Kirigami.Action {
+            text: i18n("Trust and Run Scripts")
+            icon.name: "security-low"
+            onTriggered: {
+                Studio.ProjectTrust.explained = true
+                root.close()
+                root.trusted()
+            }
+        },
+        Kirigami.Action {
+            id: keepAction
+            text: i18n("Keep Safe Mode")
+            icon.name: "security-high"
+            onTriggered: root.close()
+        }
+    ]
+
+    // The safe answer leads: Enter never runs a stranger's code.
+    function highlightKeep() {
+        let keep = root.customFooterButton(keepAction)
+        if (keep) keep.highlighted = true
+    }
+    Component.onCompleted: Qt.callLater(root.highlightKeep)
+    onAboutToShow: root.highlightKeep()
+}

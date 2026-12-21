@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting path
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A file the node reads, or with `path<save>` writes, or with `path<dir>` a
+// folder, on a button that opens the chooser: home shortened to ~, the
+// folder muted and the first to give way, the name elided in the middle,
+// the whole path in the tooltip.
+SettingRow {
+    id: root
+
+    readonly property bool folder: !!root.propertyType && root.propertyType.dirDialog
+    readonly property string path: Studio.NodeStyle.readablePath(root.sourceValue)
+    // The setting's declared formats, else the kinds of media its node opens;
+    // the one the path names starts picked.
+    readonly property var filters: root.propertyType && root.propertyType.nameFilters && root.propertyType.nameFilters.length ? root.propertyType.nameFilters
+        : root.propertyType && root.propertyType.saveDialog ? [] : Studio.MediaResolver.nameFiltersFor(Studio.JSDocParser.getComponentName(root.sourceItem), root.mixed ? "" : String(root.sourceValue ?? ""))
+    // Up to and with the last slash, and what follows.
+    readonly property string folderPart: root.path.substring(0, root.path.lastIndexOf("/", root.path.length - 2) + 1)
+    readonly property string namePart: root.path.substring(root.folderPart.length)
+    // A chooser opens where the file it replaces is, and with none where the last one was left.
+    readonly property url startFolder: root.sourceValue && !root.mixed ? Studio.MediaResolver.folderOf(root.sourceValue) : Studio.LastFolder.folder
+
+    Button {
+        id: button
+        Layout.fillWidth: true
+        font: Studio.SettingStyle.font
+        onClicked: root.folder ? folderDialog.open() : fileDialog.openOffering()
+        contentItem: RowLayout {
+            id: face
+            spacing: 0
+            Label {
+                visible: !root.mixed && root.folderPart !== ""
+                text: root.folderPart
+                font: button.font
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                elide: Text.ElideMiddle
+                Layout.fillWidth: true
+                Layout.maximumWidth: Math.ceil(implicitWidth)
+                Layout.minimumWidth: 0
+            }
+            Label {
+                id: nameLabel
+                text: root.mixed ? i18nc("@info several values that differ", "Mixed")
+                    : root.namePart || (root.folder ? i18n("Choose a folder…") : i18n("Choose a file…"))
+                font: button.font
+                color: root.path && !root.mixed ? Kirigami.Theme.textColor : Studio.SettingStyle.muted(Kirigami.Theme)
+                elide: Text.ElideMiddle
+                Layout.fillWidth: true
+                Layout.maximumWidth: Math.ceil(implicitWidth)
+                Layout.minimumWidth: Math.min(Math.ceil(implicitWidth), face.width - icon.width - Kirigami.Units.smallSpacing)
+            }
+            Item { Layout.fillWidth: true }
+            Kirigami.Icon {
+                id: icon
+                source: root.folder ? "folder" : "document-open"
+                Layout.leftMargin: Kirigami.Units.smallSpacing
+                Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+            }
+        }
+        ToolTip.text: root.path
+        ToolTip.visible: hovered && root.path !== "" && !root.mixed
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+
+        FileDialog {
+            id: fileDialog
+            title: i18n("Choose %1", root.visibleName.toLowerCase())
+            currentFolder: root.startFolder
+            fileMode: root.propertyType && root.propertyType.saveDialog ? FileDialog.SaveFile : FileDialog.OpenFile
+            nameFilters: root.filters
+            // A file to save that has none yet is offered the name its node suggests, in that name's
+            // format; not to several nodes at once, which would all be written to the one name.
+            readonly property string offered: root.path === "" && root.peers.length === 0 && fileMode === FileDialog.SaveFile ? root.sourceItem?.suggestedFile ?? "" : ""
+            function openOffering() {
+                if (offered !== "") selectedFile = root.startFolder.toString().replace(/\/?$/, "/") + encodeURIComponent(offered)
+                open()
+            }
+            selectedNameFilter.index: Math.max(0, root.filters.findIndex(f => f.includes("*." + (offered || root.path).split(".").pop().toLowerCase())))
+            onAccepted: {
+                const file = Studio.LastFolder.chosen(selectedFile)
+                Studio.LastFolder.remember(file)
+                root.write(fileMode === FileDialog.SaveFile ? Studio.NodeStyle.withExtension(file, root.filters[selectedNameFilter.index]) : file)
+            }
+        }
+
+        FolderDialog {
+            id: folderDialog
+            title: i18n("Choose %1", root.visibleName.toLowerCase())
+            currentFolder: root.startFolder
+            onAccepted: { Studio.LastFolder.rememberFolder(selectedFolder); root.write(selectedFolder) }
+        }
+    }
+
+    // A file the node can do without, as a sky, can be taken away again.
+    Studio.MiniButton {
+        visible: root.path !== "" && Studio.JSDocParser.leadingSetting(root.sourceItem) !== root.propKey
+        icon.name: "edit-clear"
+        tip: i18n("Clear %1", root.visibleName.toLowerCase())
+        onClicked: root.write("")
+    }
+}

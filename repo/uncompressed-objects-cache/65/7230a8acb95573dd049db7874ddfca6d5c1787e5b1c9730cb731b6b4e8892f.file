@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Translate
+ * @description Moves the element by an offset.
+ * @keywords move offset position
+ * @typedef {MatrixTransform} Translate
+ * @category Position and Geometry
+ * @icon transform-move
+ * @weight 95
+ * @group Basic Transform
+ * @groupicon dialog-transform
+ * @param {number} dX - Offset X
+ * @param {number} dY - Offset Y
+ * @hide matrix
+ */
+import QtQuick
+import Studio
+
+MatrixTransform {
+    property real dX: 0
+    property real dY: 0
+
+    matrix: Qt.matrix4x4(
+        1, 0, 0, dX,
+        0, 1, 0, dY,
+        0, 0, 1, 0,
+        0, 0, 0, 1
+    )
+}

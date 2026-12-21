@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One of a node's options, drawn by what the options are: a few short ones
+// as joined buttons filling the row, a handful of tags as chips, anything
+// longer - or only known at runtime - as a combo box.
+Item {
+    id: root
+
+    required property var options
+    required property int storedIndex
+    // Options asked of the node each time the list opens.
+    property bool dynamic: false
+    // What the choice is about, for a screen reader.
+    property string name
+    // Several nodes disagree: nothing reads as chosen.
+    property bool mixed: false
+    readonly property int shownIndex: root.mixed ? -1 : root.storedIndex
+    signal activated(int index)
+    signal refresh()
+
+    // Nothing until the options and the room for them are known, so a control is built once.
+    readonly property string style: root.dynamic ? "list" : root.options.length === 0 || root.width <= 0 ? ""
+        : root.icons.length > 0 ? "buttons"
+        : Studio.SettingRows.choiceStyle(root.options.map(o => Math.ceil(buttonMetrics.advanceWidth(root.pretty(o)))),
+                                         root.options.map(o => Math.ceil(chipMetrics.advanceWidth(root.pretty(o)))),
+                                         root.width - 2, Kirigami.Units.smallSpacing * 1.5, Kirigami.Units.smallSpacing * 2.5)
+    // Each measured in the font it is written in; the joined buttons' frame takes a pixel either side.
+    FontMetrics {
+        id: buttonMetrics
+        font: Studio.SettingStyle.compactButtonFont
+    }
+    FontMetrics {
+        id: chipMetrics
+        font: Studio.SettingStyle.smallFont
+    }
+
+    // Options that are a standard action's, drawn as its icon: an alignment.
+    readonly property var knownIcons: ({ "Left": "format-justify-left", "Center": "format-justify-center", "Centre": "format-justify-center",
+                                         "Right": "format-justify-right", "Justify": "format-justify-fill" })
+    readonly property var icons: root.options.every(o => String(o) in root.knownIcons) ? root.options.map(o => root.knownIcons[String(o)]) : []
+
+    // Options written as identifiers ("multiply", "soft_light") read as
+    // words; codes ("mp4", "en", "h264") and spelled-out names stay as written.
+    readonly property bool identifiers: root.options.every(o => /^[a-z_]+$/.test(String(o))) && root.options.some(o => String(o).length >= 5)
+    function pretty(option) {
+        let text = String(option)
+        if (!root.identifiers) return text
+        text = text.replace(/_/g, " ")
+        return text.charAt(0).toUpperCase() + text.slice(1)
+    }
+
+    Layout.fillWidth: true
+    implicitHeight: loader.item ? loader.item.implicitHeight : 0
+    // Chips wrap to the width they are given, so none is asked of them.
+    implicitWidth: Kirigami.Units.gridUnit * 4
+
+    Loader {
+        id: loader
+        width: parent.width
+        sourceComponent: root.style === "buttons" ? joined : root.style === "chips" ? chips : root.style === "list" ? combo : null
+    }
+
+    Component {
+        id: joined
+        Studio.JoinedButtons {
+            Accessible.name: root.name
+            fill: true
+            compact: true
+            model: root.icons.length > 0 ? root.options.map((o, i) => ({ icon: root.icons[i], tip: root.pretty(o) }))
+                                         : root.options.map(o => ({ text: root.pretty(o) }))
+            currentIndex: root.shownIndex
+            onActivated: (index) => root.activated(index)
+        }
+    }
+
+    Component {
+        id: chips
+        Flow {
+            Accessible.role: Accessible.Grouping
+            Accessible.name: root.name
+            spacing: Math.round(Kirigami.Units.smallSpacing * 1.25)
+            Repeater {
+                model: root.options
+                delegate: AbstractButton {
+                    id: chip
+                    required property int index
+                    required property var modelData
+                    readonly property bool current: index === root.shownIndex
+                    hoverEnabled: true
+                    activeFocusOnTab: true
+                    implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.35)
+                    leftPadding: Kirigami.Units.smallSpacing * 2.5
+                    rightPadding: leftPadding
+                    text: root.pretty(modelData)
+                    Accessible.checkable: true
+                    Accessible.checked: chip.current
+                    font: Studio.SettingStyle.smallFont
+                    onClicked: root.activated(index)
+                    contentItem: Label {
+                        text: chip.text
+                        font: chip.font
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: height / 2
+                        color: chip.current ? Qt.alpha(Kirigami.Theme.highlightColor, 0.18)
+                             : chip.pressed ? Qt.alpha(Kirigami.Theme.highlightColor, 0.3)
+                             : chip.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : Kirigami.Theme.backgroundColor
+                        border.width: 1
+                        border.color: chip.current || chip.visualFocus ? Kirigami.Theme.highlightColor : Studio.SettingStyle.border(Kirigami.Theme)
+                        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: combo
+        OptionsCombo {
+            Accessible.name: root.name
+            options: root.options
+            displayOptions: root.options.map(o => root.pretty(o))
+            storedIndex: root.shownIndex
+            detail: root.mixed ? i18nc("@info several values that differ", "Mixed") : ""
+            onRefresh: root.refresh()
+            onActivated: (index) => root.activated(index)
+        }
+    }
+}

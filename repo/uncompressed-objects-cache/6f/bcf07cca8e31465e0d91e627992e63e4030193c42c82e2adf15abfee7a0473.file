@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// One page size a template offers: its shape to scale, in the page's own
+// colour, with its name and measurements under it. Double-click, or Enter
+// on the chosen one, makes the document.
+AbstractButton {
+    id: root
+
+    // A preset from ProjectTypes: { label, w, h, hint, unit?, dpi? }.
+    required property var preset
+    required property bool current
+    property color pageColor: "#ffffff"
+    property string sizeText: ""
+    property string pixelText: ""
+
+    signal picked()
+    signal confirmed()
+
+    implicitWidth: Kirigami.Units.gridUnit * 6.5
+    implicitHeight: Kirigami.Units.gridUnit * 5.5
+    hoverEnabled: true
+    focusPolicy: Qt.StrongFocus
+    padding: Kirigami.Units.smallSpacing
+
+    onClicked: root.picked()
+    onDoubleClicked: { root.picked(); root.confirmed() }
+    Keys.onReturnPressed: { root.picked(); root.confirmed() }
+    Keys.onEnterPressed: { root.picked(); root.confirmed() }
+    onActiveFocusChanged: if (activeFocus) root.picked()
+
+    Accessible.name: root.preset.label
+    Accessible.description: root.sizeText
+    readonly property string tip: [root.preset.hint, root.pixelText].filter(t => t !== "").join(", ")
+    ToolTip.visible: root.hovered && root.tip !== ""
+    ToolTip.text: root.tip
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+
+    background: Rectangle {
+        radius: Kirigami.Units.cornerRadius
+        color: root.current ? Qt.alpha(Kirigami.Theme.highlightColor, 0.18)
+             : root.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : "transparent"
+        border.width: root.current || root.visualFocus ? 1 : 0
+        border.color: Kirigami.Theme.highlightColor
+        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 2
+
+        Item {
+            Layout.fillHeight: true
+            Layout.fillWidth: true
+
+            Rectangle {
+                anchors.centerIn: parent
+                readonly property real fit: Math.min(parent.width * 0.8 / root.preset.w, parent.height * 0.9 / root.preset.h)
+                width: Math.max(4, Math.round(root.preset.w * fit))
+                height: Math.max(4, Math.round(root.preset.h * fit))
+                radius: 1
+                color: root.pageColor
+                border.width: 1
+                border.color: root.current ? Kirigami.Theme.highlightColor
+                            : Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.28)
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: root.preset.label
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            font.weight: Font.DemiBold
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: root.sizeText
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            font: Kirigami.Theme.smallFont
+            color: Kirigami.Theme.disabledTextColor
+        }
+    }
+}

@@ -1,0 +1,243 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// Where the stills and previews the application makes are kept, and the
+// Whisper models Auto Subtitles runs.
+SettingsPage {
+    id: root
+
+    property string folder: Studio.FileSaver.cacheLocation()
+    property real cacheBytes: Studio.FileSaver.cacheSize()
+    readonly property var whisper: Studio.WhisperHelper
+    readonly property Studio.ProjectTypes catalog: Studio.ProjectTypes {}
+    // What the last Import found, when it found nothing to install.
+    property string importNote: ""
+
+    function size(bytes) { return Qt.locale().formattedDataSize(bytes, bytes >= 1e9 ? 1 : 0, Locale.DataSizeSIFormat) }
+    function modelTitle(m) { return i18nc("@item a speech recognition model", "Whisper %1", m) }
+
+    function moveTo(url) {
+        Studio.FileSaver.setCacheLocation(url)
+        root.folder = Studio.FileSaver.cacheLocation()
+        root.cacheBytes = Studio.FileSaver.cacheSize()
+    }
+
+    title: i18n("Media & cache")
+    defaultsOf: "cache"
+
+    SettingsSection {
+        title: i18n("Disk cache")
+
+        SettingsRow {
+            text: i18n("Location")
+            keywords: i18nc("words the Settings search finds the cache location by", "disk cache folder")
+            description: root.folder
+            Button {
+                text: i18n("Change…")
+                icon.name: "document-open-folder"
+                onClicked: folderDialog.open()
+            }
+            Button {
+                visible: root.folder !== Studio.FileSaver.defaultCacheLocation()
+                text: i18n("Default")
+                onClicked: root.moveTo("")
+                ToolTip.visible: hovered
+                ToolTip.text: Studio.FileSaver.defaultCacheLocation()
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+        SettingsRow {
+            text: i18n("Used")
+            keywords: i18nc("words the Settings search finds the cache size by", "disk cache size clear")
+            description: Studio.SystemInfo.formatBytes(root.cacheBytes)
+            Button {
+                text: i18n("Clear")
+                icon.name: "edit-clear"
+                enabled: root.cacheBytes > 0
+                onClicked: {
+                    Studio.FileSaver.clearCache()
+                    root.cacheBytes = Studio.FileSaver.cacheSize()
+                }
+            }
+        }
+        SettingsRow {
+            text: i18n("Project previews")
+            description: i18n("Pictures of your projects on the welcome screen")
+            keywords: i18nc("words the Settings search finds Project previews by", "thumbnails pictures")
+            activatable: true
+            onClicked: previewSwitch.toggle()
+            Switch {
+                id: previewSwitch
+                checked: Studio.AppSettings.keepProjectPreviews
+                onCheckedChanged: Studio.AppSettings.keepProjectPreviews = checked
+            }
+        }
+    }
+
+    SettingsSection {
+        title: i18n("Proxies")
+
+        SettingsRow {
+            text: i18n("Preview from proxies")
+            description: i18n("Smaller copies of footage, found in a Proxy folder beside it or made from a Video's settings. Exports always read the footage itself.")
+            keywords: i18nc("words the Settings search finds Preview from proxies by", "proxy proxies footage smaller copy low resolution slow playback")
+            activatable: true
+            // The setting has other switches, in the preview and on a Video: this one follows them.
+            onClicked: Studio.AppSettings.useProxies = !Studio.AppSettings.useProxies
+            Switch {
+                objectName: "proxySwitch"
+                checked: Studio.AppSettings.useProxies
+                onToggled: {
+                    Studio.AppSettings.useProxies = checked
+                    checked = Qt.binding(() => Studio.AppSettings.useProxies)
+                }
+            }
+        }
+    }
+
+    SettingsSection {
+        title: i18n("Image sequences")
+
+        SettingsRow {
+            text: i18n("Frame rate")
+            description: i18n("How fast a numbered run of pictures (shot_0001.png, shot_0002.png…) plays, once added from Files with Add as Image Sequence. A sequence already in a project keeps the rate it came in with.")
+            keywords: i18nc("words the Settings search finds this by", "image sequence frames numbered png exr tiff dng cinemadng raw video render fps frame rate")
+            SettingChoice {
+                objectName: "sequenceRate"
+                Layout.preferredWidth: 160
+                // Also the slow rates of animation and time-lapse, which no project plays at.
+                choices: [12, 15].concat(root.catalog.frameRates.filter(r => r > 15)).map(r => ({ id: r, text: i18n("%1 fps", Studio.Timecode.rateText(r)) }))
+                value: Studio.AppSettings.sequenceFps
+                onChosen: (id) => Studio.AppSettings.sequenceFps = id
+            }
+        }
+    }
+
+    SettingsSection {
+        objectName: "whisperModels"
+        title: i18n("Whisper models")
+        note: root.importNote !== "" ? root.importNote : root.whisper.installError !== "" ? root.whisper.installError
+            : i18n("Auto Subtitles hears speech with one of these. A bigger one gets more words right and takes longer; Auto Subtitles starts with small.")
+
+        SettingsRow {
+            text: i18n("Location")
+            keywords: i18nc("words the Settings search finds the Whisper models by", "whisper models auto subtitles captions speech folder import download delete faster-whisper")
+            description: root.whisper.modelsFolder()
+            Button {
+                objectName: "whisperOpenFolder"
+                text: i18n("Open Folder")
+                icon.name: "document-open-folder"
+                onClicked: {
+                    Studio.FileSaver.makeFolder("file://" + root.whisper.modelsFolder())
+                    Qt.openUrlExternally("file://" + root.whisper.modelsFolder())
+                }
+            }
+            Button {
+                objectName: "whisperImport"
+                text: i18n("Import…")
+                icon.name: "document-import"
+                enabled: root.whisper.installingModel === ""
+                onClicked: importDialog.open()
+                ToolTip.visible: hovered
+                ToolTip.text: i18n("Use a faster-whisper model from another folder")
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+
+        Repeater {
+            model: root.whisper.availableModels()
+            SettingsRow {
+                id: modelRow
+                required property string modelData
+                readonly property var facts: root.whisper.installedModels.length >= 0 ? root.whisper.modelFacts(modelRow.modelData) : ({})
+                readonly property bool installed: root.whisper.installedModels.length >= 0 && root.whisper.isInstalled(modelRow.modelData)
+                readonly property bool fetching: root.whisper.installingModel === modelRow.modelData
+                objectName: "whisperModel-" + modelRow.modelData
+                text: root.modelTitle(modelRow.modelData)
+                description: modelRow.fetching ? root.whisper.installDetail
+                           : modelRow.installed ? root.size(modelRow.facts.onDisk)
+                           : modelRow.facts.found ? i18n("Found in %1", modelRow.facts.found)
+                           : modelRow.facts.partial > 0 ? i18nc("@info what a download cut short left, and what is still to fetch", "Partly downloaded · %1 here, %2 to go",
+                                                                root.size(modelRow.facts.partial), root.size(modelRow.facts.download))
+                           : i18nc("@info a model's download size", "Not downloaded · %1", root.size(modelRow.facts.download))
+
+                Button {
+                    visible: !modelRow.installed && !modelRow.fetching
+                    enabled: root.whisper.installingModel === ""
+                    text: modelRow.facts.found ? i18nc("@action:button make the model from the copy found", "Use")
+                        : modelRow.facts.download > 0 ? i18nc("@action:button fetch the model", "Download")
+                        : i18nc("@action:button make a model whose files are all here ready to use", "Prepare")
+                    icon.name: modelRow.facts.found ? "dialog-ok" : "download"
+                    onClicked: {
+                        root.importNote = ""
+                        root.whisper.installModel(modelRow.modelData)
+                    }
+                }
+                ProgressBar {
+                    visible: modelRow.fetching
+                    Layout.preferredWidth: 180
+                    from: 0
+                    to: 1
+                    value: Math.max(0, root.whisper.installProgress)
+                    indeterminate: root.whisper.installProgress <= 0
+                }
+                ToolButton {
+                    visible: modelRow.fetching
+                    icon.name: "dialog-cancel"
+                    display: AbstractButton.IconOnly
+                    text: i18nc("@action:button stop the download", "Cancel Download")
+                    onClicked: root.whisper.cancelInstall()
+                    ToolTip.text: text
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+                // What a download cut short left can go as well.
+                Button {
+                    visible: (modelRow.installed || modelRow.facts.partial > 0) && !modelRow.fetching
+                    enabled: root.whisper.jobModel !== modelRow.modelData
+                    text: i18nc("@action:button", "Delete")
+                    icon.name: "edit-delete"
+                    onClicked: {
+                        deleteDialog.model = modelRow.modelData
+                        deleteDialog.bytes = modelRow.installed ? modelRow.facts.onDisk : modelRow.facts.partial
+                        deleteDialog.open()
+                    }
+                }
+            }
+        }
+    }
+
+    Studio.ConfirmDialog {
+        id: deleteDialog
+        objectName: "whisperDeleteDialog"
+        property string model
+        property real bytes
+        title: i18nc("@title:window", "Delete %1?", root.modelTitle(deleteDialog.model))
+        subtitle: i18n("Frees %1", root.size(deleteDialog.bytes))
+        confirmText: i18nc("@action:button", "Delete")
+        confirmIcon: "edit-delete"
+        onConfirmed: root.whisper.removeModel(deleteDialog.model)
+    }
+
+    FolderDialog {
+        id: importDialog
+        onAccepted: {
+            const found = root.whisper.importFrom(selectedFolder)
+            root.importNote = found === "" ? i18n("No faster-whisper model in that folder") : ""
+        }
+    }
+
+    FolderDialog {
+        id: folderDialog
+        currentFolder: "file://" + root.folder
+        onAccepted: root.moveTo(selectedFolder)
+    }
+}

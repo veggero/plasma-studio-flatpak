@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// A draggable centre stored as centerX/centerY fractions of the edited element.
+Studio.EditorTool {
+    id: tool
+
+    property string centerEditText: i18n("Move Center")
+    // The box the fractions are of, in editTarget's frame: its own unless a module says otherwise.
+    property rect frame: editTarget ? Qt.rect(editTarget.x, editTarget.y, editTarget.width, editTarget.height) : Qt.rect(0, 0, 0, 0)
+
+    function clamp01(v) { return Math.max(0, Math.min(1, v)) }
+
+    function centerToScreen(fx, fy) {
+        return editTarget ? editToScreen(frame.x + frame.width * fx, frame.y + frame.height * fy) : Qt.point(0, 0)
+    }
+
+    function centerAt(sx, sy) {
+        if (!editTarget || !(frame.width > 0) || !(frame.height > 0)) return Qt.point(0.5, 0.5)
+        let p = editToLocal(sx, sy)
+        return Qt.point(clamp01((p.x - frame.x) / frame.width), clamp01((p.y - frame.y) / frame.height))
+    }
+
+    function centerPoint() {
+        return Qt.point(frame.x + frame.width * editTarget.centerX, frame.y + frame.height * editTarget.centerY)
+    }
+
+    readonly property point centerScreen: editTarget ? centerToScreen(editTarget.centerX, editTarget.centerY) : Qt.point(0, 0)
+
+    DragHandle {
+        tool: tool
+        visible: tool.editTarget !== null
+        pos: tool.centerScreen
+        editText: tool.centerEditText
+        dragged: p => {
+            let c = tool.centerAt(p.x, p.y)
+            tool.setProp(tool.editTarget, "centerX", c.x)
+            tool.setProp(tool.editTarget, "centerY", c.y)
+        }
+
+        Rectangle { anchors.centerIn: parent; width: 18; height: 18; radius: width / 2; color: "transparent"; border.color: palette.highlight; border.width: 2 }
+        Rectangle { anchors.centerIn: parent; width: 4; height: 4; radius: width / 2; color: palette.highlight }
+    }
+}

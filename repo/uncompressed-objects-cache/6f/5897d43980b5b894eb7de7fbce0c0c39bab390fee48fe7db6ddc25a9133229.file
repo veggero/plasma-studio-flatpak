@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtCore
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// Which projects may run their code: the Safe Mode policy and the folders
+// whose projects are trusted.
+SettingsPage {
+    title: i18n("Safety")
+
+    SettingsSection {
+        title: i18n("Safe Mode")
+
+        SettingsRow {
+            text: i18n("Projects from elsewhere")
+            description: Studio.ProjectTrust.policy === "trust"
+                ? i18n("Every project runs its scripts as soon as it opens")
+                : i18n("A project not last saved on this computer opens with its scripts off, until you trust it")
+            keywords: i18nc("words the Settings search finds this by", "safe mode trust all scripts")
+            SettingChoice {
+                id: policyChoice
+                Layout.preferredWidth: 240
+                choices: [{ id: "safe", text: i18n("Open in Safe Mode") },
+                          { id: "trust", text: i18n("Trust all projects") }]
+                value: Studio.ProjectTrust.policy
+                onChosen: (id) => {
+                    if (id === "trust" && Studio.ProjectTrust.policy !== "trust") trustAllDialog.open()
+                    else Studio.ProjectTrust.policy = id
+                }
+            }
+        }
+        SettingsRow {
+            text: i18n("Trusted projects")
+            // Those saved here are trusted as well, as long as nobody else changes them.
+            description: Studio.ProjectTrust.trustedFileCount === 0
+                ? i18n("Projects saved on this computer")
+                : i18np("Projects saved on this computer, and %1 more you trusted", "Projects saved on this computer, and %1 more you trusted",
+                        Studio.ProjectTrust.trustedFileCount)
+            Button {
+                text: i18n("Forget")
+                icon.name: "edit-clear-history"
+                enabled: Studio.ProjectTrust.trustedFileCount > 0
+                onClicked: Studio.ProjectTrust.forgetFiles()
+                ToolTip.visible: hovered
+                ToolTip.text: i18np("Open the %1 project you trusted in Safe Mode again", "Open the %1 projects you trusted in Safe Mode again",
+                                    Studio.ProjectTrust.trustedFileCount)
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+        }
+    }
+
+    SettingsSection {
+        title: i18n("Trusted folders")
+
+        SettingsRow {
+            visible: Studio.ProjectTrust.folders.length === 0
+            text: i18n("No trusted folders")
+        }
+        Repeater {
+            model: Studio.ProjectTrust.folders
+            SettingsRow {
+                required property string modelData
+                text: Studio.ProjectFiles.folderOf("file://" + modelData + "/x")
+                Button {
+                    icon.name: "list-remove"
+                    text: i18n("Remove")
+                    display: AbstractButton.IconOnly
+                    onClicked: Studio.ProjectTrust.removeFolder(modelData)
+                    ToolTip.visible: hovered
+                    ToolTip.text: i18n("Stop trusting this folder")
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+        }
+        SettingsRow {
+            text: i18n("Trust every project in a folder")
+            activatable: true
+            onClicked: folderDialog.open()
+            Button {
+                text: i18n("Add…")
+                icon.name: "list-add"
+                onClicked: folderDialog.open()
+            }
+        }
+    }
+
+    Studio.ConfirmDialog {
+        id: trustAllDialog
+        title: i18n("Trust all projects?")
+        subtitle: i18n("Projects will run their scripts as soon as they open. Scripts can read and write your files.")
+        confirmText: i18n("Trust all projects")
+        confirmIcon: "security-low"
+        onConfirmed: Studio.ProjectTrust.policy = "trust"
+        onClosed: policyChoice.revert()
+    }
+
+    FolderDialog {
+        id: folderDialog
+        currentFolder: StandardPaths.writableLocation(StandardPaths.DocumentsLocation)
+        onAccepted: Studio.ProjectTrust.addFolder(selectedFolder)
+    }
+}

@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * The object is found by SAM 2.1, a network downloaded once on request, from
+ * points clicked in the preview: on the object to keep it, with Shift off it
+ * to leave a part out. The network reads the picture once; a point added or
+ * moved after that is quick. In footage each point is followed from the
+ * frame it was put down on, forward and back through the clip, so it stays
+ * on what was clicked as that moves; a point lost (hidden, gone off the
+ * picture) says nothing until it is put down again where it is.
+ *
+ * @name Object Range
+ * @description A matte of what you click in the picture, found by a neural network.
+ * @keywords object subject thing select selection segment segmentation sam sam2 pick click cutout matte background remove ai keyer
+ * @typedef {RangeBase} ObjectRange
+ * @category Color Grading
+ * @icon edit-select-lasso-symbolic
+ * @weight 4
+ * @param {widget} objectModel - Matte
+ * @param {widget} objectPoints - Points
+ * @internal {string} points - Points
+ * @reset points
+ * @param {slider<0,1>} threshold - Threshold
+ * @param {slider<0,1>} softness - Softness
+ * @hide rangeLow
+ * @hide rangeHigh
+ * @hide rangeFeather
+ * @group Mask Ops
+ */
+import QtQuick
+import Studio
+
+RangeBase {
+    id: root
+
+    // The points, "x,y,keep,ms" each and ";" between them: x and y in
+    // fractions of the range, keep 1 on the object and 0 off it, and in
+    // footage the time of its frame the point was put down on (left out of
+    // points put down on anything else, and of those of older projects, which
+    // stay where they are).
+    property string points: ""
+    // How sure of the object a pixel must be to be kept, and how wide the
+    // ramp round that is: 1 keeps the network's own soft edge.
+    property real threshold: 0.5
+    softness: 0.3
+
+    // The content when it is a video given as it is, whose frames its points are followed through.
+    readonly property Item footage: root.content && root.content.mediaBitDepth !== undefined
+                                    && !root.content.turn && !root.content.mirror ? root.content : null
+    // The footage's time on show, in ms: in an export, or before a frame is shown, the one its time asks for.
+    readonly property real footageTime: !root.footage ? NaN : root.exactTextureSizing || !Number.isFinite(root.footage.shownTime)
+                                                              ? root.footage.timestamp : root.footage.shownTime
+
+    // The points as written: x, y, keep and ms each, ms NaN where there is none.
+    readonly property var written: {
+        let out = []
+        for (const part of root.points.split(";")) {
+            const n = part.split(",").map(Number)
+            if ((n.length === 3 || n.length === 4) && n.every(Number.isFinite))
+                out.push(n[0], n[1], n[2] > 0.5 ? 1 : 0, n.length === 4 ? n[3] : NaN)
+        }
+        return out
+    }
+    readonly property PointTracker tracker: PointTracker {
+        source: root.footage ? root.footage.resolvedSource : ""
+        points: root.written
+        time: root.footageTime
+        active: !!root.footage && !root.bypassed
+        exact: root.exactTextureSizing
+    }
+    // The points at the frame on show: x, y, keep and found each, found 0 for
+    // one lost there (at where it was seen last).
+    readonly property var placed: root.tracker.placed
+    // The points found at the frame on show, x, y and keep each; none while
+    // none of them is on the object.
+    readonly property var prompt: {
+        const p = root.tracker.prompt
+        for (let i = 2; i < p.length; i += 3)
+            if (p[i] === 1) return p
+        return []
+    }
+    // As the network is told them: in fractions of the part of the range the
+    // content's texture holds, all of it in an export, what is on show while
+    // the preview is zoomed in; a point outside it is not told.
+    readonly property var notedPrompt: {
+        let out = []
+        const r = root.contentRect
+        for (let i = 0; i + 2 < root.prompt.length; i += 3) {
+            const x = (root.prompt[i] - r.x) / r.z, y = (root.prompt[i + 1] - r.y) / r.w
+            if (x >= 0 && x <= 1 && y >= 0 && y <= 1) out.push(x, y, root.prompt[i + 2])
+        }
+        return out
+    }
+
+    DepthMap {
+        id: matteItem
+        network: DepthMap.Object
+        source: root.contentSource
+        pictureSize: Qt.size(root.width * root.contentRect.z, root.height * root.contentRect.w)
+        prompt: root.notedPrompt
+        exact: root.exactTextureSizing
+        playing: root.playing
+        active: !!root.content
+        time: root.timestamp
+    }
+    onTimestampChanged: matteItem.refresh()
+
+    // What the settings and the shader read.
+    readonly property DepthMap matte: matteItem
+    property variant objectMap: matteItem
+    // One matte texel across, in the content's 0..1 space, for the shader's edge.
+    readonly property size objectTexel: Qt.size(1 / Math.max(1, matteItem.resolution.width), 1 / Math.max(1, matteItem.resolution.height))
+
+    fragmentShader: "qrc:/shaders/objectrange.frag.qsb"
+}

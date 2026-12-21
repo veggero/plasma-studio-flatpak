@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Color Space
+ * @description Converts footage from one color space to another, HDR and camera log included.
+ * @keywords rec709 rec2020 rec2100 log srgb cst gamut convert hdr pq hlg tone mapping vlog slog flog logc clog dlog nlog llog log3g10 dwg panasonic sony fujifilm arri canon dji nikon leica apple iphone blackmagic davinci resolve
+ * @typedef {Effect} ColorspaceTransform
+ * @category Color Grading
+ * @icon color-management
+ * @weight -26
+ * @param {combobox<sRGB,Linear sRGB,Rec. 709,Rec. 2020,Display P3,Rec. 2100 PQ,Rec. 2100 HLG,V-Log / V-Gamut,S-Log3 / S-Gamut3.Cine,S-Log3 / S-Gamut3,F-Log / F-Gamut,F-Log2 / F-Gamut,ARRI LogC3,Canon Log 2 / Cinema Gamut,Canon Log 3 / Cinema Gamut,D-Log / D-Gamut,N-Log / Rec. 2020,L-Log / Rec. 2020,Apple Log,ARRI LogC4,Log3G10 / REDWideGamutRGB,Blackmagic Film Gen 5,DaVinci Intermediate>} sourceSpace - From
+ * @param {combobox<sRGB,Linear sRGB,Rec. 709,Rec. 2020,Display P3,Rec. 2100 PQ,Rec. 2100 HLG,V-Log / V-Gamut,S-Log3 / S-Gamut3.Cine,S-Log3 / S-Gamut3,F-Log / F-Gamut,F-Log2 / F-Gamut,ARRI LogC3,Canon Log 2 / Cinema Gamut,Canon Log 3 / Cinema Gamut,D-Log / D-Gamut,N-Log / Rec. 2020,L-Log / Rec. 2020,Apple Log,ARRI LogC4,Log3G10 / REDWideGamutRGB,Blackmagic Film Gen 5,DaVinci Intermediate>} targetSpace - To
+ * @param {combobox<Roll off,Clip,Keep>} highlights - Highlights
+ */
+import QtQuick
+import Studio
+
+Effect {
+    perPixel: true
+    property string sourceSpace: "sRGB"
+    property string targetSpace: "sRGB"
+    // What happens to light brighter than the target holds (HDR or a camera
+    // log going to SDR): eased into its white, cut off at it, or kept past
+    // it, for a grade and an HDR export to have; Keep also takes an SDR
+    // source's values past white as light, not as codes out of range.
+    property string highlights: "Roll off"
+
+    property var spaces: ["sRGB", "Linear sRGB", "Rec. 709", "Rec. 2020", "Display P3",
+                          "Rec. 2100 PQ", "Rec. 2100 HLG", "V-Log / V-Gamut",
+                          "S-Log3 / S-Gamut3.Cine", "S-Log3 / S-Gamut3", "F-Log / F-Gamut",
+                          "F-Log2 / F-Gamut", "ARRI LogC3", "Canon Log 2 / Cinema Gamut",
+                          "Canon Log 3 / Cinema Gamut", "D-Log / D-Gamut", "N-Log / Rec. 2020",
+                          "L-Log / Rec. 2020", "Apple Log", "ARRI LogC4", "Log3G10 / REDWideGamutRGB",
+                          "Blackmagic Film Gen 5", "DaVinci Intermediate"]
+
+    property int sourceIndex: spaces.indexOf(sourceSpace)
+    property int targetIndex: spaces.indexOf(targetSpace)
+    property int rollOff: highlights === "Clip" ? 0 : highlights === "Keep" ? 2 : 1
+
+    fragmentShader: "qrc:/shaders/colorspacetransform.frag.qsb"
+}

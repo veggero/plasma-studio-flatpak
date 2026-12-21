@@ -1,0 +1,119 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting AudioMixer levelControls
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// An Audio Mixer's strips: each input by name, with its level in dB and its
+// pan, written to the node's `levels` and `pans` lists.
+ColumnLayout {
+    id: root
+    width: parent ? parent.width : 0
+    spacing: Kirigami.Units.smallSpacing
+
+    property var sourceItem
+    property string propKey
+    property var propertyType
+    property var manager
+    property string visibleName: propKey
+    property bool showLabel: false
+    readonly property bool idle: root.inputs.length === 0
+
+    readonly property var node: root.sourceItem
+    readonly property var inputs: root.node ? Array.from(root.node.targets) : []
+
+    // An input by what it plays: the first name given down its chain - its lane's, its clip's, its
+    // file's - past the effects and trims on it, which are named only after their kind.
+    function nameOf(input, i) {
+        for (let n = input, depth = 0; n && depth < 64; n = n.target, ++depth) {
+            const own = Studio.NodeStyle.nameOf(n)
+            if (own && own !== Studio.JSDocParser.getNodeName(n)) return own
+        }
+        if (input && input.name) return input.name
+        const source = input && input.source ? String(input.source) : ""
+        return source ? decodeURIComponent(source.split("/").pop()) : i18nc("@label an Audio Mixer input", "Input %1", i + 1)
+    }
+    function write(key, list, i, value, text) {
+        const next = Array.from(root.inputs, (_, k) => k === i ? value : Number(list[k] ?? 0) || 0)
+        if (root.manager) root.manager.setNodesProperty([root.node], key, JSON.stringify(next), text)
+        else root.node[key] = JSON.stringify(next)
+    }
+    // "L 40", "C", "R 25".
+    function panText(v) {
+        const p = Math.round(v * 100)
+        return p === 0 ? i18nc("@label pan centre", "C") : p < 0 ? i18nc("@label pan left", "L %1", -p) : i18nc("@label pan right", "R %1", p)
+    }
+
+    // What the two columns are.
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Studio.SettingStyle.columnGap
+        visible: root.inputs.length > 0
+        Item { Layout.fillWidth: true; Layout.preferredWidth: 1 }
+        Label {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            horizontalAlignment: Text.AlignHCenter
+            text: i18nc("@title:column an input's level", "Level")
+            opacity: 0.7
+        }
+        Label {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            horizontalAlignment: Text.AlignHCenter
+            text: i18nc("@title:column an input's pan, -100 left to 100 right", "Pan")
+            opacity: 0.7
+        }
+    }
+
+    Repeater {
+        model: root.inputs.length
+        RowLayout {
+            id: strip
+            required property int index
+            readonly property var input: root.inputs[index]
+            Layout.fillWidth: true
+            spacing: Studio.SettingStyle.columnGap
+
+            Label {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                text: root.nameOf(strip.input, strip.index)
+                elide: Text.ElideMiddle
+            }
+            DraggableValueBox {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                manager: root.manager
+                from: -60
+                to: 12
+                format: ({ unit: "dB", decimals: 1, showSign: true })
+                value: root.node ? root.node.levelAt(strip.index) : 0
+                onValueEdited: (v) => root.write("levels", root.node.levelList, strip.index, Math.round(v * 10) / 10,
+                                                   i18nc("@action:undo", "Change Input Level"))
+                Accessible.name: i18nc("@label", "Level of %1", root.nameOf(strip.input, strip.index))
+            }
+            DraggableValueBox {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                manager: root.manager
+                from: -1
+                to: 1
+                format: ({ scale: 100, decimals: 0, showSign: true })
+                value: root.node ? root.node.panAt(strip.index) : 0
+                onValueEdited: (v) => root.write("pans", root.node.panList, strip.index, Math.round(v * 100) / 100,
+                                                   i18nc("@action:undo", "Change Input Pan"))
+                Accessible.name: i18nc("@label", "Pan of %1", root.nameOf(strip.input, strip.index))
+                ToolTip.visible: hovered
+                ToolTip.text: root.panText(value)
+            }
+        }
+    }
+}

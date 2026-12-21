@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// What AppNotifier's list looks like on screen: each message drops in from
+// the top and folds away once dismissed, the others sliding to make room.
+// Past a few, the newest stay and the older ones fold into one line that
+// shows them all or dismisses them all, so they never bury the view.
+Column {
+    id: root
+
+    // Something with showPassiveNotification(text, timeout), which takes the transient ones.
+    property var passiveHost: null
+    // Only the messages posted after the one with this id: an area over a
+    // screen that came up later shows what happened while it was up.
+    property int since: 0
+    // Whether the transient ones are another area's to show.
+    property bool leavesTransient: false
+    readonly property var allMessages: Studio.AppNotifier.messages
+    readonly property var shownMessages: root.allMessages.filter(m => m.id > root.since
+        && !(m.transient && (root.passiveHost || root.leavesTransient)))
+    // Messages on screen, the ones still folding away included.
+    readonly property bool hasMessages: entries.count > 0 || root.held > 0
+
+    // How many show at once, the newest; the rest wait behind the line above them.
+    property int limit: 3
+    property bool showsAll: false
+    readonly property var listed: root.showsAll ? root.shownMessages : root.shownMessages.slice(-root.limit)
+    readonly property int held: root.shownMessages.length - root.listed.length
+    // Back to the few once there are no more than those.
+    onShownMessagesChanged: if (root.shownMessages.length <= root.limit) root.showsAll = false
+
+    function dismissAll() {
+        for (const m of root.shownMessages) Studio.AppNotifier.dismiss(m.id)
+        root.showsAll = false
+    }
+
+    Studio.PresenceModel { id: entries }
+    function syncEntries() {
+        entries.sync(root.listed.map(m => ({
+            key: String(m.id), messageId: m.id, severity: m.severity, title: m.title, detail: m.detail || "",
+            isTransient: !!m.transient, actionText: m.actionText || "" })))
+    }
+    onListedChanged: root.syncEntries()
+
+    function showPassively(text, id) {
+        root.passiveHost.showPassiveNotification(text, Studio.AppNotifier.infoTimeout)
+        Studio.AppNotifier.dismiss(id)
+    }
+
+    function flushTransient() {
+        if (!root.passiveHost) return
+        for (let m of root.allMessages) if (m.transient) root.showPassively(m.title, m.id)
+    }
+
+    Component.onCompleted: {
+        root.syncEntries()
+        Qt.callLater(root.flushTransient)
+    }
+
+    Connections {
+        target: Studio.AppNotifier
+        function onPosted(id, severity, title, detail, isTransient) {
+            if (isTransient && root.passiveHost) root.showPassively(title, id)
+        }
+    }
+
+    // The older ones, counted, where they would be: on a pill of its own,
+    // readable over whatever the view under it shows.
+    Item {
+        objectName: "notificationsHeld"
+        visible: root.shownMessages.length > root.limit
+        width: root.width
+        // Room under it, as each message has.
+        height: visible ? pill.height + Kirigami.Units.smallSpacing : 0
+
+        Rectangle {
+            id: pill
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: heldRow.implicitWidth + Kirigami.Units.largeSpacing * 2
+            height: heldRow.implicitHeight + Kirigami.Units.smallSpacing
+            radius: height / 2
+            color: Kirigami.Theme.backgroundColor
+            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.2)
+
+            RowLayout {
+                id: heldRow
+                anchors.centerIn: parent
+                spacing: Kirigami.Units.smallSpacing
+                Label {
+                    objectName: "notificationsHeldText"
+                    text: root.showsAll ? i18np("%1 message", "%1 messages", root.shownMessages.length)
+                                        : i18np("%1 earlier message", "%1 earlier messages", root.held)
+                    font: Kirigami.Theme.smallFont
+                }
+                Button {
+                    objectName: "notificationsShowAll"
+                    text: root.showsAll ? i18n("Show Fewer") : i18n("Show All")
+                    flat: true
+                    font: Kirigami.Theme.smallFont
+                    onClicked: root.showsAll = !root.showsAll
+                }
+                Button {
+                    objectName: "notificationsDismissAll"
+                    text: i18n("Dismiss All")
+                    icon.name: "edit-clear-all"
+                    flat: true
+                    font: Kirigami.Theme.smallFont
+                    onClicked: root.dismissAll()
+                }
+            }
+        }
+    }
+
+    Repeater {
+        model: entries
+
+        Item {
+            id: slot
+            required property int uid
+            required property bool leaving
+            required property int messageId
+            required property int severity
+            required property string title
+            required property string detail
+            required property bool isTransient
+            required property string actionText
+
+            // 0 folded away, 1 in place.
+            property real presence: 0
+            Component.onCompleted: slot.presence = Qt.binding(() => slot.leaving ? 0 : 1)
+            Behavior on presence {
+                NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Studio.Motion.easing(!slot.leaving) }
+            }
+            onPresenceChanged: if (slot.leaving && slot.presence <= 0) Qt.callLater(() => entries.drop(slot.uid))
+
+            // The gap under it folds away with it.
+            width: root.width
+            height: (entry.implicitHeight + Kirigami.Units.smallSpacing) * slot.presence
+            clip: slot.presence < 1
+            opacity: slot.presence
+            enabled: !slot.leaving
+
+            ColumnLayout {
+                id: entry
+                width: root.width
+                y: -Kirigami.Units.gridUnit * (1 - slot.presence)
+                spacing: 0
+                property bool detailShown: false
+
+                Kirigami.InlineMessage {
+                    id: message
+                    objectName: slot.leaving ? "" : "notification"
+                    readonly property int messageId: slot.messageId
+                    readonly property int severity: slot.severity
+                    readonly property string detail: slot.detail
+                    // The style's own bottom padding, before the Binding below grows it.
+                    property real basePadding: -1
+
+                    Layout.fillWidth: true
+                    text: slot.title
+                    type: slot.severity === Studio.AppNotifier.Error ? Kirigami.MessageType.Error
+                        : slot.severity === Studio.AppNotifier.Warning ? Kirigami.MessageType.Warning
+                        : Kirigami.MessageType.Information
+                    showCloseButton: !slot.isTransient
+                    visible: true
+                    Component.onCompleted: basePadding = bottomPadding
+
+                    // The close button writes `visible = false` and tells nobody.
+                    onVisibleChanged: {
+                        if (!message.visible && !slot.leaving && root.visible) Studio.AppNotifier.dismiss(message.messageId)
+                    }
+
+                    actions: [
+                        Kirigami.Action {
+                            objectName: "messageAction"
+                            visible: slot.actionText !== ""
+                            text: slot.actionText
+                            onTriggered: Studio.AppNotifier.invokeAction(message.messageId)
+                        },
+                        Kirigami.Action {
+                            objectName: "detailToggle"
+                            visible: slot.detail !== ""
+                            text: entry.detailShown ? i18n("Hide details") : i18n("Details")
+                            icon.name: entry.detailShown ? "go-up" : "go-down"
+                            onTriggered: entry.detailShown = !entry.detailShown
+                        }
+                    ]
+                }
+
+                // The message grows by exactly the room the detail needs.
+                Binding {
+                    target: message
+                    property: "bottomPadding"
+                    when: message.basePadding >= 0
+                    restoreMode: Binding.RestoreNone
+                    value: message.basePadding + (detail.visible ? detail.implicitHeight + Kirigami.Units.smallSpacing : 0)
+                }
+
+                // The second line, aligned with the title: the path, the FFmpeg reason, whatever the caller had.
+                TextEdit {
+                    id: detail
+                    objectName: "notificationDetail"
+                    parent: message
+                    anchors.left: message.left
+                    anchors.leftMargin: message.leftPadding + Kirigami.Units.smallSpacing + Kirigami.Units.iconSizes.smallMedium + Kirigami.Units.largeSpacing
+                    anchors.right: message.right
+                    anchors.rightMargin: message.rightPadding
+                    anchors.bottom: message.bottom
+                    anchors.bottomMargin: Math.max(0, message.basePadding)
+                    visible: entry.detailShown && slot.detail !== ""
+                    text: slot.detail
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: Text.Wrap
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.textColor
+                    selectedTextColor: Kirigami.Theme.highlightedTextColor
+                    selectionColor: Kirigami.Theme.highlightColor
+                    opacity: 0.75
+                    textFormat: Text.PlainText
+                }
+            }
+        }
+    }
+}

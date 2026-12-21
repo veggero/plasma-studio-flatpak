@@ -1,0 +1,230 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One row's stretch of the time axis. Closed, its keys joined by a line that
+// is solid where the value moves and dotted where it barely does; an element
+// shows the keys of everything it holds. Open, a graph: the value's curve
+// through its keys, tinted in the element's colour, with the Bezier handles
+// of the selected keys and a chip naming the ease. It only draws: the Dopesheet
+// does the pointing.
+Item {
+    id: lane
+
+    required property Studio.Dopesheet sheet
+    required property Studio.TimeAxis axis
+    required property int row
+    required property string kind
+    required property bool graph
+    required property color rowColor
+    required property var animation
+    required property string valueKind
+    // An open element leaves its keys to its rows; a folded one sums them up.
+    required property bool expanded
+    // Where time 0 sits, so the first key is not cut in half by the column's edge.
+    required property real inset
+    // What the panel's pointer is over: { row, segment, key }.
+    required property var hover
+    // The value range a value drag holds still, or null for the live one.
+    property var heldRange: null
+
+    readonly property bool isElement: kind === "element"
+    readonly property var keyframes: animation ? animation.keyframes : []
+    // Wide enough for a wiggle to stray in.
+    readonly property var liveRange: sheet.rangeOf(keyframes, animation && animation.kind === "number" ? Math.abs(animation.wiggle) : 0)
+    readonly property var range: heldRange || liveRange
+    readonly property var selectedTimes: sheet.keySelection[row] || []
+    readonly property var summary: isElement && !expanded && sheet.revision >= 0 ? sheet.summaryKeys(row) : []
+    // The Dopesheet's pointer reads a lane's view, chip and chipSegment.
+    readonly property var view: ({ width: width, height: height, scrollX: axis.scrollX - inset, timeScale: axis.timeScale,
+                                   lo: range.lo, hi: range.hi, ok: range.ok && graph })
+    readonly property int hoveredSegment: hover && hover.row === row ? hover.segment : -1
+    // The easing chip: on the hovered stretch, else on an open row the one leaving the picked key.
+    readonly property int chipSegment: {
+        if (hoveredSegment >= 0) return hoveredSegment
+        if (!graph || sheet.selectedRow !== row) return -1
+        return sheet.selectedKeyframe >= 0 && sheet.selectedKeyframe + 1 < keyframes.length ? sheet.selectedKeyframe : -1
+    }
+    readonly property alias chip: chip
+    // A closed row's lines between its keys, as laneConnectors gives them.
+    readonly property var connectors: !graph && sheet.revision >= 0 && keyframes && summary ? sheet.laneConnectors(row, view) : []
+
+    function xOf(groupTime) { return axis.viewXOf(groupTime) + inset }
+    function yOf(value) { return view.ok ? sheet.plotY(Number(value), range.lo, range.hi, height) : height / 2 }
+
+    clip: true
+
+    Rectangle {
+        anchors.fill: parent
+        visible: lane.graph
+        color: Qt.alpha(lane.rowColor, 0.075)
+    }
+
+    Canvas {
+        anchors.fill: parent
+        renderTarget: Canvas.Image
+        readonly property var deps: [lane.view, lane.keyframes, lane.selectedTimes, lane.rowColor, lane.hoveredSegment,
+                                     lane.summary, lane.sheet.revision, lane.graph]
+        onDepsChanged: requestPaint()
+
+        function strokeLines(ctx, lines, width) {
+            ctx.lineWidth = width
+            ctx.beginPath()
+            for (const pts of lines)
+                for (let i = 0; i < pts.length; i += 2) i ? ctx.lineTo(pts[i], pts[i + 1]) : ctx.moveTo(pts[i], pts[i + 1])
+            ctx.stroke()
+        }
+
+        function paintGraph(ctx) {
+            ctx.strokeStyle = lane.rowColor
+            ctx.lineJoin = "round"
+            const lines = lane.sheet.graphPath(lane.row, lane.view)
+            strokeLines(ctx, lines, 2)
+            if (lane.hoveredSegment >= 0 && lines[lane.hoveredSegment]) strokeLines(ctx, [lines[lane.hoveredSegment]], 3)
+            // The handles of every selected key on this row.
+            for (let i = 0; i < lane.keyframes.length; ++i) {
+                if (!lane.selectedTimes.includes(lane.keyframes[i].t)) continue
+                const h = lane.sheet.keyHandles(lane.row, i, lane.view)
+                const kx = lane.xOf(lane.sheet.groupTimeOf(lane.row, lane.keyframes[i].t)), ky = lane.yOf(lane.keyframes[i].v)
+                for (const side of ["in", "out"]) {
+                    if (!h["has" + (side === "in" ? "In" : "Out")]) continue
+                    const hx = h[side + "X"], hy = h[side + "Y"]
+                    ctx.globalAlpha = 0.7
+                    ctx.lineWidth = 1
+                    ctx.beginPath(); ctx.moveTo(kx, ky); ctx.lineTo(hx, hy); ctx.stroke()
+                    ctx.globalAlpha = 1
+                    ctx.fillStyle = lane.rowColor
+                    ctx.beginPath(); ctx.arc(hx, hy, 3.5, 0, Math.PI * 2); ctx.fill()
+                }
+            }
+        }
+
+        function paintConnectors(ctx) {
+            const y = Math.round(height / 2)
+            ctx.strokeStyle = lane.rowColor
+            ctx.globalAlpha = 0.8
+            for (const c of lane.connectors) {
+                ctx.lineWidth = c.segment >= 0 && c.segment === lane.hoveredSegment ? 3 : 2
+                ctx.lineCap = c.dotted ? "round" : "butt"
+                ctx.beginPath()
+                if (!c.dotted) { ctx.moveTo(c.x1, y); ctx.lineTo(c.x2, y) }
+                else for (let i = 0; i < c.dashes.length; i += 2) { ctx.moveTo(c.dashes[i], y); ctx.lineTo(Math.max(c.dashes[i + 1], c.dashes[i] + 0.01), y) }
+                ctx.stroke()
+            }
+            ctx.globalAlpha = 1
+        }
+
+        // A looping row's repeats, faint: the curve on a graph, a line and the band of a colour on a closed row, and the keys.
+        function paintGhost(ctx) {
+            const ghost = lane.sheet.loopGhost(lane.row, lane.view)
+            if (!ghost.spans || !ghost.spans.length) return
+            const y = Math.round(height / 2)
+            ctx.globalAlpha = 0.35
+            ctx.strokeStyle = lane.rowColor
+            if (lane.graph) strokeLines(ctx, ghost.lines, 1.5)
+            for (let i = 0; !lane.graph && i < ghost.spans.length; i += 2) {
+                const from = ghost.spans[i], to = ghost.spans[i + 1]
+                if (lane.valueKind === "color") {
+                    const band = lane.sheet.colorBand(lane.row, lane.axis.timeAt(from - lane.inset), lane.axis.timeAt(to - lane.inset), to - from, height)
+                    for (const r of band) { ctx.fillStyle = r.color; ctx.fillRect(from + r.x, r.y, r.w, r.h) }
+                } else {
+                    strokeLines(ctx, [[from, y, to, y]], 1)
+                }
+            }
+            ctx.lineWidth = 1.2
+            for (let i = 0; i < ghost.keys.length; i += 2) {
+                const kx = ghost.keys[i], ky = ghost.keys[i + 1]
+                ctx.beginPath(); ctx.moveTo(kx, ky - 4); ctx.lineTo(kx + 4, ky); ctx.lineTo(kx, ky + 4); ctx.lineTo(kx - 4, ky); ctx.closePath(); ctx.stroke()
+            }
+            ctx.globalAlpha = 1
+        }
+
+        // A wiggling row's value as it plays, over the keys' own curve.
+        function paintWiggle(ctx) {
+            const lines = lane.sheet.wiggleLine(lane.row, lane.view)
+            if (!lines.length) return
+            ctx.globalAlpha = 0.55
+            ctx.strokeStyle = lane.rowColor
+            strokeLines(ctx, lines, 1)
+            ctx.globalAlpha = 1
+        }
+
+        function paintBand(ctx) {
+            if (lane.keyframes.length < 2) return
+            const x1 = lane.xOf(lane.sheet.groupTimeOf(lane.row, lane.keyframes[0].t))
+            const x2 = lane.xOf(lane.sheet.groupTimeOf(lane.row, lane.keyframes[lane.keyframes.length - 1].t))
+            const from = Math.max(0, x1), to = Math.min(width, x2)
+            if (to <= from) return
+            const band = lane.sheet.colorBand(lane.row, lane.axis.timeAt(from - lane.inset), lane.axis.timeAt(to - lane.inset), to - from, height)
+            for (const r of band) { ctx.fillStyle = r.color; ctx.fillRect(from + r.x, r.y, r.w, r.h) }
+        }
+
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            if (lane.graph) paintGraph(ctx)
+            else if (lane.valueKind === "color") paintBand(ctx)
+            else if (!lane.isElement || !lane.expanded) paintConnectors(ctx)
+            if (lane.animation) paintGhost(ctx)
+            if (lane.animation && lane.graph) paintWiggle(ctx)
+        }
+    }
+
+    Repeater {
+        model: lane.isElement ? lane.summary : lane.keyframes
+        KeyDiamond {
+            required property var modelData
+            required property int index
+            readonly property real t: lane.isElement ? modelData : modelData.t
+            objectName: lane.isElement ? "summaryDiamond" : "keyframeDiamond"
+            fill: lane.rowColor
+            selected: lane.selectedTimes.includes(t)
+            hovered: lane.hover && lane.hover.row === lane.row && lane.hover.key === index
+            x: Math.round(lane.xOf(lane.isElement ? t : lane.sheet.groupTimeOf(lane.row, t))) - width / 2
+            y: Math.round(lane.isElement ? lane.height / 2 : lane.yOf(modelData.v)) - height / 2
+            fresh: !lane.isElement && lane.sheet.freshKeys.some(k => k.animation === lane.animation && k.t === t)
+        }
+    }
+
+    // Names the ease of a stretch, and opens the easing popover.
+    Rectangle {
+        id: chip
+        objectName: "easingChip"
+        readonly property var from: lane.chipSegment >= 0 ? lane.keyframes[lane.chipSegment] : null
+        readonly property var to: lane.chipSegment >= 0 ? lane.keyframes[lane.chipSegment + 1] : null
+        readonly property real x1: from ? lane.xOf(lane.sheet.groupTimeOf(lane.row, from.t)) : 0
+        readonly property real x2: to ? lane.xOf(lane.sheet.groupTimeOf(lane.row, to.t)) : 0
+        // Pointed at on a closed row, a dotted stretch says why it is dotted.
+        readonly property var line: lane.connectors.find(c => c.segment === lane.chipSegment && c.dotted) ?? null
+        readonly property string why: !line || !from || !to ? ""
+            : line.hold ? i18nc("@info:tooltip on a dotted line between two keys", "Dotted: the value holds until the next key")
+            : from.v === to.v ? i18nc("@info:tooltip on a dotted line between two keys", "Dotted: the value stays the same until the next key")
+            : i18nc("@info:tooltip on a dotted line between two keys", "Dotted: the value changes only a little until the next key")
+        ToolTip.text: why
+        ToolTip.visible: why !== "" && chip.visible && lane.hoveredSegment === lane.chipSegment
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+        visible: !!from && !!to && x2 - x1 > width + 16
+        opacity: visible ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        x: Math.round((x1 + x2) / 2 - width / 2)
+        y: lane.graph ? 8 : Math.round((lane.height - height) / 2)
+        width: Math.max(chipLabel.implicitWidth + 16, 76)
+        height: 18
+        radius: 4
+        color: Kirigami.Theme.backgroundColor
+        border.width: 1
+        border.color: lane.rowColor
+
+        Label {
+            id: chipLabel
+            anchors.centerIn: parent
+            text: chip.from ? lane.sheet.easingLabel(chip.from.e) : ""
+            font.pointSize: 7.88
+        }
+    }
+}

@@ -1,0 +1,206 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Shader codeEditor
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A Shader's code, typed in a monospaced box as wide as the panel. Every
+// keystroke that compiles is shown at once; what is typed before the box is
+// left is one undo step. A mistake marks its line and says what is wrong,
+// while the picture keeps the last code that compiled (`workingCode`).
+ColumnLayout {
+    id: root
+
+    property Item sourceItem
+    property string propKey
+    property var propertyType
+    property var manager
+    property var peers: []
+    // The box spans the panel; its name would only take room from it.
+    property bool showLabel: false
+
+    width: parent ? parent.width : 0
+    spacing: Studio.SettingStyle.rowGap
+
+    readonly property var nodes: [root.sourceItem, ...root.peers].filter(n => !!n)
+    readonly property bool mixed: Studio.SettingRows.mixed(root.nodes.map(n => n.code))
+    readonly property string stored: root.mixed || !root.sourceItem ? "" : String(root.sourceItem.code ?? "")
+    readonly property string error: root.sourceItem && !root.mixed ? root.sourceItem.codeError : ""
+    readonly property int errorLine: root.error ? root.sourceItem.codeErrorLine : 0
+
+    Studio.UndoGesture {
+        id: run
+        manager: root.manager
+        text: root.manager?.changeText(root.sourceItem, "code") ?? ""
+    }
+    // What this box last wrote: anything else arriving while it is typed in
+    // (an undo, another view) is taken in rather than typed over.
+    property string written: ""
+    // Set node by node, the selection reads mixed until the last: not taken in.
+    property bool writing: false
+    function typed(text) {
+        root.written = text
+        root.writing = true
+        try { root.write(text) } finally { root.writing = false }
+    }
+    function write(text) {
+        // A node never typed in has kept none yet: the code it had, if that compiled.
+        const kept = root.nodes.filter(n => n.workingCode === "" && n.codeError === "")
+        // The values of their own the nodes drew with, to tell what the new code adds:
+        // copied, as the list read is the property's, read again once the code is set.
+        const was = root.nodes.map(n => n.shown.values.map(v => Object.assign({}, v)))
+        if (!root.manager) {
+            for (const n of kept) n.workingCode = n.code
+            for (const n of root.nodes) n.code = text
+            if (root.sourceItem.codeError === "") root.nodes.forEach((n, i) => {
+                n.workingCode = text
+                n.ownSlots = n.typedSlots
+                for (const v of root.started(n, was[i])) n[v.key] = v.start
+            })
+            return
+        }
+        run.active = true
+        for (const n of kept) root.manager.setNodesProperty([n], "workingCode", n.code)
+        root.manager.setNodesProperty(root.nodes, "code", text)
+        // Compiled as it was set: it is then what a mistake typed next leaves showing.
+        if (root.sourceItem.codeError !== "") return
+        root.manager.setNodesProperty(root.nodes, "workingCode", text)
+        root.nodes.forEach((n, i) => {
+            if (n.ownSlots !== n.typedSlots) root.manager.setNodesProperty([n], "ownSlots", n.typedSlots)
+            // Its default is now where the code starts it: Reset puts it there, keys and all.
+            // A value new in a property another left keeps none of its wire or formula either.
+            for (const v of root.started(n, was[i])) {
+                if (!was[i].some(w => w.key === v.key)) {
+                    root.manager.unlinkProperty(n, v.key)
+                    root.manager.logic.setExpression(n, v.key, "")
+                }
+                root.manager.resetProperties([n], [v.key])
+            }
+        })
+    }
+    // The values of `n`'s code that start anew: one in a property no value sat
+    // in before (one typed over another's name keeps its value), and one still
+    // where the code started it when the code starts it elsewhere.
+    function started(n, was) {
+        return n.typedValues.filter(v => {
+            const old = was.find(w => w.key === v.key)
+            if (!old) return true
+            if (old.name !== v.name || root.same(old.start, v.start)) return false
+            return !(root.manager?.isAnimated(n, v.key) ?? false) && root.same(n[v.key], old.start)
+        })
+    }
+    function same(a, b) {
+        return typeof a === "number" ? Math.abs(a - b) < 1e-6 : Qt.colorEqual(a, b)
+    }
+    // Undone or redone while typed in, the code is the history's again, even
+    // when it is what this box wrote before.
+    Connections {
+        target: root.manager
+        function onUndoStepping() { root.written = "" }
+    }
+    onStoredChanged: if (!root.writing && area.activeFocus && root.stored !== area.text && root.stored !== root.written) {
+        const caret = area.cursorPosition
+        area.text = root.stored
+        area.cursorPosition = Math.min(caret, area.length)
+    }
+
+    FontMetrics {
+        id: mono
+        font: Studio.SettingStyle.monoFont
+    }
+
+    ScrollView {
+        id: scroll
+        Layout.fillWidth: true
+        // As tall as the code, from four lines up to sixteen.
+        Layout.preferredHeight: Math.max(mono.lineSpacing * 4, Math.min(area.implicitHeight, mono.lineSpacing * 16))
+                                + area.topPadding + area.bottomPadding
+
+        TextArea {
+            id: area
+            objectName: "shaderCode"
+            wrapMode: TextEdit.Wrap
+            font: Studio.SettingStyle.monoFont
+            tabStopDistance: mono.advanceWidth(" ") * 4
+            placeholderText: root.mixed ? i18nc("@info several values that differ", "Mixed") : ""
+            Accessible.name: i18nc("@label a Shader node's GLSL code", "Code")
+            // The stored code while nothing is typed here.
+            Binding on text {
+                when: !area.activeFocus
+                value: root.stored
+                restoreMode: Binding.RestoreNone
+            }
+            onTextChanged: if (area.activeFocus && area.text !== root.stored) root.typed(area.text)
+            onActiveFocusChanged: if (!area.activeFocus) run.active = false
+
+            // Tab indents, as in any code; Escape leaves the box.
+            // Typed over a selection, as any key is.
+            function typeOver(text) {
+                if (area.selectedText !== "") area.remove(area.selectionStart, area.selectionEnd)
+                area.insert(area.cursorPosition, text)
+            }
+            Keys.onTabPressed: area.typeOver("    ")
+            Keys.onEscapePressed: area.focus = false
+            // A new line starts where the one before it did.
+            function newLine() {
+                const before = area.text.slice(0, area.selectedText !== "" ? area.selectionStart : area.cursorPosition)
+                const line = before.slice(before.lastIndexOf("\n") + 1)
+                area.typeOver("\n" + line.match(/^[ \t]*/)[0])
+            }
+            Keys.onReturnPressed: area.newLine()
+            Keys.onEnterPressed: area.newLine()
+            // A } alone on its line closes the block a step to the left.
+            Keys.onPressed: (event) => {
+                if (event.text !== "}" || area.selectedText !== "") return
+                const before = area.text.slice(0, area.cursorPosition)
+                const line = before.slice(before.lastIndexOf("\n") + 1)
+                if (!/^ +$/.test(line)) return
+                const back = Math.min(4, line.length)
+                area.remove(area.cursorPosition - back, area.cursorPosition)
+                area.insert(area.cursorPosition, "}")
+                event.accepted = true
+            }
+
+            // The line with the mistake, under the text, wrapped parts and all.
+            Rectangle {
+                id: badLine
+                readonly property var span: {
+                    // Again once the panel's width wraps the lines anew.
+                    if (root.errorLine < 1 || area.text !== root.stored || area.width <= 0) return null
+                    const lines = area.text.split("\n")
+                    if (root.errorLine > lines.length) return null
+                    const start = lines.slice(0, root.errorLine - 1).reduce((n, l) => n + l.length + 1, 0)
+                    const first = area.positionToRectangle(start)
+                    const last = area.positionToRectangle(start + lines[root.errorLine - 1].length)
+                    return { y: first.y, height: last.y + last.height - first.y }
+                }
+                visible: !!span
+                z: -1
+                x: 0
+                width: area.width
+                y: span ? span.y : 0
+                height: span ? span.height : 0
+                color: Qt.alpha(Kirigami.Theme.negativeTextColor, 0.16)
+            }
+        }
+    }
+
+    Label {
+        objectName: "shaderCodeError"
+        Layout.fillWidth: true
+        visible: root.error !== ""
+        wrapMode: Text.Wrap
+        font: Studio.SettingStyle.smallFont
+        color: Kirigami.Theme.negativeTextColor
+        text: root.errorLine > 0
+            ? i18nc("@info a shader's compile error; %1 a line number, %2 what is wrong", "Line %1: %2", root.errorLine, root.error)
+            : root.error
+    }
+}

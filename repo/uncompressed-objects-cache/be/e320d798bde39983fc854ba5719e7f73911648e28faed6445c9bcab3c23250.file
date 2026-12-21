@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// One upright bar of the colour picker: a gradient, the marker riding it, and
+// the drag that sets it. `position` runs 0 at the top to 1 at the bottom.
+Item {
+    id: bar
+
+    required property Gradient fill
+    required property real position
+    signal dragged(real fraction)
+
+    Rectangle {
+        anchors.fill: parent
+        radius: Kirigami.Units.cornerRadius
+        border.width: 1
+        border.color: Qt.rgba(0, 0, 0, 0.25)
+        gradient: bar.fill
+    }
+
+    // A window on the bar, kept inside it at both ends.
+    Item {
+        width: parent.width
+        height: 11
+        y: Math.max(0, Math.min(parent.height - height, bar.position * parent.height - height / 2))
+        Rectangle { anchors.fill: parent; radius: 3; color: "transparent"; border.width: 1; border.color: Qt.rgba(0, 0, 0, 0.7) }
+        Rectangle { anchors.fill: parent; anchors.margins: 1; radius: 2; color: "transparent"; border.width: 2; border.color: "#ffffff" }
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        preventStealing: true
+        function at(y) { bar.dragged(Math.max(0, Math.min(1, y / Math.max(1, height)))) }
+        onPressed: (mouse) => at(mouse.y)
+        onPositionChanged: (mouse) => { if (pressed) at(mouse.y) }
+    }
+}

@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A Breeze combo box of plain options that shows its current one as styled
+// text, with an icon: "PeerTube <muted>· tube.example.org</muted>".
+ComboBox {
+    id: root
+
+    property string richText: root.currentText
+    property string iconName
+    // Shorter forms of richText for a narrow box (OutputComboLabel.shorter).
+    property var shorterTexts: null
+
+    Layout.fillWidth: true
+    // As tall as the settings fields beside it.
+    implicitHeight: Studio.SettingStyle.fieldHeight
+    font: Studio.SettingStyle.font
+    displayText: ""
+
+    OutputComboLabel {
+        text: root.richText
+        iconName: root.iconName
+        shorter: root.shorterTexts
+    }
+
+    // The menu is as wide as its longest option, never narrower than the box nor
+    // wider than the window, and kept inside the window: a box in a narrow column
+    // would otherwise cut its options short.
+    FontMetrics { id: optionMetrics }
+    readonly property real optionsWidth: {
+        if (root.model === null && root.count < 0) return 0
+        let widest = 0
+        for (let i = 0; i < root.count; ++i) widest = Math.max(widest, optionMetrics.advanceWidth(root.textAt(i)))
+        // A row's padding on both sides, and room for a scroll bar.
+        return Math.ceil(widest) + Kirigami.Units.smallSpacing * 5 + Kirigami.Units.gridUnit
+    }
+    readonly property real roomInWindow: root.Window.width > 0 ? root.Window.width - 2 * Kirigami.Units.smallSpacing : Infinity
+    Binding { target: root.popup; property: "width"; value: Math.max(root.width, Math.min(root.optionsWidth, root.roomInWindow)) }
+    Binding { target: root.popup; property: "leftMargin"; value: Kirigami.Units.smallSpacing }
+    Binding { target: root.popup; property: "rightMargin"; value: Kirigami.Units.smallSpacing }
+}

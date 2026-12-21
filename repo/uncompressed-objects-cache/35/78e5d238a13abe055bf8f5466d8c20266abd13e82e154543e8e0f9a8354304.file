@@ -1,0 +1,153 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// What is done to the canvas's wires: what feeds an input, a wire cut or
+// deleted, a card put into one, and the node asked for where a wire was let
+// go, placed and plugged in once made.
+QtObject {
+    id: edits
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.GraphCamera camera
+    required property Studio.NodeGraphLinks links
+    required property Studio.GraphLook look
+
+    // A wire let go over empty canvas: the Add node palette should offer what
+    // could take it - GraphTypes.componentFits(manager, request, component) -
+    // and hand what gets made to acceptNode(). `request` is
+    // { node, key, index, flow, reverse, x, y, wire }; `node` is null for a
+    // double-click on empty canvas, which asks for anything, and `wire` the
+    // wire spec a node is asked to go into.
+    signal nodeRequested(var request)
+
+    // What feeds an input socket, for WireDrag to pick up: { node, key, flow,
+    // param, drawnFrom, chips } - a clip's chips stay on the wire, so `node`
+    // is the top of its chain and `drawnFrom` the card the wire is drawn out of.
+    function feedOf(socket) {
+        // A property link, or a Linked Copy's own link into what it plays.
+        const link = socket.side === "in" ? edits.manager.linkInto(socket.linksNode, socket.linksKey) : null
+        if (link && link.source) return { node: link.source, key: link.output, flow: socket.flow, param: true, drawnFrom: link.source }
+        // Of a wire carrying picture and sound, the picture is picked up.
+        let spec = edits.links.specs.find(s => !s.link && s.to === socket.node && s.toKey === socket.key && s.index === socket.index)
+        return spec ? { node: spec.joined ? spec.from : spec.feeder, key: spec.fromKey, flow: spec.flow, param: false, drawnFrom: spec.from,
+                        both: spec.both, joined: spec.joined, chips: spec.chips } : null
+    }
+    // Every wire into an input socket, or out of an output one, removed as one step.
+    function disconnectSocket(socket) {
+        edits.manager.journal.beginGesture(i18n("Disconnect"))
+        for (const spec of edits.links.specs) {
+            let into = socket.side === "in" && spec.to === socket.node && spec.toKey === socket.key && spec.index === socket.index
+            let outOf = socket.side === "out" && spec.from === socket.node && spec.fromKey === socket.key
+            if (into || outOf) edits.cutWire(spec)
+        }
+        edits.manager.journal.endGesture()
+    }
+    function cutWire(spec) {
+        // The cards stay where they lie, as WireDrag keeps them: the card cut free is not sent off below the rest.
+        edits.manager.layout.holdPlace(spec.to)
+        // A copy's own link, into what the copy plays now.
+        if (spec.ownCopy) edits.manager.unlinkProperty(edits.manager.twinOf(spec.ownCopy, spec.ownNode), spec.linksKey)
+        else if (spec.link) edits.manager.unlinkProperty(spec.linksNode, spec.linksKey)
+        else if (spec.flow === "number" || spec.flow === "color") edits.manager.unlinkProperty(spec.to, spec.toKey)
+        else edits.manager.cutStream(spec.to, spec.toKey, spec.index, spec.flow === "audio" ? "audio" : "visual")
+        if (!spec.joined) edits.dropChips(spec.chips)
+    }
+    function deleteWire(spec) {
+        edits.manager.journal.beginGesture(i18n("Delete Wire"))
+        edits.cutWire(spec)
+        edits.manager.journal.endGesture()
+        edits.links.selected = null
+    }
+    // The pills a wire carried - the placement, trim and start the manager put
+    // between a clip and its group - go with the wire: off it, they would
+    // hang off the clip as cards nobody added.
+    function dropChips(chips) {
+        for (let i = (chips || []).length - 1; i >= 0; --i)
+            if (edits.manager.consumersOf(chips[i]).length === 0) edits.manager.deleteNode(chips[i])
+    }
+
+    // The wire `node` would go into if let go at canvas point `at`, or null:
+    // a node that takes a target, has none and feeds nothing, between two that would take it.
+    function insertableWire(node, at) {
+        if (!node || node.target !== null || edits.manager.feedsAnything(node)) return null
+        // Of the wires there, the nearest it would go into.
+        return edits.links.wiresNear(at, 24 / edits.camera.zoom).find(wire => edits.feederOf(wire) !== node && wire.to !== node && wire.from !== node
+                                                                      && edits.fitsWire(node, wire)) ?? null
+    }
+    // Whether `node` can go into `wire`: fed by what feeds it, and feeding what
+    // it fed. Not a node that only reads its target, as a scope or an export:
+    // spliced in, what the wire fed would get the scope's drawing instead.
+    function fitsWire(node, wire) {
+        if (edits.manager.isPinned(node)) return false
+        // Into one stream of a wire drawn as two: it has to take that stream.
+        if (edits.splitsWire(wire)) return Studio.GraphTypes.accepts(edits.manager, wire.from, wire.fromKey, node, "target")
+        // Fed what it can take: a LUT went into a wire of sound and then said it needed a picture.
+        return Studio.GraphTypes.accepts(edits.manager, edits.feederOf(wire), wire.fromKey, node, "target")
+            && edits.manager.canConnect(node, wire.to, wire.toKey)
+    }
+    // A wire that is one of two, picture and sound, into the same input.
+    function splitsWire(wire) { return !!wire && !wire.link && (wire.both || wire.joined) }
+    // What really feeds a wire's input: the last of its chips, or the card it is drawn from.
+    function feederOf(wire) { return wire.feeder }
+    function insertIntoWire(node, wire) {
+        if (edits.splitsWire(wire)) return edits.manager.insertIntoStream(node, wire.to, wire.toKey, wire.index, wire.flow === "audio" ? "audio" : "visual")
+        edits.manager.connect(edits.feederOf(wire), node, "target", 0)
+        edits.manager.connect(node, wire.to, wire.toKey, wire.index)
+    }
+    // The wire under view point `p`, clear of the cards, or null.
+    function wireAtView(p) {
+        let w = edits.camera.worldFromView(p.x, p.y)
+        return edits.cards.cardAt(w.x, w.y) ? null : edits.links.wireNear(w, 6 / edits.camera.zoom, true)
+    }
+
+    property var pendingRequest: null
+    function requestNodeFor(request) {
+        edits.pendingRequest = request
+        edits.nodeRequested(request)
+    }
+    // Asks for a node to go into `spec` where it was picked, `at` in canvas units.
+    function insertNodeOnWire(spec, at) {
+        edits.requestNodeFor({ node: spec.from, key: spec.fromKey, index: 0, flow: spec.flow, reverse: false, x: at.x, y: at.y, wire: spec })
+    }
+    // A `component` picked for the request, made, dressed and wired in as one
+    // step, and selected, as a dropped one is.
+    function acceptComponent(component) {
+        edits.manager.journal.beginGesture(i18n("Add Node"))
+        let node = edits.manager.createNode(component, 0, 0)
+        Studio.NewShapeStyle.dress(edits.manager, node)
+        edits.acceptNode(node)
+        edits.manager.journal.endGesture()
+        if (node) edits.manager.selectedNode = node
+    }
+    // Places `node` where the wire was let go, and plugs the wire into it.
+    function acceptNode(node) {
+        let r = edits.pendingRequest
+        edits.pendingRequest = null
+        if (!r || !node) return
+        if (r.wire) {
+            edits.manager.layout.placeNode(node, r.x - edits.look.cardWidth / 2, r.y - edits.look.headerMiddle)
+            if (edits.fitsWire(node, r.wire)) edits.insertIntoWire(node, r.wire)
+            // Beside the chain, reading what the wire carries.
+            else if (edits.manager.isPinned(node) && Studio.GraphTypes.accepts(edits.manager, edits.feederOf(r.wire), r.wire.fromKey, node, "target"))
+                edits.manager.connect(edits.feederOf(r.wire), node, "target", 0)
+            return
+        }
+        edits.manager.layout.placeNode(node, r.reverse ? r.x - edits.look.cardWidth - 40 : r.x + 20, r.y - 40)
+        if (!r.node) return
+        if (r.reverse) {
+            if (Studio.GraphTypes.accepts(edits.manager, node, "", r.node, r.key)) edits.manager.connect(node, r.node, r.key, r.index)
+            return
+        }
+        for (const input of Studio.JSDocParser.getNodeInputs(node)) {
+            if (!Studio.GraphTypes.accepts(edits.manager, r.node, r.key, node, input.name)) continue
+            if (r.flow === "number" || r.flow === "color") edits.manager.linkProperty(r.node, r.key, node, input.name)
+            else edits.manager.connectStream(r.node, r.key, node, input.name, 0)
+            return
+        }
+    }
+}

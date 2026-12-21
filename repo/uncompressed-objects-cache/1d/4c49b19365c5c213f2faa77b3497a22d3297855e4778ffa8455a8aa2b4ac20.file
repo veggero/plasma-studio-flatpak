@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A labelled input port: the dot, and its text to the right. Plain
+// properties, as the settings Loader assigns them after creation.
+Item {
+    id: root
+
+    property var manager
+    property var targetNode
+    property string portKey: ""
+    property int portIndex: 0
+    property string label: portKey
+
+    width: parent ? parent.width : 0
+    implicitHeight: Math.max(dynamicPort.implicitHeight, portLabel.implicitHeight)
+    height: implicitHeight
+
+    Studio.InputPort {
+        id: dynamicPort
+        manager: root.manager
+        targetNode: root.targetNode
+        portKey: root.portKey
+        portIndex: root.portIndex
+        x: -width - 1
+        anchors.verticalCenter: parent.verticalCenter
+    }
+
+    Text {
+        id: portLabel
+        text: root.label
+        color: Kirigami.Theme.textColor
+        anchors.left: dynamicPort.right
+        anchors.leftMargin: 8
+        anchors.verticalCenter: parent.verticalCenter
+    }
+}

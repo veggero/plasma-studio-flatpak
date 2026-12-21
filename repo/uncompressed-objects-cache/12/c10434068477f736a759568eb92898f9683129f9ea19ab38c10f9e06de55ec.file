@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Color Map
+ * @description Wraps a picture around a 3D object as its color.
+ * @keywords texture albedo diffuse image
+ * @typedef {Texture3D} ColorTexture3D
+ * @category 3D
+ * @icon texture
+ * @group Surface Map
+ * @groupicon texture
+ * @weight 27
+ * @param {bool} unlit - Ignore lighting
+ */
+import Studio as Studio
+
+Studio.Texture3D {
+    id: root
+    channel: "texture"
+
+    property bool unlit: false
+
+    // The picture is the colour now, so the flat one underneath must not tint it.
+    extra: ({ color: "white", unlit: root.unlit })
+}

@@ -1,0 +1,227 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Turns a drop of files, a toolbar action, a node, a copy of an effect or a
+// preset of effects into nodes, as one undo step.
+DropArea {
+    id: root
+    required property var manager
+    // Whether the drop point is a graph position for the created node; when
+    // false it is created at (0, 0) and the consumer places it.
+    property bool useDropCoordinates: true
+
+    // Whether an effect carried off a chain in the sidebar lands here as a copy of itself.
+    property bool takesEffectCopies: false
+    // Whether an SVG dropped here stays a file, as the bin keeps it, rather than coming in as its nodes.
+    property bool drawingsAsImages: false
+    // The view that takes the keys once something lands here, as a click on it
+    // would: the next key works on what was dropped, not in the panel it came from.
+    property Item keysTo: null
+    function afterDrop() {
+        if (root.glowEnabled) glow.settle()
+        if (root.keysTo) root.keysTo.forceActiveFocus(Qt.OtherFocusReason)
+    }
+    keys: ["action", "text/uri-list", "projectItem"].concat(takesEffectCopies ? ["chainEffect"] : [])
+
+    // Whether the area lights up while it would take what is over it; off
+    // for a consumer that draws its own.
+    property bool glowEnabled: true
+    readonly property alias glow: glow
+
+    // `index` counts the nodes of one drop from 0, for a run of files to follow each other;
+    // `made` says the drop made the node, rather than carried one already there.
+    signal nodeReady(var node, real dropX, real dropY, int index, bool made)
+
+    // A node that reads a file (an Image, a LUT) asks for it once dropped, as a click on it would.
+    readonly property Studio.SourcePrompt sourcePrompt: Studio.SourcePrompt { manager: root.manager }
+    Studio.MediaDrop { id: media; manager: root.manager }
+
+    // The clip a preset of effects let go at (x, y) goes onto, or null; null
+    // for an area that takes none. Its effects go on top of the clip's.
+    property var presetOnto: null
+    function presetRefusal(preset, x, y) {
+        let clip = root.presetOnto ? root.presetOnto(x, y) : null
+        if (!clip) return i18n("Drop %1 onto a clip", preset.label)
+        let fits = preset.components.every(c => {
+            let port = Studio.JSDocParser.getNodeInputs(c).find(p => p.name === "target")
+            return !!port && root.manager.selectionSatisfiesType(clip, port.type)
+        })
+        return fits ? "" : i18n("%1 cannot go on this clip", preset.label)
+    }
+
+    // Asked while a node is dragged over the area and again at the drop: why
+    // `source` cannot land at (x, y), or "" when it can.
+    property var refusalAt: null
+    // Why what is over the area is refused - files nothing can be made from,
+    // or what refusalAt says - or "": the drag is refused, saying why.
+    property string refusal: ""
+    readonly property bool refusing: root.containsDrag && root.refusal !== ""
+    // Whether a file an effect reads (a .srt, a .cube) is taken: as that effect
+    // onto what presetOnto finds where it is let go, or as a node of its own
+    // where there is no presetOnto. Off, such a file is refused, saying where it goes.
+    property bool takesEffectFiles: root.presetOnto !== null
+    function effectFile(url) { return Studio.MediaResolver.effectTypeFor(String(url)) !== "" }
+    function usable(url) { return Studio.MediaResolver.nodeTypeFor(String(url)) !== "" || root.effectFile(url) }
+    function typeOf(url) { return Studio.MediaResolver.nodeTypeFor(String(url)) || Studio.MediaResolver.effectTypeFor(String(url)) }
+    // Why the effect's file `url` cannot be let go at (x, y), or "".
+    function effectFileMiss(url, x, y) {
+        const name = Studio.MediaResolver.fileName(String(url))
+        if (!root.takesEffectFiles) return i18n("Drop %1 onto a clip in the timeline or the preview", name)
+        if (!root.presetOnto) return ""
+        const onto = root.presetOnto(x, y)
+        if (!onto) return i18n("Drop %1 onto a clip", name)
+        const type = Studio.MediaResolver.effectTypeFor(String(url))
+        const port = Studio.JSDocParser.getNodeInputs(type).find(p => p.name === "target")
+        // A Subtitles or a LUT on a sound would draw nothing, the sound stretched to its cues.
+        return port && root.manager.selectionSatisfiesType(onto, port.type) && Studio.GraphTypes.effectFits(root.manager, onto, type)
+            ? "" : i18n("%1 cannot go on this clip", name)
+    }
+    // Why the drop of `urls` at (x, y) is refused for its effects' files: when
+    // it holds nothing else to take, why the first of them cannot land; else "".
+    function effectFileRefusal(urls, x, y) {
+        if (urls.some(u => Studio.MediaResolver.nodeTypeFor(String(u)) !== "")) return ""
+        for (const u of urls) if (root.effectFile(u)) return root.effectFileMiss(u, x, y)
+        return ""
+    }
+    // The files a drag off the Files panel or the bin carries, as URLs.
+    function carriedFiles(source) { return source?.carrying ? Array.from(source.carrying, String) : [] }
+    function refusalFor(drag) {
+        if (drag.hasUrls) {
+            const urls = Array.from(drag.urls, String)
+            return root.effectFileRefusal(urls, drag.x, drag.y) || (urls.some(u => root.usable(u)) ? "" : i18n("Plasma Studio cannot open this kind of file"))
+        }
+        // Off the Files panel, as from outside.
+        const carried = root.carriedFiles(drag.source)
+        const why = carried.length > 0 ? root.effectFileRefusal(carried, drag.x, drag.y) : ""
+        if (why) return why
+        if (drag.source && drag.source.payloadPreset) return root.presetRefusal(drag.source.payloadPreset, drag.x, drag.y)
+        return root.refusalAt ? root.refusalAt(drag.source, drag.x, drag.y) : ""
+    }
+    // Whether what is dragged over the area is only files effects read, which
+    // land on what is under them, as an effect does.
+    property bool carriesEffectFiles: false
+    function onlyEffectFiles(drag) {
+        const files = drag.hasUrls ? Array.from(drag.urls, String) : root.carriedFiles(drag.source)
+        return files.length > 0 && files.every(f => root.effectFile(f))
+    }
+    onEntered: (drag) => {
+        root.carriesEffectFiles = root.onlyEffectFiles(drag)
+        root.refusal = root.refusalFor(drag)
+    }
+    onPositionChanged: (drag) => { if (root.refusalAt || drag.source?.payloadPreset || ((drag.hasUrls || drag.source?.carrying?.length > 0) && root.presetOnto)) root.refusal = root.refusalFor(drag) }
+    onExited: { root.refusal = ""; root.carriesEffectFiles = false }
+
+    Studio.DropGlow {
+        id: glow
+        target: root
+        active: root.glowEnabled && root.containsDrag
+        refusal: root.refusing ? root.refusal : ""
+    }
+
+    // Each of `files` made into a node, or the node it carries, handed on as dropped at (dropX, dropY); one undo step.
+    function addFiles(files, dropX, dropY) {
+        // Named for what comes in: "Add Opening.mp4", or "Add 3 Files".
+        const one = files.length === 1 ? (files[0].node ? root.nameOf(files[0].node) : Studio.MediaResolver.fileName(String(files[0].file))) : ""
+        root.manager.journal.beginGesture(one ? i18nc("@action:undo %1 a file's or a clip's name", "Add %1", one)
+                                              : i18ncp("@action:undo", "Add %1 File", "Add %1 Files", files.length))
+        let made = 0
+        for (const f of files) {
+            let node = f.node ?? media.make(f.file, f.type, root.placed(dropX), root.placed(dropY), root.drawingsAsImages)
+            if (!node) continue
+            root.nodeReady(node, dropX, dropY, made++, !f.node)
+            media.applyTrim(node, f.trim ?? null)
+        }
+        root.manager.journal.endGesture()
+    }
+
+    // A node as a step that adds it names it: its own name, else its kind's.
+    function nameOf(node) { return node ? (node.name || Studio.JSDocParser.getNodeName(node)) : "" }
+
+    // Where a node made by a drop at `v` goes along one axis: the drop's spot, or 0 when the drop's spot is not used.
+    function placed(v) { return root.useDropCoordinates ? v : 0 }
+
+    // Files let go at (x, y) from outside, as a drop of them gives them: what
+    // can be made of them made, as one undo step, the rest named in a warning;
+    // false when nothing could be.
+    function dropUrls(urls, x, y) {
+        const skipped = urls.filter(u => !root.usable(u)).map(u => Studio.MediaResolver.fileName(u))
+        if (skipped.length > 0)
+            Studio.AppNotifier.warning(i18np("%1 file was not added", "%1 files were not added", skipped.length),
+                                       i18np("Plasma Studio cannot open this kind of file: %2", "Plasma Studio cannot open these kinds of files: %2",
+                                             skipped.length, skipped.join(", ")))
+        return root.takeFiles(urls.filter(u => root.usable(u)).map(u => ({ file: u, type: root.typeOf(u) })), x, y)
+    }
+
+    // Each { file, type, trim } to make, or { node } made, as dropped at (x, y);
+    // false when none is taken. An effect's file goes first, onto what is
+    // under (x, y) before the rest land there, and one that cannot land is
+    // left out, saying where it goes.
+    function takeFiles(files, x, y) {
+        const misses = files.filter(f => !f.node && root.effectFile(f.file)).map(f => root.effectFileMiss(f.file, x, y)).filter(why => why !== "")
+        if (misses.length > 0) Studio.AppNotifier.warning(i18np("%1 file was not added", "%1 files were not added", misses.length), misses.join("\n"))
+        const worn = files.filter(f => !f.node && root.effectFile(f.file) && root.effectFileMiss(f.file, x, y) === "")
+        files = media.readable(worn.concat(files.filter(f => f.node || !root.effectFile(f.file))))
+        if (files.length === 0) return false
+        // A drawing coming in as nodes takes a while: the drop is seen to land first.
+        if (files.some(f => !f.node && media.drawsNodes(f.file, f.type, root.drawingsAsImages))) Studio.BusyCursor.run(root, () => root.addFiles(files, x, y))
+        else root.addFiles(files, x, y)
+        root.afterDrop()
+        return true
+    }
+
+    onDropped: (drop) => {
+        // An effect's file goes onto a clip, or the drop is refused as the glow said.
+        let refused = drop.hasUrls ? root.effectFileRefusal(Array.from(drop.urls, String), drop.x, drop.y) !== "" : root.refusalFor(drop) !== ""
+        root.refusal = ""
+        root.carriesEffectFiles = false
+        if (refused) { drop.accepted = false; return }
+
+        // Files, from outside or off the Files panel and the bin.
+        if (drop.hasUrls) {
+            if (root.dropUrls(Studio.DroppedFiles.files(drop), drop.x, drop.y)) drop.accept()
+            else drop.accepted = false
+            return
+        }
+        if (drop.source && drop.source.payloadFiles?.length > 0) {
+            if (root.takeFiles(Array.from(drop.source.payloadFiles), drop.x, drop.y)) drop.accept()
+            else drop.accepted = false
+            return
+        }
+
+        if (drop.source && drop.source.payloadPreset) {
+            const preset = drop.source.payloadPreset
+            root.manager.clipboard.addEffectsOnto(root.presetOnto(drop.x, drop.y), Studio.UserPresets.fragments(preset.file), i18n("Add %1", preset.label))
+            drop.accept()
+            root.afterDrop()
+            return
+        }
+
+        const carried = drop.source?.payloadComponent ? Studio.JSDocParser.getNodeName(drop.source.payloadComponent.replace(/ /g, ""))
+                      : root.nameOf(drop.source?.payloadNode ?? drop.source?.payloadEffect ?? null)
+        root.manager.journal.beginGesture(carried ? i18nc("@action:undo %1 what was dropped", "Add %1", carried) : i18nc("@action:undo", "Add"))
+        if (drop.source && drop.source.payloadComponent) {
+            let node = manager.createNode(drop.source.payloadComponent, root.placed(drop.x), root.placed(drop.y))
+            Studio.NewShapeStyle.dress(manager, node)
+            if (node) root.nodeReady(node, drop.x, drop.y, 0, true)
+            if (node) Qt.callLater(root.sourcePrompt.promptFor, node, true)
+        } else if (drop.source && drop.source.payloadNode) {
+            root.nodeReady(drop.source.payloadNode, drop.x, drop.y, 0, false)
+        } else if (drop.source && drop.source.payloadEffect) {
+            // A clip's placement places the clip it lands on, as pasting it does.
+            let onto = root.presetOnto ? root.presetOnto(drop.x, drop.y) : null
+            if (!onto || !root.manager.clipboard.placeLike(onto, drop.source.payloadEffect)) {
+                // A copy, with its settings and keys, the original left where it is.
+                let node = root.manager.copyAlone(drop.source.payloadEffect)
+                if (node) root.nodeReady(node, drop.x, drop.y, 0, true)
+            }
+        }
+
+        root.manager.journal.endGesture()
+        drop.accept()
+        root.afterDrop()
+    }
+}

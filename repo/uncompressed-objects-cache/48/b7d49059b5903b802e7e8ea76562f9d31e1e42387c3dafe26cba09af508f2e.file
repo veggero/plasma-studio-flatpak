@@ -1,0 +1,76 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// What the view draws over the picture and under the handles: the "before"
+// of a comparison, what a mask leaves out, how the selection moves, the
+// sources a live scene hides, and a platform's safe zones - each where its
+// view option and the selection say.
+Item {
+    id: overlays
+
+    // The PlaybackView and its EditorHost, which say what is selected and where.
+    required property var view
+    required property var host
+    // Where the before/after divider is, across `beforeRect`.
+    property real split: 0.5
+    readonly property rect beforeRect: before.screenRect
+    // How the selection moves, whose diamonds MotionKeys puts over the handles.
+    readonly property alias motion: motion
+
+    anchors.fill: parent
+
+    BeforeImage {
+        id: before
+        manager: overlays.view.manager
+        node: overlays.host.groupNode
+        viewRect: overlays.view.viewRect
+        scopeXform: overlays.host.scopeXform
+        selection: overlays.view.comparedContext.beforeTop
+        editTarget: overlays.view.comparedContext.before
+        asShot: overlays.view.comparedContext.beforeAsShot
+        split: overlays.split
+        shown: overlays.view.comparing
+    }
+
+    MaskOverlay {
+        objectName: "maskOverlay"
+        manager: overlays.view.manager
+        node: overlays.host.groupNode
+        viewRect: overlays.view.viewRect
+        scopeXform: overlays.host.scopeXform
+        selection: overlays.view.selectionContext.maskTop
+        editTarget: overlays.view.selectionContext.mask
+        shown: overlays.view.active && overlays.view.overlayPrefs.maskOverlay
+    }
+
+    MotionOverlays {
+        id: motion
+        manager: overlays.view.manager
+        node: overlays.host.groupNode
+        viewRect: overlays.view.viewRect
+        scopeXform: overlays.host.scopeXform
+        selection: overlays.view.active && overlays.view.selectionContext.animated ? overlays.view.selectionContext.top : null
+        onionSkin: overlays.view.overlayPrefs.onionSkin
+        motionPath: overlays.view.overlayPrefs.motionPath
+        playing: overlays.view.playing
+        fps: overlays.view.documentFps > 0 ? overlays.view.documentFps : 30
+        onSeekRequested: (time) => overlays.view.seekTo(time)
+    }
+
+    HiddenSources {
+        objectName: "hiddenSources"
+        manager: overlays.view.manager
+        node: overlays.view.scenesNode
+        viewRect: overlays.view.viewRect
+        scopeXform: overlays.host.scopeXform
+        shown: overlays.view.active && overlays.view.overlayPrefs.showHiddenSources
+    }
+
+    SafeZonesOverlay {
+        page: overlays.view.pageScreenRect
+        node: overlays.view.safeArea
+        shown: overlays.view.overlayPrefs.safeZones
+    }
+}

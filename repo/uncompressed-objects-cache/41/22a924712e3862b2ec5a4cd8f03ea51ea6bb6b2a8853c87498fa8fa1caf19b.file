@@ -1,0 +1,218 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Scenes
+ * @description Switches between whole arrangements, live or on keyframes.
+ * @keywords switcher multicam
+ * @typedef {InheritElement} Scenes
+ * @category Video Elements
+ * @icon view-presentation
+ * @weight 85
+ * @param {list<Element2D>} targets - Scenes
+ * @param {indexcombobox<@sceneNames>} activeScene - Live scene
+ * @param {combobox<Cut,Fade,Slide,Stinger>} transition - Transition
+ * @param {number} transitionDuration - Transition length
+ * @param {Element2D} stinger - Stinger
+ * @param {bool} studioMode - Studio mode
+ * @internal {number} previewScene - Next scene
+ * @hide target
+ */
+import QtQuick
+import Studio
+
+InheritElement {
+    id: root
+    name: "Scenes"
+
+    property list<Item> targets
+
+    // Which scene is live, by position.
+    property int activeScene: 0
+
+    // How a switch made live crosses over, and for how long in ms. A stinger
+    // is a clip played over the switch, which cuts at its middle; it sets the length itself.
+    property string transition: "Fade"
+    property real transitionDuration: 300
+    property Item stinger: null
+
+    // With studio mode on, a scene is lined up as the next one first and
+    // taken live when ready.
+    property bool studioMode: false
+    property int previewScene: -1
+
+    // The scenes on air and next, held as items so that reordering the list
+    // moves the indices along instead of cutting to whatever lands there.
+    property Item liveScene: null
+    property Item nextScene: null
+    target: root.liveScene
+    onActiveSceneChanged: root.liveScene = root.targets[root.activeScene] ?? null
+    onPreviewSceneChanged: root.nextScene = root.targets[root.previewScene] ?? null
+    onTargetsChanged: {
+        const list = Array.from(root.targets)
+        if (list.includes(root.liveScene)) root.activeScene = list.indexOf(root.liveScene)
+        else root.liveScene = list[root.activeScene] ?? null
+        if (list.includes(root.nextScene)) root.previewScene = list.indexOf(root.nextScene)
+        else root.nextScene = list[root.previewScene] ?? null
+    }
+
+    // A scene put on air or lined up next turns its captures on; the ones a
+    // document loads with stay as they were.
+    property bool _ready: false
+    Component.onCompleted: root._ready = true
+    onLiveSceneChanged: if (root._ready) LiveInputs.startShownBy(root.liveScene)
+    onNextSceneChanged: if (root._ready) LiveInputs.startShownBy(root.nextScene)
+
+    readonly property var sceneNames: Array.from(root.targets)
+        .map((el, i) => (i + 1) + ": " + (el && el.name ? el.name : "empty"))
+
+    // The scene being crossed away from, while a transition runs, and how far it has got.
+    property Item outgoing: null
+    property real crossing: 1
+    readonly property bool transitioning: root.outgoing !== null && root.crossing < 1
+    // The picture: straight through to the live scene, so a cut costs no pass of its own.
+    renderSource: root.transitioning ? root : (root.target ? root.target.outputSource : root)
+
+    // Set by switchTo(): the next change of scene was made live and crosses over.
+    property bool _crossNext: false
+
+    // Makes `index` the live scene: with the transition when `animated`, as a cut otherwise.
+    function switchTo(index, animated) {
+        if (index < 0 || index >= root.targets.length || index === root.activeScene) return
+        root._crossNext = animated !== false && root.transition !== "Cut"
+        root.activeScene = index
+    }
+
+    // Studio mode's take: the next scene goes live, and the live one becomes next.
+    function take() {
+        if (root.previewScene < 0 || root.previewScene === root.activeScene) return
+        const was = root.activeScene
+        root.switchTo(root.previewScene, true)
+        root.previewScene = was
+    }
+
+    readonly property real stingerLength: root.stinger && root.stinger.duration > 0 ? root.stinger.duration : root.transitionDuration
+    readonly property real crossLength: root.transition === "Stinger" ? root.stingerLength : root.transitionDuration
+
+    NumberAnimation {
+        id: crossAnimation
+        target: root
+        property: "crossing"
+        from: 0
+        to: 1
+        duration: Math.max(1, root.crossLength)
+        onFinished: root.finishCrossing()
+    }
+
+    function finishCrossing() {
+        const done = root.outgoing
+        root.outgoing = null
+        root.crossing = 1
+        if (done && done !== root.target) done.playing = false
+        if (root.stinger) root.stinger.playing = false
+    }
+
+    // Element's own test with the choice folded in; the outgoing scene plays on while it fades.
+    function elementIsPlaying(el) {
+        if (!el || (el !== root.target && el !== root.outgoing && el !== root.stinger)) return false
+        if (el.duration === 0) return true
+        return timestamp >= el.t && (timestamp < el.t + el.duration
+                                     || timestamp >= root.t + root.duration)
+    }
+
+    // A cut is not a timestamp change, so the scenes are seeked and stopped here.
+    property Item _lastTarget: null
+    onTargetChanged: {
+        const previous = root._lastTarget
+        root._lastTarget = root.target
+        const crossing = root._crossNext && previous !== null && root.target !== null && root.crossLength > 0
+        root._crossNext = false
+        if (root.transitioning) root.finishCrossing()
+        for (let i = 0; i < root.targets.length; ++i) {
+            let el = root.targets[i]
+            if (el && el !== root.target && !(crossing && el === previous)) el.playing = false
+        }
+        if (!root.target) return
+        // Whole: what it shares with the scene before may hold that scene's time.
+        updateTimestampOf(root.target, true)
+        root.target.playing = root.playing
+        root.target.speed = root.speed
+        root.target.betweenFrames = root.betweenFrames
+        if (!crossing) return
+        root.outgoing = previous
+        if (root.transition === "Stinger" && root.stinger) {
+            root.stinger.timestamp = root.stinger.t
+            root.stinger.playing = true
+        }
+        crossAnimation.restart()
+    }
+
+    // How much of each scene is seen and heard: the stinger cuts at its middle.
+    function weightOf(el) {
+        if (!root.transitioning) return el === root.target ? 1 : 0
+        const p = root.transition === "Stinger" ? (root.crossing >= 0.5 ? 1 : 0) : root.crossing
+        return el === root.target ? p : el === root.outgoing ? 1 - p : 0
+    }
+
+    Repeater {
+        model: root.targets
+
+        TextureHelper {
+            required property var modelData
+            rootItem: root
+            targetItem: modelData
+            // Parentage and the sound gate only; the crossing draws through its own two.
+            live: false
+
+            // Read by MiniAudioNode off this object as off a real element.
+            readonly property real volume: root.weightOf(modelData)
+            function mapTimeToElement(time, el) { return time }
+            function mapTimeFromElement(time, el) { return time }
+
+            property MiniAudioNode node: MiniAudioNode {
+                effectName: "scenegate"
+                targets: modelData && modelData.audioPart ? [modelData.audioPart] : []
+            }
+        }
+    }
+
+    // Textures for the blend, not pictures of their own.
+    TextureHelper {
+        id: outgoingSource
+        rootItem: root
+        targetItem: root.outgoing
+        visible: false
+    }
+
+    TextureHelper {
+        id: incomingSource
+        rootItem: root
+        targetItem: root.transitioning ? root.target : null
+        visible: false
+    }
+
+    TransitionBlend {
+        rootItem: root
+        visible: root.transitioning
+        from: root.outgoing
+        to: root.target
+        fromTex: outgoingSource
+        toTex: incomingSource
+        mode: root.transition === "Slide" ? 2 : 0
+        direction: 1
+        progress: root.transition === "Stinger" ? (root.crossing >= 0.5 ? 1 : 0) : root.crossing
+    }
+
+    // The stinger over the switch, drawn in the scene's box.
+    TextureHelper {
+        rootItem: root
+        targetItem: root.transitioning && root.transition === "Stinger" ? root.stinger : null
+        visible: targetItem !== null
+        z: 1
+    }
+
+    audioPart: MiniAudioNode {
+        effectName: "audiomixer"
+        targets: Array.from(root.children).filter(h => h.node !== undefined).map(h => h.node)
+    }
+}

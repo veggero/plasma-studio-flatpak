@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name RGB Curves
+ * @description Reshapes each color channel with its own curve, and the brightness with a luma curve.
+ * @keywords curve tone channels
+ * @typedef {Effect} RGBCurves
+ * @category Color Grading
+ * @icon adjustcurves
+ * @weight 90
+ * @param {pointcurve<input,output,0,1,Red,Green,Blue,Luma>} curves - Curves
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Effect {
+    id: root
+    perPixel: true
+
+    property string curves: "0,0, 1,1 | 0,0, 1,1 | 0,0, 1,1 | 0,0, 1,1"
+
+    Studio.CurveLut {
+        id: curveLut
+        channels: Studio.CurveMath.parseChannels(root.curves, 4)
+    }
+
+    property variant lut: curveLut
+    readonly property real lutSize: curveLut.size
+    // The luma curve moves brightness alone, after the channels; skipped while straight.
+    readonly property bool lumaUsed: curveLut.straight[3] === false
+
+    fragmentShader: "qrc:/shaders/rgbcurves.frag.qsb"
+}

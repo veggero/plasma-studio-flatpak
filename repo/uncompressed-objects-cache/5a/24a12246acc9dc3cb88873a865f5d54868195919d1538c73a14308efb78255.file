@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The plate behind a row of a panel's list, drawn as Breeze draws a compact
+// ItemDelegate's (verticalPadding smallSpacing): rounded, inset from the row's
+// edges so neighbouring highlights keep a gap, solid highlight when selected,
+// a light tint with an outline under the pointer or the keyboard. Put it in
+// the row, filling it, and lay the content out `contentInset` in from the
+// row's sides; a row is best at least a line and `smallSpacing * 2` tall.
+Rectangle {
+    id: plate
+
+    property bool selected: false
+    property bool hovered: false
+    // The keyboard is on this row: an outline, inside the fill when selected.
+    property bool focused: false
+    // Selection as a light tint rather than the solid highlight, for rows whose
+    // content keeps its own colours (thumbnails, kind icons, badges).
+    property bool tinted: false
+    // A drop landing into the row.
+    property bool dropTarget: false
+
+    readonly property real horizontalInset: Kirigami.Units.smallSpacing
+    readonly property real verticalInset: Math.ceil(Kirigami.Units.smallSpacing / 2)
+    // Where the row's content begins, from the row's edge.
+    readonly property real contentInset: Kirigami.Units.smallSpacing * 2
+    // The ink for text on the plate.
+    readonly property color textColor: plate.selected && !plate.tinted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+
+    anchors.fill: parent
+    anchors.leftMargin: plate.horizontalInset
+    anchors.rightMargin: plate.horizontalInset
+    anchors.topMargin: plate.verticalInset
+    anchors.bottomMargin: plate.verticalInset
+    radius: Kirigami.Units.cornerRadius
+
+    readonly property bool lit: plate.hovered || (plate.focused && !plate.selected)
+    color: plate.selected ? (plate.tinted ? Qt.alpha(Kirigami.Theme.highlightColor, 0.25) : Kirigami.Theme.highlightColor)
+         : plate.lit ? Qt.alpha(Kirigami.Theme.hoverColor, plate.tinted ? 0.08 : 0.3) : "transparent"
+    Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+    border.width: plate.dropTarget ? 2 : 1
+    border.color: plate.dropTarget || (plate.selected && !plate.tinted) ? Kirigami.Theme.highlightColor
+                : plate.focused && !plate.selected ? Kirigami.Theme.focusColor
+                : plate.lit && !plate.tinted ? Kirigami.Theme.hoverColor : "transparent"
+
+    // On a picked row the outline would be the fill's colour: the keyboard's mark goes inside it.
+    Studio.FocusFrame {
+        anchors.margins: plate.tinted ? 0 : 1
+        radius: plate.radius - (plate.tinted ? 0 : 1)
+        color: plate.tinted ? "transparent" : Qt.alpha(Kirigami.Theme.highlightedTextColor, 0.75)
+        shown: plate.focused && plate.selected
+    }
+}

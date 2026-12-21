@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a rule or behavior is aimed at: one chip, or a list of them with a ×
+// each and a + at the end - "Page edges, Paddle" - the elements of the page
+// and its edges to choose from.
+Flow {
+    id: root
+
+    required property var choices
+    // A name, or a list of names.
+    property var value
+    // Several targets, not one.
+    property bool multiple: false
+    property string emptyText: i18n("No other elements on this page")
+    signal edited(var value)
+
+    // A list from C++ is a sequence, not an array: Array.from reads either.
+    readonly property var names: root.multiple ? (typeof root.value === "object" && root.value !== null ? Array.from(root.value) : root.value ? [root.value] : []) : [root.value ?? ""]
+
+    spacing: Math.round(Kirigami.Units.smallSpacing * 1.25)
+
+    function pick(at, entry) {
+        const next = root.names.slice()
+        const chosen = entry.node ?? entry.name
+        if (at >= next.length) next.push(chosen)
+        else next[at] = chosen
+        root.edited(root.multiple ? next : chosen)
+    }
+
+    Repeater {
+        model: root.names
+        delegate: RefChip {
+            id: chip
+            required property int index
+            required property string modelData
+            value: modelData
+            choices: root.choices
+            kind: "targets"
+            iconName: { const n = root.choices.named(modelData); return n ? Studio.NodeStyle.icon(n) : "" }
+            placeholder: i18n("Choose…")
+            removable: root.multiple
+            emptyText: root.emptyText
+            onAboutToOpen: entries = root.choices.choices("targets")
+            onPicked: (entry) => root.pick(index, entry)
+            onRemoved: root.edited(root.names.filter((n, i) => i !== index))
+        }
+    }
+
+    RefChip {
+        visible: root.multiple
+        placeholder: "+"
+        arrow: false
+        emptyText: root.emptyText
+        Accessible.name: i18n("Add a target")
+        onAboutToOpen: entries = root.choices.choices("targets").filter(e => !root.names.includes(e.node ? e.node.name : e.name))
+        onPicked: (entry) => root.pick(root.names.length, entry)
+    }
+}

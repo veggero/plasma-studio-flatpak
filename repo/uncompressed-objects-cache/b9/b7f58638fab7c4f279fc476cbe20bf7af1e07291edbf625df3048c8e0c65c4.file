@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Stream serviceChoice
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Where the stream goes: a service, and for one hosted by somebody - an
+// Owncast or PeerTube instance, any other RTMP or SRT server - its address.
+OutputSetting {
+    id: root
+
+    readonly property var services: Studio.ExportFormats.services
+    readonly property var current: root.services.find(s => s.key === root.node?.service) ?? root.services[0]
+    readonly property string server: root.node ? root.node.server : ""
+
+    Studio.OutputPanelCombo {
+        iconName: root.current.icon
+        richText: root.current.label + (root.current.needsServer && root.server !== ""
+            ? " <font color=\"" + Kirigami.Theme.disabledTextColor + "\">· " + root.server.replace(/^\w+:\/\//, "") + "</font>" : "")
+
+        panel: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+
+            Repeater {
+                model: root.services
+                delegate: RadioDelegate {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    icon.name: modelData.icon
+                    text: modelData.label
+                    checked: modelData.key === root.current.key
+                    onClicked: root.writeValues({ service: modelData.key }, i18n("Stream to %1", modelData.label))
+                }
+            }
+            Label {
+                visible: root.current.needsServer
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                text: root.current.key === "custom" ? i18n("Server address") : i18n("Instance")
+            }
+            TextField {
+                visible: root.current.needsServer
+                Layout.fillWidth: true
+                text: root.server
+                placeholderText: root.current.key === "custom" ? "rtmp://live.example.org/app" : "tube.example.org"
+                onEditingFinished: root.writeValues({ server: text.trim() }, i18n("Change the Stream Server"))
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+                text: root.current.key === "custom" ? i18n("An rtmp://, rtmps:// or srt:// address")
+                    : root.current.needsServer ? i18n("The instance's web address")
+                    : i18n("Only the stream key is needed")
+            }
+        }
+    }
+}

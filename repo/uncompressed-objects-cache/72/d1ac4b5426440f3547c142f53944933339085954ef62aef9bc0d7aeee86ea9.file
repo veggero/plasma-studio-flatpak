@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Live Input
+ * @description Base for nodes that read a device of this computer as it happens.
+ * @typedef {Element2D} LiveInput
+ * @param {togglebutton<Turn on,Turn off>} active - Device
+ */
+import Studio
+
+// A capture opens its device only while `active`, which is never saved: a
+// document loads with it off, and adding the node, showing its scene or
+// going live with it turns it on (Studio.LiveInputs). In a sandbox a test
+// signal stands in for the device.
+Element2D {
+    property bool active: false
+    readonly property bool sandboxed: LiveInputs.sandboxed
+}

@@ -1,0 +1,75 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Histogram
+ * @description How many pixels sit at each brightness.
+ * @keywords levels brightness scope
+ * @typedef {Scope} Histogram
+ * @category Scopes
+ * @icon office-chart-bar
+ * @weight 100
+ * @param {slider<0.25,8>} traceScale - Gain
+ * @param {bool} showLuma - Show luma
+ * @output {number} shadowClipping - Shadow clipping
+ * @output {number} highlightClipping - Highlight clipping
+ */
+import QtQuick
+import QtQuick as QQ
+import Studio
+
+Scope {
+    id: root
+
+    // How tall the curves are drawn, as a multiple of the default.
+    property real traceScale: 1
+
+    property bool showLuma: true
+
+    binner.mode: ScopeBinner.Histogram
+    binner.channels: [0, 1, 2, 3]
+    graticule.kind: ScopeGraticule.Values
+
+    Scope.Plot {
+        id: plot
+        fragmentShader: "qrc:/shaders/scope_histogram.frag.qsb"
+        property real gain: root.traceScale * root.binner.binWidth
+        property real showLuma: root.showLuma ? 1 : 0
+        property real channelCount: root.binner.binHeight
+    }
+
+    // Shares of the frame in the darkest and the brightest bin of whichever
+    // channel has most there, 0..1: what clips at either end.
+    readonly property real shadowClipping: clipping.shadows
+    readonly property real highlightClipping: clipping.highlights
+
+    // Read back once the bins hold a new frame, a burst of frames read once.
+    ScopeClipping {
+        id: clipping
+        source: clipReadout
+    }
+    Connections {
+        target: root.binner
+        function onBinned() { if (!clipSettle.running) clipSettle.start() }
+    }
+    QQ.Timer {
+        id: clipSettle
+        interval: 150
+        onTriggered: clipping.read()
+    }
+    QQ.Rectangle {
+        id: clipReadout
+        parent: root.internals
+        width: 2
+        height: 1
+        color: "black"
+        visible: false
+        ShaderEffect {
+            anchors.fill: parent
+            fragmentShader: "qrc:/shaders/scope_clipping.frag.qsb"
+            property var source: root.bins
+            property real channelCount: root.binner.binHeight
+            property real bins: root.binner.binWidth
+        }
+    }
+}

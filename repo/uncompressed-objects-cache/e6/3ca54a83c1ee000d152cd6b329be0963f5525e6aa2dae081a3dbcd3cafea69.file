@@ -1,0 +1,16 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// The short vertical rule between groups of a canvas chip's buttons.
+Rectangle {
+    implicitWidth: 1
+    implicitHeight: 18
+    Layout.leftMargin: 3
+    Layout.rightMargin: 3
+    Layout.alignment: Qt.AlignVCenter
+    color: Qt.alpha(Kirigami.Theme.textColor, 0.16)
+}

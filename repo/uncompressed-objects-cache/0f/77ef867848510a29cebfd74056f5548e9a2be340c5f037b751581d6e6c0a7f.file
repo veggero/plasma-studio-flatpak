@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// The keyframes of one settings row - one property, or the two or three a
+// row edits together - read against the node's playhead, and the edits the
+// row's diamond and key navigator make. Every edit is one undo step, on the
+// node and on each peer, as far into each one's clip as the playhead is into
+// the one it is on.
+QtObject {
+    id: root
+
+    required property var node
+    required property var manager
+    required property var keys
+    // Other nodes edited together with node.
+    property var peers: []
+    readonly property var nodes: [root.node, ...root.peers].filter(n => !!n)
+    // The one of the nodes the playhead is on, whose keys the row reads, and as far into whose
+    // clip the others are keyed (NodeManager::alignedTime); the node when it is on none.
+    readonly property var current: root.manager.connections.count >= 0 && root.nodes.find(n => root.playsThrough(n)) || root.node
+
+    readonly property var animations: {
+        if (!root.current || !root.current.animations) return []
+        let found = []
+        for (const a of root.current.animations) if (a && root.keys.includes(a.propertyName)) found.push(a)
+        return found
+    }
+    readonly property bool animated: root.animations.length > 0
+    readonly property real time: root.current ? root.current.timestamp : 0
+    // Whether the playhead is on what one of the nodes is part of, at every level up to the page. Off
+    // its clip a node's time is the last it was shown at, so a key "at the playhead" would land there
+    // instead. A node no group holds is on show itself.
+    readonly property bool onShow: root.manager.connections.count >= 0 && root.playsThrough(root.current)
+    function playsThrough(node) {
+        let n = node
+        for (let depth = 0; n && depth < 16; ++depth) {
+            const holder = root.manager.containerOf(n)
+            if (!holder || holder.elementIsPlaying === undefined || holder.targets === undefined) return true
+            let top = null
+            for (let i = 0; i < holder.targets.length && !top; ++i)
+                if (Studio.SourceChain.contains(holder.targets[i], n)) top = holder.targets[i]
+            if (top && !holder.elementIsPlaying(top)) return false
+            n = holder
+        }
+        return true
+    }
+    // `t` on the node's own clock as `group` - the one the timeline and the Keyframes panel show -
+    // has it: up the chain the node is in and the groups holding it, as the Keyframes panel maps
+    // its keys. NaN when the node is not inside `group`.
+    function groupTimeOf(t, group) {
+        let n = root.current
+        for (let depth = 0; n && n !== group && depth < 16; ++depth) {
+            const holder = root.manager.containerOf(n)
+            if (!holder || holder.targets === undefined) return NaN
+            let top = null
+            for (let i = 0; i < holder.targets.length && !top; ++i)
+                if (Studio.SourceChain.contains(holder.targets[i], n)) top = holder.targets[i]
+            if (!top) return NaN
+            const chain = [holder, ...Studio.SourceChain.from(top, n)]
+            for (let i = chain.length - 1; i >= 0; --i) {
+                const below = i + 1 < chain.length ? chain[i + 1] : n
+                if (chain[i].mapTimeFromElement !== undefined) t = Number(chain[i].mapTimeFromElement(t, below))
+            }
+            n = holder
+        }
+        return n === group ? t : NaN
+    }
+
+    // The repeat of looping keys the playhead is in, 0 on the keys themselves.
+    readonly property int repeat: root.animations.length ? root.animations[0].repeat : 0
+    readonly property real start: root.current ? root.current.t : 0
+    // Half a frame either side of the playhead counts as on it.
+    readonly property real tolerance: root.manager ? root.manager.keyTolerance() : 1
+    // Every key of the row, in time order, keys of different properties at one time counted once.
+    readonly property var times: {
+        let out = []
+        for (const a of root.animations)
+            for (const k of a.keyframes) if (!out.some(t => Math.abs(t - k.t) <= root.tolerance)) out.push(k.t)
+        return out.sort((a, b) => a - b)
+    }
+    readonly property int here: root.times.findIndex(t => Math.abs(t - root.time) <= root.tolerance)
+    readonly property bool keyHere: root.here >= 0
+    // The last key at or before the playhead, -1 before the first.
+    readonly property int before: {
+        let found = -1
+        for (let i = 0; i < root.times.length; ++i) if (root.times[i] <= root.time + root.tolerance) found = i
+        return found
+    }
+
+    // The stretch the playhead is in is eased by the key it leaves, the last
+    // stretch by the key before the last; before the first key and past the
+    // last there is no stretch, so -1.
+    function ownerIn(keyframes, at) {
+        let owner = -1, time = at === undefined ? root.time : at
+        for (let i = 0; i + 1 < keyframes.length; ++i)
+            if (keyframes[i].t <= time + root.tolerance && time <= keyframes[i + 1].t + root.tolerance) owner = i
+        return owner
+    }
+    readonly property var lead: root.animations.length ? root.animations[0] : null
+    readonly property int easingOwner: root.lead ? root.ownerIn(root.lead.keyframes) : -1
+    readonly property int easing: root.easingOwner >= 0 ? root.lead.keyframes[root.easingOwner].e : Easing.Linear
+
+    // The playhead to `t` on the node's clock: the document's, carried up to it, so the timeline and
+    // the timecode go there with the preview; only the node's own for one not in the document shown.
+    function seek(t) {
+        if (!root.current) return
+        const top = root.manager.activeNode
+        const at = top ? root.groupTimeOf(t, top) : NaN
+        if (isFinite(at)) top.timestamp = at
+        else root.current.timestamp = t
+    }
+    function seekPrevious() { let t = root.times.filter(t => t < root.time - root.tolerance).pop(); if (t !== undefined) root.seek(t) }
+    function seekNext() { let t = root.times.find(t => t > root.time + root.tolerance); if (t !== undefined) root.seek(t) }
+
+    function addKey() { if (root.onShow) root.manager.addKeys(root.nodes, root.keys) }
+    // A property's last key takes its animation with it, leaving the value it held.
+    function removeKey() { if (root.onShow) root.manager.removeKeys(root.nodes, root.keys) }
+    function stopAnimating() { root.manager.stopAnimating(root.nodes, root.keys) }
+    readonly property bool canRestore: stopped.restorable
+    readonly property Studio.StoppedKeys stopped: Studio.StoppedKeys {
+        manager: root.manager
+        node: root.current
+        keys: root.keys
+    }
+    function restoreKeys() { root.manager.restoreKeys(root.nodes, root.keys) }
+    // The same easing on every property of the row, for the stretch the playhead is in.
+    function setEasing(e) { root.manager.setKeysEasing(root.nodes, root.keys, e) }
+}

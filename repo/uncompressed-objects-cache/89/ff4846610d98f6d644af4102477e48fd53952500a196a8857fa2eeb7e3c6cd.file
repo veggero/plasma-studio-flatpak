@@ -1,0 +1,205 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A value that comes from another node, in the sidebar: a chip naming the
+// node and its family ("Swoosh path · Vector"). Clicking it selects that node;
+// its menu breaks the link. With nothing linked, the chip is a dashed field
+// whose menu lists the nodes that could be.
+SettingRow {
+    id: root
+
+    readonly property var linked: root.sourceValue ?? null
+    // What the chip names: a placement only says where something sits, so
+    // it is named by the element it places; a Join, which puts a clip's
+    // picture and sound back together, by the clip whose picture it shows
+    // (walked past, its target is the sound). `all`: through effects too.
+    function behind(node, all, depth) {
+        if (!node || !root.manager || (depth ?? 0) > 16) return node
+        const kind = Studio.JSDocParser.getComponentName(node)
+        if (kind === "Join") return (node.picture || node.target) ? root.behind(node.picture || node.target, true, (depth ?? 0) + 1) : node
+        if (!all && !Studio.JSDocParser.isPlacementType(kind)) return node
+        const element = root.manager.elementBehind(node) || node
+        const chain = root.manager.chainFrom(node)
+        for (let i = chain.length - 1; i >= 0 && chain[i] !== element; --i)
+            if (Studio.JSDocParser.getComponentName(chain[i]) === "Join") return root.behind(chain[i], true, (depth ?? 0) + 1)
+        return element
+    }
+    readonly property var named: root.behind(root.linked)
+    // With nothing linked, what the node has in its place, when it says ("From Canvas"), else "None".
+    // It may give shorter forms after it, longest first, for a narrow row.
+    readonly property var unlinkedForms: {
+        const said = root.sourceItem?.settingUnlinked?.[root.propKey]
+        const forms = (Array.isArray(said) ? said : [said]).filter(f => !!f)
+        return forms.length > 0 ? forms : [i18nc("@info no node linked here", "None")]
+    }
+
+    // Several nodes picked that read different ones: the chip names them all,
+    // by the elements they come down to (two Blurs read as their Circle and
+    // Text), and picks them all.
+    readonly property var allLinked: root.mixed ? [...new Set(root.nodes.filter(n => !!n).map(n => n[root.propKey]).filter(l => !!l))] : []
+    readonly property bool several: root.allLinked.length > 1
+    readonly property string names: root.allLinked.map(n => Studio.NodeStyle.nameOf(root.behind(n, true))).join(", ")
+
+    function select() {
+        if (root.manager && root.several) root.manager.selectNodes(root.allLinked)
+        else if (root.manager && root.linked) root.manager.selectedNode = root.linked
+    }
+    function breakLink() {
+        if (!root.manager) return
+        root.manager.journal.beginGesture(i18n("Break Link"))
+        for (const node of root.nodes) if (node) root.manager.disconnect(node, root.propKey, 0)
+        root.manager.journal.endGesture()
+    }
+
+    Rectangle {
+        id: chip
+        objectName: "linkChip"
+        Layout.fillWidth: true
+        implicitHeight: Studio.SettingStyle.fieldHeight
+        implicitWidth: Kirigami.Units.gridUnit * 5
+        radius: Studio.SettingStyle.fieldRadius
+        color: !root.linked ? "transparent"
+             : hover.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.24) : Qt.alpha(Kirigami.Theme.highlightColor, 0.16)
+        border.width: root.linked ? 1 : 0
+        border.color: Qt.alpha(Kirigami.Theme.highlightColor, hover.hovered || chip.activeFocus ? 0.9 : 0.5)
+        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: root.visibleName
+        Accessible.onPressAction: root.linked ? root.select() : menuLoader.load().popup(chip, 0, chip.height)
+        Keys.onShortcutOverride: (event) => event.accepted = event.modifiers === Qt.NoModifier
+                                                             && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key)
+        Keys.onSpacePressed: menuLoader.load().popup(chip, 0, chip.height)
+        Keys.onEnterPressed: root.linked ? root.select() : menuLoader.load().popup(chip, 0, chip.height)
+        Keys.onReturnPressed: root.linked ? root.select() : menuLoader.load().popup(chip, 0, chip.height)
+        Keys.onMenuPressed: menuLoader.load().popup(chip, 0, chip.height)
+
+        // Dashed while empty, as somewhere a link can go.
+        Studio.DashedFrame {
+            visible: !root.linked
+            anchors.fill: parent
+            radius: parent.radius
+            fillColor: hover.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : "transparent"
+            strokeColor: hover.hovered ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, 0.28)
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Kirigami.Units.smallSpacing * 2
+            anchors.rightMargin: Kirigami.Units.smallSpacing * 2
+            spacing: Kirigami.Units.smallSpacing * 1.5
+
+            Kirigami.Icon {
+                source: root.named ? Studio.NodeStyle.icon(root.named) : "link"
+                color: root.linked ? Kirigami.Theme.highlightColor : Studio.SettingStyle.muted(Kirigami.Theme)
+                isMask: true
+                Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.8)
+                Layout.preferredHeight: Layout.preferredWidth
+            }
+            Label {
+                id: chipText
+                Layout.fillWidth: true
+                text: root.several ? root.names : root.named ? Studio.NodeStyle.nameOf(root.named) : chipText.unlinkedShown
+                font: Studio.SettingStyle.font
+                color: root.linked ? Kirigami.Theme.textColor : Studio.SettingStyle.muted(Kirigami.Theme)
+                elide: Text.ElideRight
+
+                // The first unlinked form that fits, the shortest elided if none does.
+                readonly property string unlinkedShown: {
+                    for (let i = 0; i < unlinkedMeasured.count; ++i)
+                        if (unlinkedMeasured.itemAt(i) && unlinkedMeasured.itemAt(i).implicitWidth <= chipText.width) return root.unlinkedForms[i]
+                    return root.unlinkedForms[root.unlinkedForms.length - 1]
+                }
+                Repeater {
+                    id: unlinkedMeasured
+                    model: root.unlinkedForms
+                    Text { visible: false; text: modelData; font: chipText.font }
+                }
+            }
+            Label {
+                visible: !!root.linked && !root.several
+                text: root.named ? Studio.NodeFacts.familyOf(root.named) : ""
+                font: Studio.SettingStyle.smallFont
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+            }
+            Kirigami.Icon {
+                visible: !root.linked
+                source: "arrow-down"
+                isMask: true
+                Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                Layout.preferredHeight: Layout.preferredWidth
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+            }
+        }
+
+        HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+        TapHandler { onTapped: root.linked ? root.select() : menuLoader.load().popup(chip, 0, chip.height) }
+        TapHandler { acceptedButtons: Qt.RightButton; onTapped: menuLoader.load().popup() }
+
+        ToolTip.text: root.several ? i18n("From %1. Click to select them.", root.names)
+                    : root.linked ? i18n("From %1. Click to select it.", (root.named || root.linked).name) : i18n("Link %1 to a node", root.visibleName)
+        ToolTip.visible: hover.hovered && !(menuLoader.item && menuLoader.item.visible)
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    Studio.MenuLoader {
+        id: menuLoader
+        // Not laid out among the row's fields: the menu opens at the anchor it is given.
+        visible: false
+        sourceComponent: Menu {
+            id: menu
+            // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+            Component.onCompleted: contentItem.keyNavigationEnabled = false
+            MenuItem {
+                visible: !!root.linked
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: root.several ? i18n("Select %1", Studio.NodeStyle.menuText(root.names)) : root.linked ? i18n("Select %1", Studio.NodeStyle.menuText(root.linked.name)) : ""
+                icon.name: "edit-select"
+                onTriggered: root.select()
+            }
+            MenuItem {
+                visible: !!root.linked
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18n("Break Link")
+                icon.name: "remove-link"
+                onTriggered: root.breakLink()
+            }
+            MenuSeparator { visible: !!root.linked && candidates.count > 0 }
+            MenuItem {
+                enabled: false
+                text: root.linked ? i18n("Link Instead To") : i18n("Link To")
+                visible: candidates.count > 0
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+            }
+
+            // Every node this port would take, itself and what already feeds it excluded.
+            Instantiator {
+                id: candidates
+                model: menu.visible && root.manager ? root.manager.nodes : null
+                delegate: MenuItem {
+                    required property var sourceItem
+                    readonly property bool fits: sourceItem !== root.sourceItem && sourceItem !== root.linked
+                        && root.manager.canConnect(sourceItem, root.sourceItem, root.propKey)
+                        && !Studio.JSDocParser.isPinned(sourceItem)
+                    visible: fits
+                    height: fits ? implicitHeight : 0
+                    text: sourceItem ? Studio.NodeStyle.menuText(sourceItem.name) : ""
+                    icon.name: Studio.NodeStyle.icon(sourceItem)
+                    onTriggered: root.manager.connect(sourceItem, root.sourceItem, root.propKey, 0)
+                }
+                onObjectAdded: (index, object) => menu.addItem(object)
+                onObjectRemoved: (index, object) => menu.removeItem(object)
+            }
+        }
+    }
+}

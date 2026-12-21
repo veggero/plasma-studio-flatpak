@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Flip
+ * @description Mirrors the picture horizontally or vertically.
+ * @keywords mirror horizontal vertical
+ * @typedef {Effect} Flip
+ * @category Position and Geometry
+ * @icon object-flip-horizontal
+ * @weight 55
+ * @param {bool} horizontal - Horizontal
+ * @param {bool} vertical - Vertical
+ */
+import QtQuick
+import Studio
+
+Effect {
+    property bool horizontal: false
+    property bool vertical: false
+
+    sourcePadding: (horizontal || vertical) ? Math.max(width, height) : 0
+
+    // A shape's outline mirrored with its picture, across the box both share.
+    path: !target || !target.path ? "" : bypassed || !(horizontal || vertical) ? target.path
+        : SvgHelper.transformPath4x4(target.path, Qt.matrix4x4(horizontal ? -1 : 1, 0, 0, horizontal ? 2 * x + width : 0,
+                                                                      0, vertical ? -1 : 1, 0, vertical ? 2 * y + height : 0,
+                                                                      0, 0, 1, 0,
+                                                                      0, 0, 0, 1))
+    fragmentShader: "qrc:/shaders/flip.frag.qsb"
+}

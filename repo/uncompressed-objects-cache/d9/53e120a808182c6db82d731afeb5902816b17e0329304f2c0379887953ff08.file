@@ -1,0 +1,80 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// A dashed field that takes a video, a photo or a sound and starts a
+// document around it, or a project and opens it. Clicking it opens the same
+// choice as a file dialog.
+AbstractButton {
+    id: root
+
+    // Set while a file is dragged anywhere over the page this sits on.
+    property bool pageDrag: false
+    signal filesDropped(list<url> files)
+
+    readonly property bool dragging: drop.containsDrag || root.pageDrag
+    readonly property color dashColor: root.dragging || root.visualFocus ? Kirigami.Theme.highlightColor
+        : Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, root.hovered ? 0.4 : 0.28)
+
+    implicitHeight: 64
+    hoverEnabled: true
+    focusPolicy: Qt.StrongFocus
+    Accessible.name: i18n("Drop a file to start")
+
+    background: Item {
+        Rectangle {
+            anchors.fill: parent
+            radius: 10
+            color: Kirigami.Theme.highlightColor
+            opacity: root.dragging ? 0.14 : root.hovered ? 0.04 : 0
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+        Studio.DashedFrame {
+            width: root.width
+            height: root.height
+            strokeColor: root.dashColor
+            strokeWidth: root.dragging ? 2 : 1.5
+            dashPattern: [3, 2]
+            inset: 0.75
+            radius: 10
+        }
+    }
+
+    contentItem: RowLayout {
+        spacing: 10
+        scale: root.dragging ? 1.03 : 1
+        Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+
+        Item { Layout.fillWidth: true }
+        Kirigami.Icon {
+            source: "document-import"
+            Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+            Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+            color: root.dragging ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+        }
+        Label {
+            Layout.maximumWidth: root.width - Kirigami.Units.gridUnit * 5
+            elide: Text.ElideRight
+            color: root.dragging ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
+            text: root.dragging ? i18n("Release to start") : i18n("Drop a file to start")
+        }
+        Item { Layout.fillWidth: true }
+    }
+
+    DropArea {
+        id: drop
+        anchors.fill: parent
+        keys: ["text/uri-list"]
+        onDropped: (event) => {
+            if (!event.hasUrls || event.urls.length === 0) return
+            event.accept(Qt.CopyAction)
+            root.filesDropped(Studio.DroppedFiles.files(event))
+        }
+    }
+}

@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// The measures and tints every settings row shares, so a field, a label, a
+// colour swatch and a link chip line up whichever widget draws them.
+QtObject {
+    id: root
+
+    // A value field's height, and the gaps of the grid rows sit in.
+    readonly property int fieldHeight: Math.round(Kirigami.Units.gridUnit * 1.45)
+    readonly property int labelWidth: Math.round(Kirigami.Units.gridUnit * 5.45)
+    readonly property int keyColumnWidth: Math.round(Kirigami.Units.gridUnit)
+    readonly property int formulaColumnWidth: Math.round(Kirigami.Units.gridUnit * 0.95)
+    readonly property int columnGap: Kirigami.Units.smallSpacing * 2
+    readonly property int rowGap: Math.round(Kirigami.Units.smallSpacing * 1.5)
+    readonly property int fieldRadius: Kirigami.Units.cornerRadius - 1
+
+    // The panel's text a notch under the default, as labels and values are dense.
+    readonly property font font: Qt.font({ family: Kirigami.Theme.defaultFont.family,
+                                           pointSize: Kirigami.Theme.defaultFont.pointSize * 0.94 })
+    readonly property font smallFont: Qt.font({ family: Kirigami.Theme.defaultFont.family,
+                                                pointSize: Kirigami.Theme.defaultFont.pointSize * 0.86 })
+    // A compact row of joined buttons a size under the body text, as a small
+    // button's label is - not the caption size.
+    readonly property font compactButtonFont: Qt.font({ family: Kirigami.Theme.defaultFont.family,
+                                                        pointSize: Kirigami.Theme.defaultFont.pointSize * 0.92 })
+    // Monospaced text, in the installed face "monospace" names. Qt looks a
+    // generic name up by checking every installed family against every other,
+    // seconds at startup with thousands of fonts; fontconfig names it at once.
+    readonly property string monoFamily: Studio.SvgHelper.drawnFamily("monospace")
+    readonly property font monoFont: Qt.font({ family: root.monoFamily, pointSize: Kirigami.Theme.defaultFont.pointSize * 0.88 })
+
+    // Mixed from whatever colour set the reader sits in. Muted text keeps
+    // 4.5:1 against its background in Breeze Light and Dark alike.
+    function muted(theme) { return Kirigami.ColorUtils.linearInterpolation(theme.backgroundColor, theme.textColor, 0.65) }
+    function faint(theme) { return Kirigami.ColorUtils.linearInterpolation(theme.backgroundColor, theme.textColor, 0.38) }
+    function border(theme) { return Qt.alpha(theme.textColor, 0.16) }
+    function separator(theme) { return Qt.alpha(theme.textColor, 0.1) }
+    function fill(theme) { return Qt.alpha(theme.highlightColor, 0.24) }
+    // A histogram's clipping: a cold blue for crushed blacks, the negative red for blown whites.
+    function shadowClipColor(theme) { return Kirigami.ColorUtils.linearInterpolation(root.muted(theme), "#4a6fd8", 0.6) }
+    function highlightClipColor(theme) { return Kirigami.ColorUtils.linearInterpolation(root.muted(theme), theme.negativeTextColor, 0.8) }
+
+    // An animated value, as the keyframe diamond marks it.
+    readonly property color keyColor: Kirigami.Theme.neutralTextColor
+    function keyFill() { return Qt.alpha(root.keyColor, 0.2) }
+    function keyBorder() { return Qt.alpha(root.keyColor, 0.55) }
+
+    // The three axes of a 3D vector, as the gizmo draws them.
+    readonly property var axisColors: ["#e74c3c", "#2ecc71", "#3daee9"]
+}

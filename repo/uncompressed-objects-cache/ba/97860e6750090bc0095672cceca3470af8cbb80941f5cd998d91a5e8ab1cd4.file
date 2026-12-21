@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Stripes
+ * @description Parallel bands in two colors, at any angle.
+ * @keywords bars lines pattern
+ * @typedef {TexturePattern} Stripes
+ * @category Multimedia
+ * @icon distribute-horizontal-equal
+ * @weight 69
+ * @group Texture
+ * @param {color} colorA - First color
+ * @param {color} colorB - Second color
+ * @param {number} stripeWidth - Stripe width
+ * @param {slider<0,360>} angle - Angle
+ * @param {slider<0,10>} animationSpeed - Scroll speed
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.TexturePattern {
+    id: root
+
+    property string colorA: "white"
+    property string colorB: "black"
+    property real stripeWidth: 32
+    property real angle: 0
+
+    Studio.TexturePattern.Frame {
+
+        property color colorA: root.colorA
+        property color colorB: root.colorB
+        property real stripeWidth: Math.max(1, root.stripeWidth)
+        property real angle: root.angle
+        property real scroll: root.patternSeconds * root.stripeWidth * 2
+
+        fragmentShader: "qrc:/shaders/tex_stripes.frag.qsb"
+    }
+}

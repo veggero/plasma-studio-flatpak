@@ -1,0 +1,33 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Placeable
+ * @description Abstract base for shapes whose size is an input rather than something computed from content, which is what gives them draw-to-create and resize handles in the preview.
+ * @typedef {Path} Placeable
+ * @param {number} placeWidth - Width
+ * @param {number} placeHeight - Height
+ * @param {slider<0,1>} centerX - Center X
+ * @param {slider<0,1>} centerY - Center Y
+ * @hide path
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Path {
+    id: root
+
+    property real placeWidth: 100
+    property real placeHeight: 100
+    // The size drawn, never past a million pixels, which no page comes near:
+    // Qt's curve renderer cuts a path into triangles in memory that grows with
+    // its coordinates, and a width of 1e9 typed in took all of the machine's.
+    readonly property real drawnWidth: Math.max(-1e6, Math.min(placeWidth, 1e6))
+    readonly property real drawnHeight: Math.max(-1e6, Math.min(placeHeight, 1e6))
+
+    // Where turns and Shift-resizes pivot, as fractions of the drawn box.
+    property real centerX: 0.5
+    property real centerY: 0.5
+    // The pair as one value, named apart from Transform's pixel centre.
+    property vector2d centerFraction: Qt.vector2d(centerX, centerY)
+}

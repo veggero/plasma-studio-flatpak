@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Record format
+ * @setting Render format
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+
+// Container and codec in one choice: "MP4 · H.265 (HEVC)". A recording is
+// offered only what can be written as it plays; the app is a render's.
+OutputSetting {
+    id: root
+
+    readonly property var options: Studio.ExportFormats.formats.filter(f =>
+        !root.node || !root.node.liveMode || (!f.still && !f.interactive && f.videoCodec !== "prores"))
+    readonly property string currentKey: root.summary.formatKey
+    Studio.OutputCombo {
+        // A format neither the GPU nor this FFmpeg can encode says so.
+        model: root.options.map(f => f.encodable ? f.label : i18n("%1 (no encoder)", f.label))
+        currentIndex: root.options.findIndex(f => f.key === root.currentKey)
+        richText: root.summary.formatLabel
+        onActivated: (index) => {
+            const f = root.options[index]
+            // HDR stays on a format that has ten bits.
+            const deep = f.outputDepth.startsWith("10") || f.videoCodec === "prores"
+            root.writeValues({ fileFormat: f.fileFormat, videoCodec: f.videoCodec, outputDepth: f.outputDepth, transfer: deep ? root.node.transfer : "SDR" })
+        }
+    }
+}

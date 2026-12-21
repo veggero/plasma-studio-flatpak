@@ -1,0 +1,453 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The Keyframes panel: the transport, then every element of the active group
+// with its properties as rows of keys on a shared time axis. A property opens
+// into a graph of its value, where the curve between keys is shaped. What the
+// rows are and what an edit does is Dopesheet's; this draws and dispatches.
+Rectangle {
+    id: root
+
+    required property var manager
+    // Whether the monitor is playing, for the transport's play button.
+    property bool playing: false
+    // Whether the monitor loops; the user's, shared by every transport.
+    readonly property bool loop: Studio.PlaybackPrefs.loop
+    // The panel carries the transport, so the preview need not show its own while this is open.
+    readonly property bool showsTransport: true
+
+    signal togglePlayRequested()
+    // Requested, not written: the preview's controller stops its animation before a seek reaches the videos.
+    signal seekRequested(real time)
+
+    readonly property alias sheet: dopesheet
+    readonly property alias easingPopover: easing
+    // The group the timeline shows: the active node, or the page an effect on the whole of it
+    // (Auto Subtitles, a grade over the Canvas) wraps and is on show through; a lane's Group is seen on its page.
+    property Item groupItem: root.shownGroup.group
+    readonly property Studio.ShownGroup shownGroup: Studio.ShownGroup { manager: root.manager; node: root.manager.activeGroup }
+
+    readonly property real headerHeight: 42
+    readonly property real rulerHeight: 26
+    readonly property real rowHeight: 28
+    readonly property real graphHeight: 84
+    readonly property real labelWidth: Math.min(250, Math.round(width * 0.4))
+    // Time 0 sits this far into the lanes, so the first key is whole.
+    readonly property real inset: 12
+    // The lanes stop short of the rows' scroll bar, and the ruler with them, so the
+    // bar stands beside the keys rather than on the last of them.
+    readonly property real laneWidth: Math.max(1, width - labelWidth - 1 - rowsScroll.room)
+    readonly property real bodyTop: headerHeight + rulerHeight
+    readonly property real playheadTime: groupItem && groupItem.timestamp !== undefined ? groupItem.timestamp : 0
+    // Past the last key, so it can be dragged later. A page of shapes and
+    // stills has no length of its own: it gets five seconds to animate in.
+    readonly property real totalSpan: groupItem ? Math.max(groupItem.lasting ? 5000 : 1000, (groupItem.t || 0) + (groupItem.duration || 0)) * 1.15 : 5000
+
+    function requestSeek(time) { seekRequested(Math.max(0, time)) }
+
+    // The timeline's markers and in and out marks, drawn and dragged here as there (RangeMarks, MarkerFlags).
+    readonly property Item marksGroup: root.groupItem
+    readonly property Studio.TimelineMarkers markers: Studio.TimelineMarkers { groupItem: root.marksGroup }
+    readonly property real frameStep: dopesheet.frameStep
+    // A marker or a mark dragged here caught on this instant; -1 for none.
+    property real snapAt: -1
+    function toFrame(time) { return Math.round(time / dopesheet.frameStep) * dopesheet.frameStep }
+    function snapTime(time, modifiers) { return dopesheet.snapInstant(time, modifiers) }
+    // The document's frame rate, 0 without one; the clock counts its frames.
+    readonly property real documentFps: root.manager.documentFps
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+    clip: true
+    focus: true
+    // A stop for Tab: the keys it then takes are listed in Keymap's "keyframes".
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Pane
+    Accessible.name: i18n("Keyframes")
+    Accessible.description: i18np("%1 key selected", "%1 keys selected", dopesheet.selectedKeyCount)
+
+    // Worked from the keyboard: an outline around the lanes.
+    Studio.FocusFrame {
+        anchors.fill: undefined
+        x: root.labelWidth + 1
+        y: root.bodyTop
+        width: root.laneWidth - 1
+        height: list.height - 1
+        radius: 0
+        z: 10
+        shown: root.activeFocus && Studio.ModifierWatcher.keyboardNavigating
+    }
+
+    implicitHeight: bodyTop + Math.max(3, list.count) * rowHeight
+
+    Studio.Dopesheet {
+        id: dopesheet
+        manager: root.manager
+        groupItem: root.groupItem
+        frameStep: Studio.Timecode.frameLength(root.documentFps)
+        lanes: gestures
+        rowView: list
+        axis: root.axis
+        inset: root.inset
+        snapping: Studio.TimePrefs.snapping
+        snapExtras: root.markers.times.concat([root.markers.markIn, root.markers.markOut].filter(t => t >= 0))
+        onSeekRequested: (time) => root.requestSeek(time)
+        onEasingRequested: (row, segment, pos) => easing.openAt(row, segment, root.mapFromItem(null, pos.x, pos.y))
+        onKeyMenuRequested: (row, t, pos) => laneMenu.load().openFor(true, row, t, root.mapFromItem(null, pos.x, pos.y))
+        onLaneMenuRequested: (row, pos) => laneMenu.load().openFor(false, row, 0, root.mapFromItem(null, pos.x, pos.y))
+    }
+
+    readonly property Studio.TimeAxis axis: Studio.TimeAxis {
+        viewWidth: Math.max(1, root.laneWidth - root.inset * 2)
+        totalSpan: root.totalSpan
+    }
+
+    onPlayheadTimeChanged: axis.follow(playheadTime)
+
+    // While the panel has focus, the keys it acts on are its own: Del removes
+    // keyframes rather than the node, Ctrl+C copies keyframes, Alt and the
+    // arrows nudge them. What a key does here, or null when it is not the panel's.
+    function keyAction(event) {
+        const has = dopesheet.selectedKeyCount > 0
+        const is = (id) => Studio.Keymap.matches(event, id)
+        if (is("keys.previous") || is("keys.next")) {
+            const t = dopesheet.adjacentKey(root.playheadTime, is("keys.next"))
+            return t >= 0 ? () => root.requestSeek(t) : null
+        }
+        if (is("keys.delete")) return has ? () => dopesheet.deleteSelectedKeys() : null
+        if (is("keys.copy")) return has ? () => dopesheet.copySelectedKeys() : null
+        if (is("keys.cut")) return has ? () => { dopesheet.copySelectedKeys(); dopesheet.deleteSelectedKeys() } : null
+        if (is("keys.paste")) return dopesheet.canPasteKeys ? () => dopesheet.pasteKeys() : null
+        if (is("keys.selectAll")) return () => dopesheet.selectAllKeys()
+        // The easing popover first, wherever the focus went after it opened.
+        if (is("keys.clear")) return easing.opened ? () => easing.close() : gestures.pressed ? () => dopesheet.cancelDrag()
+                                   : has ? () => dopesheet.clearKeySelection() : null
+        if (is("keys.setAll")) return () => dopesheet.keyAll()
+        for (const [id, step] of [["keys.nudgeBack", -1], ["keys.nudgeForward", 1], ["keys.nudgeBackMore", -10], ["keys.nudgeForwardMore", 10]])
+            if (is(id)) return has ? () => dopesheet.nudgeSelection(step) : null
+        return null
+    }
+    Keys.onShortcutOverride: (event) => event.accepted = root.keyAction(event) !== null
+    Keys.onPressed: (event) => {
+        let action = root.keyAction(event)
+        if (!action) return
+        action()
+        event.accepted = true
+    }
+
+    KeyframesHeader {
+        id: header
+        width: parent.width
+        height: root.headerHeight
+        sheet: dopesheet
+        axis: root.axis
+        groupItem: root.groupItem
+        columnWidth: root.labelWidth
+        fps: root.documentFps
+        playing: root.playing
+        loop: root.loop
+        onPlayToggled: root.togglePlayRequested()
+        onSeekRequested: (t) => root.requestSeek(t)
+        onLoopToggled: (on) => Studio.PlaybackPrefs.loop = on
+        onZoomRequested: (factor) => root.axis.zoomBy(factor, root.axis.anchorFor(root.playheadTime))
+    }
+
+    // The ruler row: empty over the names, the time scale over the lanes; pressing it scrubs.
+    Rectangle {
+        y: root.headerHeight
+        width: parent.width
+        height: root.rulerHeight
+        color: "transparent"
+        z: 5
+
+        Studio.TimeRuler {
+            objectName: "keyframesRuler"
+            x: root.labelWidth + 1
+            width: root.laneWidth
+            height: parent.height
+            timeScale: root.axis.timeScale
+            scrollX: root.axis.scrollX - root.inset
+            secondsLabels: true
+        }
+
+        MouseArea {
+            x: root.labelWidth + 1
+            width: root.laneWidth
+            height: parent.height
+            preventStealing: true
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            objectName: "keyframesScrub"
+            // The playhead lands on a frame, as the timeline's does.
+            function scrub(x) { if (root.groupItem) root.requestSeek(root.toFrame(root.axis.timeAt(x - root.inset))) }
+            onPressed: (mouse) => {
+                root.forceActiveFocus()
+                if (mouse.button === Qt.RightButton) rulerMenu.load().openAt(root.axis.timeAt(mouse.x - root.inset))
+                else scrub(mouse.x)
+            }
+            onPositionChanged: (mouse) => { if (pressed && (mouse.buttons & Qt.LeftButton)) scrub(mouse.x) }
+            onDoubleClicked: (mouse) => { if (mouse.button === Qt.LeftButton) root.markers.addAt(root.manager, root.toFrame(root.axis.timeAt(mouse.x - root.inset))) }
+        }
+
+        Item {
+            x: root.labelWidth + 1
+            width: root.laneWidth
+            height: parent.height
+            clip: true
+            visible: !!root.marksGroup
+            Studio.MarkerFlags {
+                anchors.fill: parent
+                inset: root.inset
+                axis: root.axis
+                markers: root.markers
+                manager: root.manager
+                keysTo: root
+                frameStep: root.frameStep
+                playheadTime: root.playheadTime
+                snapTime: root.snapTime
+                onSeekRequested: (time) => root.requestSeek(time)
+                onSnapShown: (time) => root.snapAt = time
+            }
+            Studio.RangeMarks {
+                id: rangeMarks
+                anchors.fill: parent
+                inset: root.inset
+                axis: root.axis
+                markers: root.markers
+                manager: root.manager
+                keysTo: root
+                totalSpan: root.totalSpan
+                frameStep: root.frameStep
+                documentFps: root.documentFps
+                snapTime: root.snapTime
+                onSnapShown: (time) => root.snapAt = time
+            }
+        }
+        Studio.MenuLoader {
+            id: rulerMenu
+            sourceComponent: Studio.RulerMenu { markers: root.markers; manager: root.manager; frameStep: root.frameStep }
+        }
+    }
+
+    ListView {
+        id: list
+        objectName: "keyframeRows"
+        y: root.bodyTop
+        width: parent.width
+        // Above the time scroll bar, when the axis is zoomed in.
+        height: parent.height - y - timeScroll.room
+        model: dopesheet.model
+        clip: true
+        interactive: false
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: Studio.GutterScrollBar { id: rowsScroll }
+
+        add: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.longDuration } }
+        remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration } }
+        displaced: Transition { NumberAnimation { property: "y"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+        delegate: KeyRow {
+            width: ListView.view.width - rowsScroll.room
+            sheet: dopesheet
+            axis: root.axis
+            labelWidth: root.labelWidth
+            cellHeight: root.rowHeight
+            graphHeight: root.graphHeight
+            inset: root.inset
+            hover: dopesheet.hover
+            held: dopesheet.held
+            onMenuRequested: (row, pos) => {
+                const p = root.mapFromItem(null, pos.x, pos.y)
+                if (dopesheet.rows[row] && dopesheet.rows[row].kind === "element") colorMenu.load().openFor(row, p)
+                else laneMenu.load().openFor(false, row, 0, p)
+            }
+        }
+    }
+
+    Kirigami.PlaceholderMessage {
+        objectName: "keyframesEmpty"
+        anchors.centerIn: list
+        width: parent.width - Kirigami.Units.largeSpacing * 4
+        visible: list.count === 0
+        icon.name: dopesheet.filter !== "" ? "edit-find" : "keyframe"
+        text: dopesheet.filter !== "" ? i18n("No property matches “%1”", dopesheet.filter)
+            : dopesheet.mode === Studio.Dopesheet.Selected ? i18n("Select an element to key its properties")
+            : !root.groupItem ? i18n("No keyframes to show")
+            : i18n("Nothing is animated")
+        explanation: dopesheet.filter === "" && dopesheet.mode !== Studio.Dopesheet.Selected && root.groupItem
+            ? i18n("The ◇ beside a setting in the sidebar keys it at the playhead") : ""
+    }
+
+    // The name column's edge, the full height of the body while there are names.
+    Rectangle {
+        visible: list.count > 0
+        x: root.labelWidth
+        y: root.headerHeight
+        width: 1
+        height: parent.height - y
+        color: Qt.alpha(Kirigami.Theme.textColor, 0.16)
+        z: 6
+    }
+    Rectangle {
+        y: root.bodyTop - 1
+        width: parent.width
+        height: 1
+        color: Qt.alpha(Kirigami.Theme.textColor, 0.16)
+        z: 6
+    }
+
+    // The wheel scrolls and zooms the axis and scrolls the rows, over the
+    // ruler as well: the ruler's scrub lets the wheel through.
+    Studio.WheelRail {
+        objectName: "keyframesWheelRail"
+        x: 0
+        y: root.headerHeight
+        width: parent.width
+        height: parent.height - y
+        axis: root.axis
+        vertical: list
+        timeAreaX: root.labelWidth + 1 + root.inset
+    }
+
+    // Every pointer event on the lanes goes to the Dopesheet, which tells what is under it.
+    MouseArea {
+        id: gestures
+        objectName: "keyframeLanes"
+        x: root.labelWidth + 1
+        y: root.bodyTop
+        width: root.laneWidth
+        height: Math.min(list.contentHeight - list.contentY, list.height)
+        hoverEnabled: true
+        preventStealing: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        cursorShape: dopesheet.cursor
+        onPressed: (mouse) => {
+            root.forceActiveFocus()
+            dopesheet.pointerPressed(mouse.x, mouse.y, mouse.button, mouse.modifiers)
+        }
+        onPositionChanged: (mouse) => dopesheet.pointerMoved(mouse.x, mouse.y, mouse.modifiers)
+        onReleased: (mouse) => dopesheet.pointerReleased(mouse.x, mouse.y, mouse.modifiers)
+        onDoubleClicked: (mouse) => dopesheet.pointerDoubleClicked(mouse.x, mouse.y)
+        onCanceled: dopesheet.pointerCanceled()
+        onExited: dopesheet.pointerExited()
+    }
+
+    // Under the last row the lanes still take a box selection or clear it.
+    MouseArea {
+        x: gestures.x
+        y: gestures.y + gestures.height
+        width: gestures.width
+        height: Math.max(0, list.height - gestures.height)
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressed: (mouse) => {
+            root.forceActiveFocus()
+            if (mouse.button === Qt.RightButton) laneMenu.load().openFor(false, -1, 0, mapToItem(root, mouse.x, mouse.y))
+            else if (!(mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier))) dopesheet.clearKeySelection()
+        }
+    }
+
+    // What a drag shows over the lanes: the box, the instant it snapped to, and its readout.
+    Item {
+        x: gestures.x
+        y: root.headerHeight
+        width: gestures.width
+        height: parent.height - y
+        clip: true
+        z: 20
+
+        Rectangle {
+            visible: dopesheet.banding
+            x: dopesheet.band.x
+            y: dopesheet.band.y + root.rulerHeight
+            width: dopesheet.band.width
+            height: dopesheet.band.height
+            color: Qt.alpha(Kirigami.Theme.highlightColor, 0.12)
+            border.width: 1
+            border.color: Kirigami.Theme.highlightColor
+        }
+
+        // The marks and the markers, faintly through the rows; the marks follow a bracket being dragged.
+        Rectangle {
+            visible: rangeMarks.visible
+            x: Math.round(rangeMarks.fromX)
+            y: root.rulerHeight
+            width: Math.max(0, Math.round(rangeMarks.toX - rangeMarks.fromX))
+            height: parent.height - y
+            color: Qt.alpha(Kirigami.Theme.highlightColor, 0.06)
+        }
+        Repeater {
+            model: root.markers.markers
+            Rectangle {
+                required property var modelData
+                x: Math.round(root.axis.viewXOf(modelData.time) + root.inset)
+                y: root.rulerHeight
+                width: 1
+                height: parent.height - y
+                color: Qt.alpha(modelData.color, 0.5)
+            }
+        }
+
+        Rectangle {
+            readonly property real at: dopesheet.snapAt >= 0 ? dopesheet.snapAt : root.snapAt
+            visible: at >= 0
+            x: Math.round(root.axis.viewXOf(at) + root.inset)
+            width: 1
+            height: parent.height
+            color: Kirigami.Theme.highlightColor
+        }
+
+        // With no rows it stops at the ruler, clear of what the empty panel says.
+        Studio.TimePlayhead {
+            groupItem: root.groupItem
+            timeScale: root.axis.timeScale
+            scrollX: root.axis.scrollX - root.inset
+            height: list.count > 0 ? parent.height : root.rulerHeight
+        }
+
+        Rectangle {
+            visible: !!dopesheet.tip.text
+            x: visible ? Math.min(parent.width - width - 4, dopesheet.tip.x + 14) : 0
+            y: visible ? Math.max(root.rulerHeight + 2, dopesheet.tip.y + root.rulerHeight - height - 10) : 0
+            width: tipLabel.implicitWidth + 12
+            height: tipLabel.implicitHeight + 6
+            radius: 4
+            color: Kirigami.Theme.backgroundColor
+            border.width: 1
+            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+
+            Label {
+                id: tipLabel
+                anchors.centerIn: parent
+                text: dopesheet.tip.text || ""
+                font.features: { "tnum": 1 }
+                font.pointSize: 8.62
+            }
+        }
+    }
+
+    Studio.AxisScrollBar {
+        id: timeScroll
+        axis: root.axis
+        visible: root.axis.zoom > 1
+        x: root.labelWidth + 1
+        width: root.laneWidth
+        anchors.bottom: parent.bottom
+        z: 21
+    }
+
+    EasingPopover { id: easing; sheet: dopesheet }
+    Studio.MenuLoader {
+        id: laneMenu
+        sourceComponent: LaneMenu { sheet: dopesheet; onSeekRequested: (t) => root.requestSeek(t) }
+    }
+    Studio.MenuLoader {
+        id: colorMenu
+        sourceComponent: ElementColorMenu { sheet: dopesheet }
+    }
+}

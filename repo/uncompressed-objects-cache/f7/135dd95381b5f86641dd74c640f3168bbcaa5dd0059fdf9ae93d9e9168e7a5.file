@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Video audioSwitch
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Whether a clip's own sound plays, and what that sound is: "Stereo · 48 kHz".
+// A file without sound says so, with nothing to switch.
+SettingRow {
+    id: root
+
+    readonly property var node: root.sourceItem
+    readonly property var info: Studio.MediaLibrary.generation >= 0 ? Studio.MediaLibrary.info(root.node ? root.node.source : "") : ({})
+    readonly property bool hasSound: !!root.info && root.info.hasAudio === true
+    readonly property string facts: {
+        if (!root.hasSound) return i18nc("@info a video file with no sound track", "No sound in this file")
+        let ch = root.info.channels
+        let layout = ch === 1 ? i18nc("@info one audio channel", "Mono") : ch === 2 ? i18nc("@info two audio channels", "Stereo")
+                   : i18ncp("@info audio channels", "%1 channel", "%1 channels", ch)
+        return root.info.sampleRate > 0 ? layout + " · " + i18nc("@info a sample rate", "%1 kHz", Math.round(root.info.sampleRate / 100) / 10) : layout
+    }
+
+    Switch {
+        id: toggle
+        visible: root.hasSound
+        checked: !!root.node && root.node.audio
+        onToggled: {
+            if (root.manager) root.manager.setNodesProperty(root.nodes, "audio", toggle.checked)
+            else root.node.audio = toggle.checked
+            toggle.checked = Qt.binding(() => !!root.node && root.node.audio)
+        }
+        ToolTip.text: toggle.checked ? i18n("Silence this clip's own sound") : i18n("Play this clip's own sound")
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+    Label {
+        Layout.fillWidth: true
+        text: root.facts
+        font: Studio.SettingStyle.font
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+        elide: Text.ElideRight
+    }
+}

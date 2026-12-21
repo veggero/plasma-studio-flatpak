@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// What the outputs are doing, for the status bar, whichever view is open:
+// a render's progress, a stream on air, a take being recorded, and the load
+// on the machine while any of them runs.
+RowLayout {
+    id: root
+
+    readonly property var status: Studio.OutputStatus
+    readonly property bool live: root.status.isLive
+    readonly property bool recording: root.status.isRecording
+    readonly property bool rendering: Studio.RenderQueue.isRendering
+    readonly property color muted: Kirigami.Theme.disabledTextColor
+    // Whether there is anything to say.
+    readonly property bool busy: root.live || root.recording || root.rendering
+
+    spacing: Kirigami.Units.largeSpacing * 1.5
+
+    component StatusLabel: Label {
+        font: Kirigami.Theme.smallFont
+        color: root.muted
+    }
+
+    RowLayout {
+        visible: root.rendering
+        spacing: Kirigami.Units.smallSpacing * 1.5
+        StatusLabel {
+            text: root.status.renderPaused ? i18n("Render paused at %1%", Math.round(Studio.RenderQueue.progress * 100))
+                                           : i18n("Rendering %1%", Math.round(Studio.RenderQueue.progress * 100))
+        }
+        Rectangle {
+            implicitWidth: Kirigami.Units.gridUnit * 4.5
+            implicitHeight: 6
+            radius: 3
+            color: Qt.alpha(Kirigami.Theme.textColor, 0.16)
+            // Unanimated, as the render queue's own: see RenderJobRow.
+            Rectangle {
+                height: parent.height
+                radius: 3
+                width: parent.width * Studio.RenderQueue.progress
+                color: root.status.renderPaused ? root.muted : Kirigami.Theme.highlightColor
+            }
+        }
+    }
+
+    StatusLabel {
+        visible: root.live
+        color: Kirigami.Theme.negativeTextColor
+        text: "● " + i18nc("on air, then for how long", "LIVE %1", Studio.OutputStatus.formatDuration(root.status.liveDuration))
+    }
+    StatusLabel {
+        visible: root.recording && !root.live
+        color: Kirigami.Theme.negativeTextColor
+        text: "● " + i18nc("recording, then for how long", "REC %1", Studio.OutputStatus.formatDuration(root.status.recordingDuration))
+    }
+    // The GPU's load only where its driver tells it.
+    StatusLabel {
+        objectName: "outputUsage"
+        readonly property int cpu: root.status.cpuUsage
+        readonly property int gpu: root.status.gpuUsage
+        visible: (root.live || root.recording) && (cpu >= 0 || gpu >= 0)
+        text: cpu >= 0 && gpu >= 0 ? i18n("CPU %1% · GPU %2%", cpu, gpu)
+            : cpu >= 0 ? i18n("CPU %1%", cpu) : i18n("GPU %1%", gpu)
+    }
+    RowLayout {
+        visible: root.live || root.recording
+        spacing: Kirigami.Units.smallSpacing
+        Rectangle {
+            implicitWidth: 7
+            implicitHeight: 7
+            radius: 3.5
+            color: root.status.framesDropped > 0 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.positiveTextColor
+        }
+        StatusLabel {
+            text: i18np("%1 frame dropped", "%1 frames dropped", root.status.framesDropped)
+        }
+    }
+}

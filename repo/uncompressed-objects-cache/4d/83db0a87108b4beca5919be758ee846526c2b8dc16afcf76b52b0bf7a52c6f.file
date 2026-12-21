@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a Set or a Change works on: a variable of the page, or a property of
+// this element - or of another one, "Opacity of Ball". The chip lists both;
+// an element of its own appears once another one is chosen.
+Row {
+    id: root
+
+    required property var choices
+    // The action as stored: { variable, element, property, ... }.
+    required property var action
+    // Says which of the three the action holds now.
+    signal changed(var values)
+
+    readonly property string variable: root.action.variable ?? ""
+    readonly property string element: root.action.element ?? ""
+    readonly property string aim: root.action.property ?? ""
+    readonly property var properties: root.choices.properties(root.element)
+    readonly property var aimed: root.properties.find(p => p.key === root.aim) ?? null
+    // What the number is measured in.
+    readonly property string unit: root.variable === "" && root.aimed ? root.aimed.unit : ""
+
+    spacing: Math.round(Kirigami.Units.smallSpacing * 1.25)
+
+    function listing() {
+        return [...root.choices.choices("variable").map(v => ({ name: v.name, hint: v.hint, icon: v.icon, create: v.create, group: i18n("Variables"), pick: { variable: v.name, property: "", element: "" } })),
+                ...root.properties.map(p => ({ name: p.label, hint: p.unit, group: p.behavior ? i18n("Behaviors, on or off") : root.element === "" ? i18n("Properties of this element") : i18n("Properties of %1", root.element),
+                                               pick: Object.assign({ property: p.key, variable: "" }, p.behavior && root.action.do === "set" ? { value: "false" } : {}) })),
+                { name: i18n("Another element…"), group: i18n("Elsewhere"), stay: true, other: true }]
+    }
+    function others() {
+        return [{ name: i18n("Back"), icon: "go-previous", stay: true, other: false },
+                { name: i18n("This element"), pick: { element: "" } },
+                ...root.choices.choices("element").map(e => ({ name: e.name, hint: e.hint, icon: Studio.NodeStyle.icon(e.node), pick: { element: e.name } }))]
+    }
+
+    RefChip {
+        id: what
+        objectName: "subjectChip"
+        reference: root.variable !== ""
+        choices: root.choices
+        kind: root.variable !== "" ? "variable" : ""
+        value: root.variable !== "" ? root.variable : root.aimed ? root.aimed.label : root.aim
+        placeholder: i18n("Choose what to change…")
+        onAboutToOpen: entries = root.listing()
+        onPicked: (entry) => {
+            if (entry.create) root.changed({ variable: root.choices.newVariable(), property: "", element: "" })
+            else if (entry.pick) root.changed(entry.pick)
+            else what.entries = entry.other ? root.others() : root.listing()
+        }
+    }
+
+    Label {
+        visible: root.element !== ""
+        anchors.verticalCenter: parent.verticalCenter
+        text: i18nc("a property of an element, 'Opacity of Ball'", "of")
+        font: Studio.SettingStyle.font
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+    }
+    RefChip {
+        visible: root.element !== ""
+        readonly property var target: root.choices.named(root.element)
+        choices: root.choices
+        kind: "element"
+        value: root.element
+        iconName: target ? Studio.NodeStyle.icon(target) : ""
+        onAboutToOpen: entries = root.others().slice(1)
+        onPicked: (entry) => root.changed(entry.pick)
+    }
+}

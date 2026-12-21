@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Chroma Key
+ * @description Keys out a green or blue screen.
+ * @keywords green screen blue keying keyer background matte despill
+ * @typedef {Effect} ChromaKey
+ * @category Graphical Effects
+ * @icon tool_color_eraser
+ * @weight 45
+ * @param {color} keyColor - Key color
+ * @param {slider<0,0.5>} similarity - Similarity
+ * @param {slider<0,0.5>} smoothness - Smoothness
+ * @param {slider<0,1>} spillSuppression - Spill removal
+ * @param {slider<-10,10>} shrinkEdge - Shrink edge
+ * @param {slider<0,20>} softenEdge - Soften edge
+ * @param {bool} showMatte - Show matte
+ * @unit shrinkEdge px
+ * @unit softenEdge px
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+
+    property color keyColor: "#00ff00"
+    property real similarity: 0.15
+    property real smoothness: 0.05
+    property real spillSuppression: 0.5
+    // How far the matte's edge moves in, in pixels; below 0 it moves out.
+    property real shrinkEdge: 0
+    // How wide the matte's edge fades, in pixels.
+    property real softenEdge: 0
+    // Shows what is kept as white and what is keyed out as black instead of the picture.
+    property bool showMatte: false
+
+    property vector3d keyRgb: Qt.vector3d(keyColor.r, keyColor.g, keyColor.b)
+
+    // The edge passes read this far around each pixel.
+    sourcePadding: Math.ceil(Math.abs(shrinkEdge)) + Math.ceil(softenEdge)
+
+    // The matte is worked out at the size the source is held at, pixel for pixel.
+    readonly property size workSize: Qt.size(Math.max(1, helperSize.width), Math.max(1, helperSize.height))
+    readonly property size helperSize: root.source.textureSize
+
+    // One pass of the matte, drawn only into its `output`; one nothing reads
+    // is not drawn.
+    component Pass: ShaderEffect {
+        id: pass
+        required property int stage
+        required property var source
+        required property real radius
+        required property bool used
+        readonly property real similarity: root.similarity
+        readonly property real smoothness: root.smoothness
+        readonly property vector3d keyRgb: root.keyRgb
+        readonly property vector2d texel: root.texelSize
+        readonly property vector2d dir: stage % 2 ? Qt.vector2d(1, 0) : Qt.vector2d(0, 1)
+        width: root.workSize.width
+        height: root.workSize.height
+        blending: false
+        fragmentShader: "qrc:/shaders/chromakeymatte.frag.qsb"
+        readonly property var output: ShaderEffectSource {
+            sourceItem: pass
+            hideSource: true
+            visible: false
+            live: pass.used
+            format: ShaderEffectSource.RGBA16F
+            textureSize: root.workSize
+        }
+    }
+    Pass { id: keyed; stage: 0; source: root.source; radius: 0; used: true }
+    Pass { id: shrunkAcross; stage: 1; source: keyed.output; radius: root.shrinkEdge; used: root.shrinkEdge !== 0 }
+    Pass { id: shrunk; stage: 2; source: shrunkAcross.output; radius: root.shrinkEdge; used: shrunkAcross.used }
+    readonly property var shaped: shrunk.used ? shrunk.output : keyed.output
+    Pass { id: softAcross; stage: 3; source: root.shaped; radius: root.softenEdge; used: root.softenEdge > 0 }
+    Pass { id: soft; stage: 4; source: softAcross.output; radius: root.softenEdge; used: softAcross.used }
+    readonly property var matte: soft.used ? soft.output : root.shaped
+
+    fragmentShader: "qrc:/shaders/chromakey.frag.qsb"
+}

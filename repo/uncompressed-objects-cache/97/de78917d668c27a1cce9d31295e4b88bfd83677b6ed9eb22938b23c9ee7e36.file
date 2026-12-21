@@ -1,0 +1,310 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The top of the sidebar: what is selected - its kind badge, its name
+// (double-click to rename), a line of what it is - and the pin that keeps the
+// sidebar on its element while something else is selected. A node of the
+// element's chain picked in it is named in place of the element, its line
+// saying which element it is on, and a click there selects the element.
+Rectangle {
+    id: root
+
+    required property var manager
+    // The chain the sidebar shows, source first.
+    required property var chain
+    // Several nodes selected: the header counts them instead.
+    property var selection: []
+    // The node of the chain picked in it, named in place of the element; null names the element.
+    property var picked: null
+    property bool pinned: false
+    // In the code view, its model: the context line says where the node is written.
+    property var codeModel: null
+    // The menu the ⋮ button opens, handed in by the list: a MenuLoader, made as it first opens.
+    property var menu: null
+    signal pinToggled()
+    // The element was clicked in a picked node's line.
+    signal elementRequested()
+
+    readonly property var element: root.chain.length ? root.chain[0] : null
+    readonly property bool several: root.selection.length > 1
+    // What the header is about, and what it shows while the change to it plays.
+    readonly property var subject: root.several ? null : root.picked && root.chain.includes(root.picked) ? root.picked : root.element
+    property var shown: null
+    Component.onCompleted: root.shown = root.subject
+    readonly property bool showsPicked: !root.several && !!root.shown && root.shown !== root.element
+
+    // The new name and its line show at once and settle in: from the right
+    // towards a node further up the element's chain, from the left back
+    // towards the element, only brightening between unrelated things.
+    property real fade: 1
+    property real slide: 0
+    readonly property real slideDistance: Math.round(Kirigami.Units.gridUnit * 0.5)
+    function depthOf(node) { return node === root.element ? 0 : root.chain.indexOf(node) }
+    onSubjectChanged: {
+        const was = root.shown, now = root.subject
+        if (was === now) return
+        if (renameField.visible) renameField.commit()
+        const from = was ? root.depthOf(was) : -1, to = now ? root.depthOf(now) : -1
+        const direction = from < 0 || to < 0 ? 0 : Math.sign(to - from)
+        swap.stop()
+        root.shown = now
+        if (Studio.Motion.reduced || !root.visible || !was || !now) { root.settle(); return }
+        root.fade = 0.55
+        root.slide = direction * root.slideDistance
+        swap.start()
+    }
+    function settle() {
+        root.shown = root.subject
+        root.fade = 1
+        root.slide = 0
+    }
+    ParallelAnimation {
+        id: swap
+        NumberAnimation { target: root; property: "fade"; to: 1; duration: Kirigami.Units.shortDuration; easing.type: Studio.Motion.enter }
+        NumberAnimation { target: root; property: "slide"; to: 0; duration: Kirigami.Units.shortDuration; easing.type: Studio.Motion.enter }
+    }
+
+    // The context line for the element, kept current through edits and rewiring.
+    Studio.ElementContext {
+        id: elementWords
+        manager: root.manager
+        chain: root.chain
+    }
+    // Bumped as the code's text changes, where codeContext() reads a node's place again.
+    property int codeRevision: 0
+    Connections {
+        target: root.codeModel
+        ignoreUnknownSignals: true
+        function onTextChanged() { root.codeRevision++ }
+    }
+
+    // "grade · line 14": the id the text gives the node, and its line.
+    function codeContext(node) {
+        if (!root.codeModel || !node) return ""
+        let at = root.codeModel.positionOf(node)
+        if (at < 0) return ""
+        let id = root.codeModel.idOf(node)
+        let line = i18nc("@info the line of the code an element is written on", "line %1", root.codeModel.lineOf(at))
+        return id ? id + " · " + line : line
+    }
+
+    implicitHeight: Math.max(Math.round(Kirigami.Units.gridUnit * 3), content.implicitHeight + Kirigami.Units.largeSpacing * 2)
+    color: "transparent"
+
+    RowLayout {
+        id: content
+        anchors.fill: parent
+        anchors.leftMargin: Kirigami.Units.largeSpacing
+        anchors.rightMargin: Kirigami.Units.smallSpacing * 2
+        anchors.topMargin: Kirigami.Units.largeSpacing
+        anchors.bottomMargin: Kirigami.Units.largeSpacing
+        spacing: Math.round(Kirigami.Units.smallSpacing * 2.25)
+
+        Item {
+            Layout.alignment: Qt.AlignTop
+            implicitWidth: Math.round(Kirigami.Units.gridUnit * 1.65)
+            implicitHeight: implicitWidth
+            opacity: root.fade
+            transform: Translate { x: root.slide }
+            // A stack of badges for several nodes, one for one.
+            Repeater {
+                model: root.several ? Math.min(3, root.selection.length) : 1
+                delegate: Studio.KindBadge {
+                    required property int index
+                    readonly property var badged: root.several ? root.selection[root.selection.length - 1 - index] : root.shown
+                    node: badged
+                    // Captions read as text, whichever node writes them.
+                    color: Studio.NodeStyle.elementColor(badged)
+                    iconName: Studio.NodeStyle.elementIcon(badged)
+                    width: parent.width - (root.several ? 4 : 0)
+                    height: width
+                    x: root.several ? (2 - index) * 2 : 0
+                    y: root.several ? (2 - index) * 2 : 0
+                    radius: 7
+                    iconScale: 0.6
+                    border.width: root.several ? 1 : 0
+                    border.color: Kirigami.Theme.backgroundColor
+                }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 0
+            opacity: root.fade
+            transform: Translate { x: root.slide }
+
+            Item {
+                Layout.fillWidth: true
+                implicitHeight: nameLabel.implicitHeight
+
+                Label {
+                    id: nameLabel
+                    objectName: "inspectorName"
+                    width: parent.width
+                    text: {
+                        if (root.several) return i18ncp("@title several nodes selected", "%1 node", "%1 nodes", root.selection.length)
+                        return Studio.NodeStyle.nameOf(root.shown)
+                    }
+                    font.weight: Font.DemiBold
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.08
+                    elide: Text.ElideMiddle
+                    visible: !renameField.visible
+                    HoverHandler { id: nameHover }
+                    ToolTip.text: nameLabel.text
+                    ToolTip.visible: nameLabel.truncated && nameHover.hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    TapHandler {
+                        onDoubleTapped: if (!root.several && root.shown) root.beginRename()
+                    }
+                }
+
+                TextField {
+                    id: renameField
+                    objectName: "inspectorRename"
+                    // What it renames, kept should the header move on while it is open.
+                    property var node: null
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: false
+                    focus: visible
+                    topPadding: 0
+                    bottomPadding: 0
+                    font: nameLabel.font
+                    function commit() {
+                        if (!visible) return
+                        visible = false
+                        // Left as it was shown, it is not renamed to that.
+                        if (renameField.node && text.trim() !== Studio.NodeStyle.nameOf(renameField.node)) root.manager.renameNode(renameField.node, text)
+                    }
+                    onEditingFinished: commit()
+                    onActiveFocusChanged: if (!activeFocus) commit()
+                    Keys.onEscapePressed: visible = false
+                    Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: !root.showsPicked
+                text: {
+                    if (root.several) {
+                        let kinds = [...new Set(root.selection.map(n => Studio.JSDocParser.getNodeName(n)))]
+                        return kinds.length === 1 ? i18n("All %1 · shared settings", kinds[0]) : kinds.join(" · ")
+                    }
+                    return (root.codeRevision >= 0 && root.codeContext(root.element)) || elementWords.text
+                }
+                font: Studio.SettingStyle.smallFont
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+
+            // A picked node's line: where the code writes it, or its family
+            // and the element it is on, "Color · on IMG_2231.mov".
+            RowLayout {
+                id: pickedLine
+                Layout.fillWidth: true
+                visible: root.showsPicked
+                spacing: 0
+                readonly property string code: root.codeRevision >= 0 && root.showsPicked ? root.codeContext(root.shown) : ""
+
+                Label {
+                    Layout.fillWidth: pickedLine.code !== ""
+                    Layout.minimumWidth: pickedLine.code !== "" ? 0 : Math.ceil(implicitWidth)
+                    text: pickedLine.code || (root.showsPicked ? Studio.NodeFacts.familyOf(root.shown) + " · " : "")
+                    font: Studio.SettingStyle.smallFont
+                    color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    elide: Text.ElideRight
+                }
+                Label {
+                    id: onElement
+                    objectName: "inspectorElementLink"
+                    readonly property string elementName: Studio.NodeStyle.nameOf(root.element)
+                    // Whole pixels, as the layout hands them out, so it does not elide by a fraction.
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: Math.ceil(implicitWidth)
+                    Layout.maximumWidth: Math.ceil(implicitWidth)
+                    visible: pickedLine.code === ""
+                    text: i18nc("@info an effect applied to an element", "on %1", onElement.elementName)
+                    font: Studio.SettingStyle.smallFont
+                    color: elementHover.hovered ? Kirigami.Theme.textColor : Studio.SettingStyle.muted(Kirigami.Theme)
+                    Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                    elide: Text.ElideRight
+                    Accessible.role: Accessible.Link
+                    Accessible.name: i18nc("@action select an element", "Select %1", onElement.elementName)
+                    Accessible.onPressAction: root.elementRequested()
+                    HoverHandler {
+                        id: elementHover
+                        cursorShape: Qt.PointingHandCursor
+                    }
+                    TapHandler { onTapped: root.elementRequested() }
+                    // Underlined while hovered, as a link, without its colour.
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 1
+                        width: Math.min(parent.width, parent.contentWidth)
+                        height: 1
+                        color: parent.color
+                        opacity: elementHover.hovered ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                    }
+                    ToolTip.text: i18nc("@info:tooltip", "Select %1", onElement.elementName)
+                    ToolTip.visible: elementHover.hovered && onElement.truncated
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+        }
+
+        ToolButton {
+            objectName: "inspectorPin"
+            Accessible.name: ToolTip.text
+            Layout.alignment: Qt.AlignTop
+            visible: !root.several
+            icon.name: "window-pin"
+            display: AbstractButton.IconOnly
+            checkable: true
+            checked: root.pinned
+            onClicked: { root.pinToggled(); checked = Qt.binding(() => root.pinned) }
+            ToolTip.text: root.pinned ? i18n("Follow the selection again") : i18n("Pin %1", Studio.NodeStyle.nameOf(root.element))
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+
+        ToolButton {
+            objectName: "inspectorMenu"
+            Accessible.name: ToolTip.text
+            Layout.alignment: Qt.AlignTop
+            icon.name: "overflow-menu"
+            display: AbstractButton.IconOnly
+            onClicked: if (root.menu) root.menu.load().popup(this, 0, height)
+            ToolTip.text: i18n("More")
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+
+    function beginRename() {
+        renameField.node = root.shown
+        renameField.text = Studio.NodeStyle.nameOf(root.shown)
+        renameField.visible = true
+        renameField.forceActiveFocus()
+        renameField.selectAll()
+    }
+
+    Rectangle {
+        anchors.bottom: parent.bottom
+        width: parent.width
+        height: 1
+        color: Studio.SettingStyle.separator(Kirigami.Theme)
+    }
+}

@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Effects
+import org.kde.kirigami as Kirigami
+
+// The line a before/after comparison is split at: dragged anywhere along its
+// length or by its round grip, with "Before" and "After" on either side.
+// Double-clicking the grip puts it back in the middle.
+Item {
+    id: divider
+
+    // The compared picture on screen.
+    property rect frame
+    // Where the line is, as a fraction across `frame`; the view keeps it while the comparison is off.
+    property real split: 0.5
+    property bool shown: true
+
+    readonly property real lineX: Math.round(frame.x + frame.width * split)
+    // The stretch of the picture's height inside the view, which the line runs
+    // along: a long text reaches far past it, taller than its shadow's layer can be.
+    readonly property real lineTop: Math.max(frame.y, 0)
+    readonly property real lineSpan: Math.max(0, Math.min(frame.y + frame.height, height) - lineTop)
+
+    anchors.fill: parent
+    opacity: shown && frame.width > 0 ? 1 : 0
+    visible: opacity > 0
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+    function splitAt(x) { return frame.width > 0 ? Math.max(0, Math.min(1, (x - frame.x) / frame.width)) : 0.5 }
+
+    // A pill over the picture, legible on any footage.
+    component Tag: Label {
+        color: "white"
+        font.pointSize: Kirigami.Theme.smallFont.pointSize
+        font.weight: Font.Medium
+        leftPadding: 6
+        rightPadding: 6
+        topPadding: 1
+        bottomPadding: 1
+        background: Rectangle { radius: height / 2; color: Qt.rgba(0, 0, 0, 0.6) }
+    }
+
+    Tag {
+        text: i18nc("@info the unprocessed half of a comparison", "Before")
+        x: divider.frame.x + 12
+        y: divider.lineTop + 12
+        opacity: divider.lineX - x > width + 12 ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    Tag {
+        text: i18nc("@info the processed half of a comparison", "After")
+        x: divider.lineX + 12
+        y: divider.lineTop + 12
+        opacity: divider.frame.x + divider.frame.width - x > width + 12 ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    // The line, with a soft shadow either side so it reads over white too.
+    Rectangle {
+        x: divider.lineX - 1
+        y: divider.lineTop
+        width: 2
+        height: divider.lineSpan
+        color: "white"
+        layer.enabled: true
+        layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.4; shadowOpacity: 0.5; shadowColor: "black" }
+    }
+
+    // A grab strip along the whole line, wider than it looks.
+    MouseArea {
+        x: divider.lineX - 6
+        y: divider.lineTop
+        width: 12
+        height: divider.lineSpan
+        cursorShape: Qt.SplitHCursor
+        preventStealing: true
+        onPositionChanged: (mouse) => { if (pressed) divider.split = divider.splitAt(mapToItem(divider, mouse.x, 0).x) }
+    }
+
+    Rectangle {
+        width: 32
+        height: 32
+        radius: 16
+        x: divider.lineX - width / 2
+        y: Math.round(divider.lineTop + divider.lineSpan / 2 - height / 2)
+        color: "white"
+        scale: gripArea.pressed ? 0.94 : gripArea.containsMouse ? 1.08 : 1
+        Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+        layer.enabled: true
+        layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.5; shadowVerticalOffset: 2; shadowOpacity: 0.45; shadowColor: "black" }
+
+        // Two chevrons pointing apart.
+        Canvas {
+            anchors.centerIn: parent
+            width: 16
+            height: 12
+            onPaint: {
+                let ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                ctx.strokeStyle = "#232629"
+                ctx.lineWidth = 1.6
+                ctx.beginPath()
+                ctx.moveTo(5, 1); ctx.lineTo(0.8, 6); ctx.lineTo(5, 11)
+                ctx.moveTo(11, 1); ctx.lineTo(15.2, 6); ctx.lineTo(11, 11)
+                ctx.stroke()
+            }
+        }
+
+        MouseArea {
+            id: gripArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.SplitHCursor
+            preventStealing: true
+            property real grabOffset: 0
+            onPressed: (mouse) => grabOffset = mouse.x - width / 2
+            onPositionChanged: (mouse) => { if (pressed) divider.split = divider.splitAt(mapToItem(divider, mouse.x - grabOffset, 0).x) }
+            onDoubleClicked: recentre.start()
+        }
+    }
+
+    NumberAnimation {
+        id: recentre
+        target: divider
+        property: "split"
+        to: 0.5
+        duration: Kirigami.Units.longDuration
+        easing.type: Easing.OutCubic
+    }
+}

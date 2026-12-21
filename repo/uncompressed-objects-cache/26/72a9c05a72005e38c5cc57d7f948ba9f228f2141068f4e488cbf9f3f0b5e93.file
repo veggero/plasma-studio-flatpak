@@ -1,0 +1,197 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The EQ drawn the way it is heard: frequency across on a log scale, gain up,
+// the sound's spectrum behind, the curve the bands add up to, and one
+// numbered handle per band - dragged for frequency and gain, wheeled for Q,
+// double-clicked into the empty graph to add one.
+Rectangle {
+    id: graph
+
+    required property Studio.FilterCurveModel model
+    // dB per point, spread like the curve; empty for none.
+    property var spectrum: []
+    property int selected: 0
+    // The dB at the top edge; the bottom is its negative.
+    property real range: 18
+    readonly property int curvePoints: 160
+
+    signal bandPicked(int index)
+    signal bandMoved(int index, real frequency, real gain, real q)
+    signal bandAdded(real frequency, real gain)
+    signal bandMenuRequested(int index, real x, real y)
+    signal dragStarted()
+    signal dragFinished()
+
+    // One colour per band number, the same wherever it is drawn.
+    readonly property var bandColors: ["#9b59b6", "#27ae60", "#f67400", "#fdbc4b", "#3daee9", "#e93d58", "#1abc9c", "#c9ce3b"]
+    function bandColor(i) { return graph.bandColors[i % graph.bandColors.length] }
+
+    readonly property real centre: height / 2
+    readonly property real pxPerDb: height / 2 / (range + 0.4)
+    function yOf(db) { return graph.centre - db * graph.pxPerDb }
+    function dbAt(y) { return (graph.centre - y) / graph.pxPerDb }
+
+    implicitHeight: Kirigami.Units.gridUnit * 6.6
+    radius: Kirigami.Units.cornerRadius
+    color: "#16181b"
+    clip: true
+
+    // Decades and their halves, and the dB grid.
+    Repeater {
+        model: [50, 100, 500, 1000, 5000, 10000]
+        Item {
+            required property var modelData
+            x: graph.model.xOf(modelData, graph.width)
+            height: graph.height
+            Rectangle { width: 1; height: parent.height; color: Qt.rgba(1, 1, 1, 0.07) }
+            Text {
+                x: 3
+                y: graph.height - height - 2
+                text: modelData >= 1000 ? (modelData / 1000) + "k" : modelData
+                font.pixelSize: 9
+                color: Qt.rgba(1, 1, 1, 0.4)
+            }
+        }
+    }
+    Repeater {
+        model: [-12, -6, 6, 12]
+        Rectangle {
+            required property var modelData
+            y: Math.round(graph.yOf(modelData))
+            width: graph.width
+            height: 1
+            color: Qt.rgba(1, 1, 1, 0.035)
+        }
+    }
+    Rectangle { y: Math.round(graph.centre); width: graph.width; height: 1; color: Qt.rgba(1, 1, 1, 0.12) }
+
+    Shape {
+        anchors.fill: parent
+        preferredRendererType: Shape.CurveRenderer
+
+        // The spectrum, from the floor up: -100 dBFS at the bottom, -20 near the top.
+        ShapePath {
+            strokeColor: "transparent"
+            fillColor: Qt.alpha(Kirigami.Theme.highlightColor, 0.13)
+            PathPolyline {
+                path: {
+                    let s = graph.spectrum, n = s.length, out = [Qt.point(0, graph.height)]
+                    for (let i = 0; i < n; ++i) {
+                        let f = Math.max(0, Math.min(1, (s[i] + 100) / 80))
+                        out.push(Qt.point(i / (n - 1) * graph.width, graph.height * (1 - 0.9 * f)))
+                    }
+                    out.push(Qt.point(graph.width, graph.height))
+                    return n > 1 ? out : []
+                }
+            }
+        }
+
+        ShapePath {
+            strokeColor: Kirigami.Theme.highlightColor
+            strokeWidth: 2
+            fillColor: "transparent"
+            joinStyle: ShapePath.RoundJoin
+            PathPolyline {
+                path: {
+                    let r = graph.model.text.length >= 0 ? graph.model.response(graph.curvePoints) : [], out = []
+                    for (let i = 0; i < r.length; ++i)
+                        out.push(Qt.point(i / (r.length - 1) * graph.width, Math.max(-2, Math.min(graph.height + 2, graph.yOf(r[i])))))
+                    return out
+                }
+            }
+        }
+    }
+
+    // A double-click where there is no band puts one there.
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton
+        onDoubleClicked: (mouse) => graph.bandAdded(graph.model.frequencyAt(mouse.x, graph.width), Math.round(graph.dbAt(mouse.y) * 10) / 10)
+    }
+
+    // Counted, so a drag keeps its handle while every move rewrites the bands.
+    Repeater {
+        model: graph.model.count
+
+        Rectangle {
+            id: handle
+            required property int index
+            readonly property var modelData: graph.model.bands[handle.index] ?? { frequency: 1000, gain: 0, q: 1, hasGain: false }
+            readonly property bool current: handle.index === graph.selected
+            readonly property real cx: graph.model.xOf(modelData.frequency, graph.width)
+            readonly property real cy: graph.yOf(modelData.hasGain ? modelData.gain : 0)
+
+            width: (current ? 14 : 12) + (handleArea.containsMouse || handleArea.pressed ? 2 : 0)
+            height: width
+            radius: width / 2
+            x: cx - width / 2
+            y: cy - height / 2
+            z: current ? 2 : 1
+            color: graph.bandColor(handle.index)
+            border.width: current ? 2 : 0
+            border.color: "white"
+            scale: handleArea.pressed ? 1.15 : 1
+            Behavior on width { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+            Text {
+                anchors.centerIn: parent
+                text: handle.index + 1
+                color: "white"
+                font.pixelSize: 9
+                font.bold: true
+            }
+
+            MouseArea {
+                id: handleArea
+                anchors.fill: parent
+                anchors.margins: -4
+                hoverEnabled: true
+                preventStealing: true
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                property point grab
+
+                onPressed: (mouse) => {
+                    graph.bandPicked(handle.index)
+                    if (mouse.button === Qt.RightButton) {
+                        let p = mapToItem(graph, mouse.x, mouse.y)
+                        graph.bandMenuRequested(handle.index, p.x, p.y)
+                        return
+                    }
+                    let p = mapToItem(graph, mouse.x, mouse.y)
+                    grab = Qt.point(p.x - handle.cx, p.y - handle.cy)
+                    graph.dragStarted()
+                }
+                onPositionChanged: (mouse) => {
+                    if (!pressed || !(pressedButtons & Qt.LeftButton)) return
+                    let p = mapToItem(graph, mouse.x, mouse.y)
+                    let x = Math.max(0, Math.min(graph.width, p.x - grab.x)), y = Math.max(0, Math.min(graph.height, p.y - grab.y))
+                    // Shift holds the frequency, for a gain change alone.
+                    let hz = mouse.modifiers & Qt.ShiftModifier ? handle.modelData.frequency : graph.model.frequencyAt(x, graph.width)
+                    graph.bandMoved(handle.index, hz, Math.round(graph.dbAt(y) * 10) / 10, handle.modelData.q)
+                }
+                onReleased: (mouse) => { if (mouse.button === Qt.LeftButton) graph.dragFinished() }
+                onCanceled: graph.dragFinished()
+                onWheel: (wheel) => {
+                    let steps = wheel.angleDelta.y / 120
+                    graph.bandPicked(handle.index)
+                    graph.bandMoved(handle.index, handle.modelData.frequency, handle.modelData.gain,
+                                    handle.modelData.q * Math.pow(1.12, steps))
+                }
+
+                ToolTip.visible: containsMouse && !pressed
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18n("Band %1: drag to move, scroll for Q, right-click for more", handle.index + 1)
+            }
+        }
+    }
+}

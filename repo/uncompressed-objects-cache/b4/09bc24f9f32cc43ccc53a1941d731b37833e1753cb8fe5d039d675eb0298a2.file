@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// The canvas's dot grid, `gridStep` canvas units apart, moving and scaling with
+// the view; zoomed far out, every other dot drops so the grid never turns grey.
+Item {
+    id: dots
+
+    property real zoom: 1
+    property real gridStep: 20
+    property real viewX: 0
+    property real viewY: 0
+    property color color: "black"
+
+    clip: true
+
+    readonly property real step: {
+        let s = dots.gridStep * dots.zoom
+        while (s < 12) s *= 2
+        return s
+    }
+    readonly property int tile: Math.max(1, Math.round(dots.step))
+    readonly property string fill: String(Qt.rgba(dots.color.r, dots.color.g, dots.color.b, 1)).replace("#", "%23")
+
+    Image {
+        x: -dots.mod(dots.viewX * dots.zoom, dots.tile) - dots.tile
+        y: -dots.mod(dots.viewY * dots.zoom, dots.tile) - dots.tile
+        width: dots.width + dots.tile * 2
+        height: dots.height + dots.tile * 2
+        fillMode: Image.Tile
+        horizontalAlignment: Image.AlignLeft
+        verticalAlignment: Image.AlignTop
+        smooth: false
+        source: "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='" + dots.tile + "' height='" + dots.tile
+              + "'><circle cx='" + dots.tile / 2 + "' cy='" + dots.tile / 2 + "' r='1.1' fill='" + dots.fill + "' fill-opacity='" + dots.color.a + "'/></svg>"
+    }
+
+    function mod(a, n) { return ((a % n) + n) % n }
+}

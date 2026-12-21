@@ -1,0 +1,234 @@
+/**
+ * @create Placeable
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Draw-to-create for Placeable nodes: dragging over the preview makes the
+// armed component at the drawn position and size, as one undo step. Its size
+// goes where the node's sizeSpec says, so a control's box is drawn the same way.
+Studio.EditorTool {
+    id: tool
+
+    // What the footer says about how the tool is used.
+    property string hint: i18nc("footer: %1 is a node's name", "Drag or click to add a %1 · Esc to stop",
+                                Studio.JSDocParser.parse(tool.toolComponent).name)
+    // Below this many screen pixels of drag nothing is drawn: a click is not a draw.
+    readonly property real createThreshold: 3
+    // Whether a click on empty page makes one at its usual size, centred there.
+    property bool clickCreates: true
+    // The smallest box a drag leaves; one under it grows away from the press point.
+    property size minimumSize: Qt.size(0, 0)
+    // The mapping frozen at press: { vx, vy, sx, sy, nx, ny }.
+    property var frame: null
+    // The node being drawn: { node, placement, originX, originY, originW, originH, ox, oy, baseTx, baseTy }.
+    property var live: null
+    property bool drawing: false
+    property point anchor: Qt.point(0, 0)
+    // The anchor corner in element coordinates, snapped once at press.
+    property point anchorElement: Qt.point(0, 0)
+    property point pointer: Qt.point(0, 0)
+    property int mods: Studio.ModifierWatcher.modifiers
+    onModsChanged: if (drawing) updateDraw()
+
+    Studio.SourcePrompt { id: sourcePrompt; manager: tool.manager }
+
+    SnapOverlay {
+        id: snap
+        space: tool.space
+        group: tool.node
+        snapping: tool.snapEnabled
+        guideLines: tool.snapGuides
+        targets: tool.snapTargets
+        thresholdPx: tool.snapDistance
+    }
+
+    // With no previewed node, overlay pixels are the coordinates.
+    function freezeFrame() {
+        frame = node ? { vx: viewRect.x, vy: viewRect.y, sx: space.scaleX, sy: space.scaleY, nx: node.x, ny: node.y }
+                     : { vx: 0, vy: 0, sx: 1, sy: 1, nx: 0, ny: 0 }
+    }
+
+    // Screen pixels to the zero-based, node-local coordinates dropOntoCanvas takes.
+    function framePoint(px, py) {
+        let f = frame
+        return Qt.point(f.vx + px / f.sx - f.nx, f.vy + py / f.sy - f.ny)
+    }
+
+    // Snap first, constrain second, so a Ctrl-drag is always exactly square.
+    function drawnRect(px, py) {
+        let a = anchorElement, p = snapPointer(px, py)
+        return Studio.DragConstraints.creationRect(a.x, a.y, p.x, p.y, mods)
+    }
+
+    function snapPointer(px, py) {
+        let p = framePoint(px, py)
+        return snap.snapPoint(p.x, p.y)
+    }
+
+    // Make the node, size it and place it, inside the gesture the press opened.
+    function createLive(r) {
+        let newNode = manager ? manager.createNode(toolComponent, 100, 100) : null
+        if (!newNode) return false
+        Studio.NewShapeStyle.dress(manager, newNode)
+        let size = sizeSpec(newNode)
+        if (size) {
+            setProp(newNode, size.width, Math.max(1, r.width))
+            setProp(newNode, size.height, Math.max(1, r.height))
+        }
+        manager.dropOntoCanvas(newNode, r.x, r.y)
+        tool.timeOnPage(newNode)
+        let group = manager.activeNode
+        let placement = group ? manager.placementIn(newNode, group) : null
+        live = {
+            node: newNode, sizeNode: size ? newNode : null,
+            placement: placement, originX: r.x, originY: r.y,
+            originW: Math.max(1, r.width), originH: Math.max(1, r.height),
+            ox: newNode.x, oy: newNode.y, baseTx: placement?.translationX ?? 0, baseTy: placement?.translationY ?? 0
+        }
+        return true
+    }
+
+    // One frame of the drag: create past the threshold, then write the size
+    // and slide the placement to keep the box's top-left where the maths put it.
+    function updateDraw() {
+        if (!drawing) return
+        let r = drawnRect(pointer.x, pointer.y)
+        if (!live) {
+            if (r.width * frame.sx < createThreshold && r.height * frame.sy < createThreshold) return
+            if (!createLive(grownFrom(r, anchorElement, minimumSize))) cancelDraw()
+            return
+        }
+        updateLive(grownFrom(r, anchorElement, minimumSize))
+    }
+
+    // Mask tools also update their drag feedback here.
+    function updateLive(r) { resizeLive(r) }
+
+    function resizeLive(r) {
+        let size = sizeSpec(live.sizeNode)
+        if (size) {
+            setProp(live.sizeNode, size.width, Math.max(1, r.width))
+            setProp(live.sizeNode, size.height, Math.max(1, r.height))
+        }
+        if (live.placement) {
+            let kx = Math.max(1, r.width) / live.originW, ky = Math.max(1, r.height) / live.originH
+            setPlacementTranslation(live.placement, live.baseTx + (r.x - live.originX) - live.ox * (kx - 1), live.baseTy + (r.y - live.originY) - live.oy * (ky - 1))
+        }
+    }
+
+    function beginDraw(px, py) {
+        if (toolComponent === "") return
+        freezeFrame()
+        setInteracting(true)
+        snap.begin(null)
+        anchor = Qt.point(px, py)
+        let a = framePoint(px, py)
+        anchorElement = snap.snapPoint(a.x, a.y)
+        pointer = anchor
+        drawing = true
+        beginEdit(i18n("Create %1", Studio.JSDocParser.getNodeName(toolComponent)))
+        dragStarted()
+    }
+
+    // A click that drew nothing edits what it landed on, or makes one at its
+    // usual size there - asking a file-reading component for its file.
+    function endDraw() {
+        if (!drawing) return
+        flushDrag()
+        drawing = false
+        let created = live ? live.node : null
+        let at = framePoint(anchor.x, anchor.y)
+        live = null
+        frame = null
+        snap.end()
+        setInteracting(false)
+        if (!created) {
+            cancelEdit()
+            dragEnded()
+            let existing = editableUnder(anchor.x, anchor.y)
+            if (existing) { requestEdit(existing); return }
+            if (tool.clickCreates || componentNeedsSource()) createFromClick(at)
+            return
+        }
+        endEdit()
+        dragEnded()
+        // Before the selection moves: the armed tool then swaps to the node's @edit module and this item is deleted.
+        sourcePrompt.promptFor(created, true)
+        selectCreated(created)
+        // One shape per arming, as Path and Text: the new one stands selected, handles and all.
+        finished()
+    }
+
+    // What a click makes: a shape a fifth of the page across, whatever the page's resolution; null leaves the node's own size.
+    function clickSize(made) {
+        let page = tool.node
+        if (!page || !(page.width > 0 && page.height > 0)) return null
+        let side = Math.round(Math.min(page.width, page.height) / 5)
+        return Qt.size(side, side)
+    }
+
+    function createFromClick(at) {
+        beginEdit(i18n("Create %1", Studio.JSDocParser.getNodeName(toolComponent)))
+        let made = manager.createNode(toolComponent, 100, 100)
+        Studio.NewShapeStyle.dress(manager, made)
+        let size = made ? sizeSpec(made) : null
+        let usual = size ? clickSize(made) : null
+        if (usual) {
+            manager.setNodeProperty(made, size.width, usual.width)
+            manager.setNodeProperty(made, size.height, usual.height)
+        }
+        // Centred on the click when its size is known before its file opens.
+        if (made) manager.dropOntoCanvas(made, at.x - (made.width || 0) / 2, at.y - (made.height || 0) / 2)
+        if (made) tool.timeOnPage(made)
+        endEdit()
+        if (!made) return
+        sourcePrompt.promptFor(made, true)
+        selectCreated(made)
+        finished()
+    }
+
+    function cancelDraw() {
+        if (!drawing) return false
+        drawing = false
+        live = null
+        frame = null
+        snap.end()
+        setInteracting(false)
+        cancelEdit()
+        dragEnded()
+        return true
+    }
+
+    function cancelDrag() { return cancelDraw() }
+
+    // Whether the armed component reads a file it draws nothing without.
+    function componentNeedsSource() {
+        let types = Studio.JSDocParser.parse(tool.toolComponent).ui_node
+        for (let key in types) {
+            let type = Studio.JSDocParser.parseType(types[key])
+            if (type.kind === Studio.PropertyKind.Path && !type.saveDialog) return true
+        }
+        return false
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        enabled: tool.active
+        cursorShape: Qt.CrossCursor
+        preventStealing: true
+        onPressed: (mouse) => tool.beginDraw(mouse.x, mouse.y)
+        onPositionChanged: (mouse) => {
+            if (!tool.drawing) return
+            tool.pointer = Qt.point(mouse.x, mouse.y)
+            tool.scheduleDrag(tool.updateDraw)
+        }
+        onReleased: tool.endDraw()
+        onCanceled: tool.cancelDraw()
+    }
+}

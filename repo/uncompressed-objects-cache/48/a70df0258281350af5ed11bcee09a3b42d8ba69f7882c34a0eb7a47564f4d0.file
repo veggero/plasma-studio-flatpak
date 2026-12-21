@@ -1,0 +1,450 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Path
+ * @description A free vector shape, drawn point by point.
+ * @keywords bezier shape pen vector draw
+ * @typedef {Element2D} Path
+ * @category Vector Graphics
+ * @icon editpath
+ * @weight 95
+ * @param {color} fillColor - Fill color
+ * @param {svgpath} path - Path
+ * @internal {combobox<Even-odd,Nonzero>} fillRule - Fill rule
+ */
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+
+Studio.Element2D {
+    id: root
+
+    // Assigned rather than bound: Shape re-emits boundingRectChanged several
+    // times per layout pass, and a binding re-entered mid-evaluation is
+    // severed as a loop. Non-re-entrant, as writing these can re-emit
+    // synchronously through a Gradient's endpoints.
+    property bool _syncing: false
+    property bool _syncPending: false
+    function syncGeometry() {
+        if (_syncing) { _syncPending = true; return; }
+        _syncing = true;
+        do {
+            _syncPending = false;
+            // A stroke outside the path reaches past the fill's box; a trimmed one keeps the box of all of it.
+            let b = root.trimmed && root.strokeAlign !== "Inside" && reach.boundingRect.width > 0 ? reach.boundingRect
+                : root.sided && root.strokeAlign === "Outside" && side.item ? side.item.bounds
+                : root.pieced ? root.piecesBox() : shape.boundingRect;
+            // `shape` holds the pictures' boxes, which a stroke's own box knows nothing of.
+            if (root.pictures.length && b !== shape.boundingRect) b = root.unite(b, shape.boundingRect);
+            if (width !== b.width) width = b.width;
+            if (height !== b.height) height = b.height;
+            if (x !== b.x) x = b.x;
+            if (y !== b.y) y = b.y;
+        } while (_syncPending);
+        _syncing = false;
+    }
+
+    Component.onCompleted: syncGeometry()
+    // Which shape measures the box changes with the stroke's side, not its path.
+    onStrokeAlignChanged: syncGeometry()
+    onSidedChanged: syncGeometry()
+    onTrimmedChanged: syncGeometry()
+    // Once its pieces are made or gone.
+    onPiecedChanged: Qt.callLater(syncGeometry)
+
+    // A flat gradient rendering as the solid fillColor, so a Gradient node can
+    // override gradientItem with a real one.
+    property ShapeGradient gradientItem: LinearGradient {
+        x1: 0; y1: 0
+        x2: root.width; y2: root.height
+        GradientStop {position: 0; color: root.fillColor}
+        GradientStop {position: 1; color: root.fillColor}
+    }
+    property string fillColor: "black"
+    // The Outline whose stroke this shape draws, passed down the chain like the
+    // path and the fill; a shape without one draws no stroke.
+    property Item strokeNode: null
+    readonly property string strokeColor: root.strokeNode?.strokeColor ?? "black"
+    readonly property real strokeWidth: root.strokeNode?.strokeWidth ?? -1
+    readonly property string strokeStyle: root.strokeNode?.strokeStyle ?? "Solid"
+    readonly property real dashLength: root.strokeNode?.dashLength ?? 4
+    readonly property real dashGap: root.strokeNode?.dashGap ?? 2
+    readonly property string capStyle: root.strokeNode?.capStyle ?? "Square"
+    readonly property string joinStyle: root.strokeNode?.joinStyle ?? "Bevel"
+    // Which side of the path the stroke's width lies: "Inside", "Center" or "Outside".
+    readonly property string strokeAlign: root.strokeNode?.strokeAlign ?? "Center"
+    // The stretch of the path the stroke covers, as shares of its length, and how far that is moved along it.
+    readonly property real trimStart: root.strokeNode?.trimStart ?? 0
+    readonly property real trimEnd: root.strokeNode?.trimEnd ?? 1
+    readonly property real trimOffset: root.strokeNode?.trimOffset ?? 0
+    // Whether the subpaths are trimmed one after another rather than all at once.
+    readonly property bool trimInTurn: root.strokeNode?.trimOrder === "One by one"
+    // A texture provider filling the shape in place of the gradient, a texel
+    // to a unit from the corner of its box unless `fillTransform` lays it otherwise.
+    property Item fillTexture: null
+    property matrix4x4 fillTransform: Qt.matrix4x4(1, 0, 0, root.x, 0, 1, 0, root.y, 0, 0, 1, 0, 0, 0, 0, 1)
+
+    property string path
+    // While `partStates` holds a state for each, the path is drawn as these parts
+    // instead: { path, x, y, width, height } each, the box being the room it may
+    // take, which the shape's box keeps.
+    property var parts: []
+    // { opacity, a, b, c, d, tx, ty, blur, x, y, width, height } per part: the affine
+    // placing it in the path's units, its blur radius and its box so placed.
+    property var partStates: []
+    readonly property bool drawsParts: root.partStates.length > 0 && root.partStates.length === root.parts.length
+    // Letters with no outline, colour emoji, drawn over the fill as their font draws them:
+    // { text, family, pixelSize, x, y, box } each, `x, y` the pen on the baseline (SvgHelper.textPictures).
+    property var pictures: []
+    // Off while the parts come in: the pictures come in once they are all in.
+    property bool picturesShown: true
+    // Where subpaths overlap: "Even-odd" leaves every second overlap empty,
+    // "Nonzero" fills it unless the subpaths run opposite ways.
+    property string fillRule: "Even-odd"
+    // What the fill draws: the path, or for the nonzero rule the same region as
+    // a path the even-odd rule fills alike, which the curve renderer draws reliably.
+    readonly property bool ownFill: root.fillRule === "Nonzero"
+    readonly property string fillPath: root.ownFill ? Studio.SvgHelper.evenOddOf(root.path) : root.path
+
+    // A path of many outlines - a long text - drawn a piece at a time
+    // (SvgHelper.drawingPieces): where each piece draws as the whole would,
+    // under no stroke or a solid one on the path itself.
+    readonly property var pieces: !root.ownFill && !root.trimmed && !(root.dashed && root.strokeWidth > 0)
+        ? Studio.SvgHelper.drawingPieces(root.path) : []
+    readonly property bool pieced: root.pieces.length > 1
+    // What the pieces cover, and the room the parts take in `shape`.
+    function piecesBox() {
+        let box = null
+        const boxes = Array.from({ length: pieceShapes.count }, (_, i) => pieceShapes.itemAt(i)?.boundingRect)
+        if (root.parts.length || root.pictures.length) boxes.push(shape.boundingRect)
+        for (const b of boxes) box = root.unite(box, b)
+        return box ?? shape.boundingRect
+    }
+    // The box holding both, an empty one or none counting for nothing.
+    function unite(a, b) {
+        if (!b || b.width <= 0 && b.height <= 0) return a
+        if (!a || a.width <= 0 && a.height <= 0) return b
+        return Qt.rect(Math.min(a.x, b.x), Math.min(a.y, b.y),
+                       Math.max(a.x + a.width, b.x + b.width) - Math.min(a.x, b.x),
+                       Math.max(a.y + a.height, b.y + b.height) - Math.min(a.y, b.y))
+    }
+
+    // Dots are strokes of next to no length, which only a round cap draws.
+    readonly property bool dotted: root.strokeStyle === "Dot" || root.strokeStyle === "Dash dot"
+    readonly property bool dashed: root.strokeStyle !== "Solid"
+    readonly property var dashes: root.strokeStyle === "Dot" ? [0.05, root.dashGap]
+        : root.strokeStyle === "Dash dot" ? [root.dashLength, root.dashGap, 0.05, root.dashGap] : [root.dashLength, root.dashGap]
+    readonly property bool sided: root.strokeWidth > 0 && root.strokeAlign !== "Center"
+    // How wide the stroke is drawn: twice its width when it is kept to one side.
+    readonly property real penWidth: root.sided ? root.strokeWidth * 2 : root.strokeWidth
+    readonly property bool trimmed: root.strokeWidth > 0 && Math.abs(root.trimEnd - root.trimStart) < 1
+    // The path the stroke follows: all of it, or the trimmed stretch already cut into its dashes.
+    readonly property string strokePath: root.trimmed
+        ? Studio.PathTrim.trimmed(root.path, root.trimStart, root.trimEnd, root.trimOffset, root.trimInTurn,
+                                  root.dashed ? root.dashes.map(d => d * root.penWidth) : [])
+        : root.path
+    // The fill drawn on a path of its own: by its own rule, or under a stroke that covers less than the path.
+    readonly property bool fillApart: root.ownFill || root.trimmed
+
+    // One stroke's look, for the stroke drawn on the path or to one side of it.
+    component Stroke: ShapePath {
+        id: stroke
+        property real width: root.strokeWidth
+        property string svg: root.strokePath
+        strokeColor: width < 0 ? "transparent" : root.strokeColor
+        strokeWidth: width < 0 ? 1 : width
+        strokeStyle: root.dashed && !root.trimmed ? ShapePath.DashLine : ShapePath.SolidLine
+        dashPattern: root.dashes
+        capStyle: root.dotted || root.capStyle === "Round" ? ShapePath.RoundCap
+                : root.capStyle === "Flat" ? ShapePath.FlatCap : ShapePath.SquareCap
+        joinStyle: root.joinStyle === "Miter" ? ShapePath.MiterJoin
+                 : root.joinStyle === "Round" ? ShapePath.RoundJoin : ShapePath.BevelJoin
+        miterLimit: root.strokeNode?.miterLimit ?? 2
+        fillColor: "transparent"
+        // A gradient that is not drawn as it is laid out says how: an elliptical one.
+        fillTransform: root.gradientItem?.fillMatrix ?? Qt.matrix4x4()
+        PathSvg { path: stroke.svg }
+    }
+
+    // How many pixels one of our units is worth where we are shown. A Shape
+    // cannot see the texture above magnifying it, so it draws this much larger
+    // into a surface that is then sampled one texel per pixel.
+    readonly property real density: Studio.Placement.renderDensity(textureWidth, width, height)
+
+    Item {
+        id: surface
+        width: root.width * root.density
+        height: root.height * root.density
+        visible: false
+
+        // The fill, and the stroke when it is centred on the path.
+        Shape {
+            id: shape
+            x: -root.x * root.density
+            y: -root.y * root.density
+            transformOrigin: Item.TopLeft
+            scale: root.density
+
+            preferredRendererType: Shape.CurveRenderer
+            onBoundingRectChanged: root.syncGeometry()
+            opacity: root.drawsParts ? 0 : 1
+
+            // The parts' room, and the pictures'.
+            ShapePath {
+                strokeColor: "transparent"
+                fillColor: "transparent"
+                PathPolyline {
+                    path: root.parts.concat(root.pictures.map(p => p.box))
+                        .reduce((at, p) => at.concat([Qt.point(p.x, p.y), Qt.point(p.x + p.width, p.y + p.height)]), [])
+                }
+            }
+
+            // A texture fill is a path of its own: a ShapePath that once had a
+            // fill item keeps drawing it after it is taken away.
+            ShapePath {
+                strokeColor: "transparent"
+                fillItem: root.fillTexture
+                fillTransform: root.fillTransform
+                PathSvg { path: root.fillTexture && !root.pieced ? root.fillPath : "" }
+            }
+            // A fill of its own, under the stroke that follows the path itself.
+            ShapePath {
+                strokeColor: "transparent"
+                fillColor: "transparent"
+                fillGradient: root.fillApart && !root.fillTexture ? root.gradientItem : null
+                fillTransform: root.gradientItem?.fillMatrix ?? Qt.matrix4x4()
+                PathSvg { path: root.fillApart ? root.fillPath : "" }
+            }
+            Stroke {
+                id: shapePath
+                svg: root.pieced ? "" : root.strokePath
+                width: root.sided ? -1 : root.strokeWidth
+                fillGradient: root.fillTexture || root.fillApart ? null : root.gradientItem
+            }
+        }
+
+        // The pieces of a path of many outlines, drawn as `shape` would draw it whole.
+        Repeater {
+            id: pieceShapes
+            model: root.pieced ? root.pieces : []
+            delegate: Shape {
+                id: pieceShape
+                required property string modelData
+                x: shape.x
+                y: shape.y
+                transformOrigin: Item.TopLeft
+                scale: root.density
+                preferredRendererType: Shape.CurveRenderer
+                opacity: shape.opacity
+                // Once for all of them: each box taken as it comes would move
+                // the gradient and the density under every piece made before it.
+                onBoundingRectChanged: Qt.callLater(root.syncGeometry)
+
+                ShapePath {
+                    strokeColor: "transparent"
+                    fillItem: root.fillTexture
+                    fillTransform: root.fillTransform
+                    PathSvg { path: root.fillTexture ? pieceShape.modelData : "" }
+                }
+                Stroke {
+                    svg: pieceShape.modelData
+                    width: root.sided ? -1 : root.strokeWidth
+                    fillGradient: root.fillTexture ? null : root.gradientItem
+                }
+            }
+        }
+
+        // What all of a trimmed stroke would cover, which keeps its box.
+        Shape {
+            id: reach
+            visible: false
+            onBoundingRectChanged: root.syncGeometry()
+            Stroke {
+                width: root.penWidth
+                svg: root.trimmed ? root.path : ""
+            }
+        }
+
+        // A stroke to one side: drawn twice as wide, then kept to the side of
+        // the fill it belongs on. Made only for a shape that asks for it.
+        Loader {
+            id: side
+            active: root.sided
+            anchors.fill: parent
+            opacity: root.drawsParts ? 0 : 1
+            sourceComponent: Item {
+                // The stroke's reach, which a stroke outside the fill takes the box from.
+                readonly property rect bounds: sideShape.boundingRect
+                onBoundsChanged: root.syncGeometry()
+
+                // Over the part on show only, as the surface is.
+                ShaderEffect {
+                    id: aligned
+                    x: root.shown.x * root.density
+                    y: root.shown.y * root.density
+                    width: root.shown.width * root.density
+                    height: root.shown.height * root.density
+                    readonly property size texels: Qt.size(Math.max(1, Math.ceil(width * root.fit)), Math.max(1, Math.ceil(height * root.fit)))
+                    readonly property real inside: root.strokeAlign === "Inside" ? 1 : 0
+                    property var source: ShaderEffectSource {
+                        sourceItem: sideLayer; hideSource: true
+                        sourceRect: Qt.rect(aligned.x, aligned.y, aligned.width, aligned.height); textureSize: aligned.texels
+                    }
+                    property var fill: ShaderEffectSource {
+                        sourceItem: fillLayer; hideSource: true
+                        sourceRect: Qt.rect(aligned.x, aligned.y, aligned.width, aligned.height); textureSize: aligned.texels
+                    }
+                    fragmentShader: "qrc:/shaders/strokealign.frag.qsb"
+                }
+                Item {
+                    id: sideLayer
+                    anchors.fill: parent
+                    Shape {
+                        id: sideShape
+                        x: -root.x * root.density
+                        y: -root.y * root.density
+                        transformOrigin: Item.TopLeft
+                        scale: root.density
+                        preferredRendererType: Shape.CurveRenderer
+                        Stroke { width: root.strokeWidth * 2 }
+                    }
+                }
+                Item {
+                    id: fillLayer
+                    anchors.fill: parent
+                    Shape {
+                        x: -root.x * root.density
+                        y: -root.y * root.density
+                        transformOrigin: Item.TopLeft
+                        scale: root.density
+                        preferredRendererType: Shape.CurveRenderer
+                        ShapePath {
+                            strokeColor: "transparent"
+                            fillColor: "white"
+                            PathSvg { path: root.fillPath }
+                        }
+                    }
+                }
+            }
+        }
+
+        // The parts, each in a box of its own as placed, roomy enough for its stroke and blur.
+        // A stroke to one side is drawn twice as wide under the fill outside it, and centred inside.
+        Repeater {
+            model: root.parts.length
+            delegate: Item {
+                id: part
+                required property int index
+                readonly property var outline: root.parts[index]
+                readonly property var placed: root.drawsParts ? root.partStates[index] : null
+                readonly property real room: (root.strokeWidth > 0 ? root.strokeWidth * Math.max(2, root.strokeNode?.miterLimit ?? 2) : 0)
+                                             + (placed ? placed.blur * 1.5 : 0) + 1
+                readonly property real blur: placed ? placed.blur * root.density : 0
+                x: placed ? (placed.x - room - root.x) * root.density : 0
+                y: placed ? (placed.y - room - root.y) * root.density : 0
+                width: placed ? (placed.width + 2 * room) * root.density : 0
+                height: placed ? (placed.height + 2 * room) * root.density : 0
+                opacity: placed ? placed.opacity : 0
+
+                Item {
+                    id: drawn
+                    anchors.fill: parent
+
+                    Shape {
+                        preferredRendererType: Shape.CurveRenderer
+                        transform: Matrix4x4 {
+                            readonly property var p: part.placed ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0, x: 0, y: 0 }
+                            readonly property real k: root.density
+                            matrix: Qt.matrix4x4(p.a * k, p.b * k, 0, (p.tx - p.x + part.room) * k, p.c * k, p.d * k, 0, (p.ty - p.y + part.room) * k,
+                                                 0, 0, 1, 0, 0, 0, 0, 1)
+                        }
+                        Stroke {
+                            readonly property bool outside: root.sided && root.strokeAlign === "Outside"
+                            svg: outside ? part.outline.path : ""
+                            width: outside ? root.strokeWidth * 2 : -1
+                        }
+                        ShapePath {
+                            strokeColor: "transparent"
+                            fillItem: root.fillTexture
+                            fillTransform: root.fillTransform
+                            PathSvg { path: root.fillTexture ? part.outline.path : "" }
+                        }
+                        ShapePath {
+                            strokeColor: "transparent"
+                            fillColor: "transparent"
+                            fillGradient: root.ownFill && !root.fillTexture ? root.gradientItem : null
+                            fillTransform: root.gradientItem?.fillMatrix ?? Qt.matrix4x4()
+                            PathSvg { path: root.ownFill ? Studio.SvgHelper.evenOddOf(part.outline.path) : "" }
+                        }
+                        Stroke {
+                            svg: part.outline.path
+                            width: root.sided && root.strokeAlign === "Outside" ? -1 : root.strokeWidth
+                            fillGradient: root.fillTexture || root.ownFill ? null : root.gradientItem
+                        }
+                    }
+                }
+
+                // Blurred, the part is drawn through this instead.
+                ShaderEffect {
+                    anchors.fill: parent
+                    opacity: part.blur > 0 ? 1 : 0
+                    readonly property vector4d srcRect: Qt.vector4d(0, 0, 1, 1)
+                    readonly property var blurred: passes.output
+                    Studio.BlurPasses {
+                        id: passes
+                        source: ShaderEffectSource {
+                            sourceItem: part.blur > 0 ? drawn : null
+                            hideSource: true
+                            smooth: true
+                            textureSize: Qt.size(Math.max(1, Math.ceil(part.width)), Math.max(1, Math.ceil(part.height)))
+                            format: root.bitDepth > 16 ? ShaderEffectSource.RGBA32F : root.bitDepth > 8 ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
+                        }
+                        sourceSize: source.textureSize
+                        reach: Qt.vector2d(part.blur, part.blur)
+                        format: root.bitDepth > 16 ? ShaderEffectSource.RGBA32F : ShaderEffectSource.RGBA16F
+                        wanted: part.blur > 0
+                    }
+                    fragmentShader: "qrc:/shaders/blur.frag.qsb"
+                }
+            }
+        }
+
+        Repeater {
+            model: root.picturesShown ? root.pictures : []
+            delegate: Text {
+                required property var modelData
+                x: (modelData.x - root.x) * root.density
+                y: (modelData.y - root.y) * root.density - baselineOffset
+                text: modelData.text
+                font.family: modelData.family
+                font.pixelSize: Math.max(1, Math.round(modelData.pixelSize * root.density))
+                textFormat: Text.PlainText
+            }
+        }
+    }
+
+    // The part of the box on show, in whole units, which is all the surface is
+    // drawn for: a long text runs far taller than any texture can be. Held under
+    // 8192 pixels a side like every layer, by drawing it at less than its
+    // density only where even that part is too big.
+    readonly property rect shown: {
+        const r = root.renderRect
+        const x0 = Math.max(0, Math.floor(r.x)), y0 = Math.max(0, Math.floor(r.y))
+        const x1 = Math.min(root.width, Math.ceil(r.x + r.width)), y1 = Math.min(root.height, Math.ceil(r.y + r.height))
+        return Qt.rect(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0))
+    }
+    readonly property real fit: Math.min(1, 8192 / Math.max(1, root.shown.width * root.density, root.shown.height * root.density))
+
+    ShaderEffectSource {
+        sourceItem: surface
+        x: root.shown.x
+        y: root.shown.y
+        width: root.shown.width
+        height: root.shown.height
+        sourceRect: Qt.rect(root.shown.x * root.density, root.shown.y * root.density,
+                            root.shown.width * root.density, root.shown.height * root.density)
+        textureSize: Qt.size(Math.max(1, Math.ceil(sourceRect.width * root.fit)), Math.max(1, Math.ceil(sourceRect.height * root.fit)))
+        format: root.bitDepth > 16 ? ShaderEffectSource.RGBA32F : root.bitDepth > 8 ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
+    }
+}

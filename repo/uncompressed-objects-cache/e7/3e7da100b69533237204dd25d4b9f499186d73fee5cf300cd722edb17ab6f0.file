@@ -1,0 +1,156 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render bundle
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What an Interactive app export puts in its folder: the project, the media
+// it copies in with their sizes, the launcher; and anything that stops it.
+OutputSetting {
+    id: root
+    showLabel: false
+
+    readonly property var plan: bundlePlan.plan
+    // Media listed by name; the rest are counted.
+    readonly property int shown: 5
+
+    Studio.AppBundlePlan {
+        id: bundlePlan
+        node: root.node
+        manager: root.manager
+        active: root.visible
+    }
+
+    component Line: RowLayout {
+        id: line
+        property string icon
+        property string text
+        property string detail
+        property color color: Kirigami.Theme.textColor
+        // A problem is read in full; a name is cut in the middle and a detail at its end, each only past half the row.
+        property bool wrap: false
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+        Kirigami.Icon {
+            source: line.icon
+            Layout.alignment: Qt.AlignTop
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+            Layout.preferredHeight: Layout.preferredWidth
+            color: line.color
+        }
+        Label {
+            Layout.fillWidth: true
+            Layout.minimumWidth: Math.min(implicitWidth, line.width / 2)
+            text: line.text
+            wrapMode: line.wrap ? Text.WordWrap : Text.NoWrap
+            elide: line.wrap ? Text.ElideNone : Text.ElideMiddle
+            color: line.color
+            font: Studio.SettingStyle.font
+        }
+        Label {
+            visible: line.detail !== ""
+            Layout.fillWidth: true
+            Layout.maximumWidth: implicitWidth
+            Layout.minimumWidth: Math.min(implicitWidth, line.width / 2)
+            text: line.detail
+            elide: Text.ElideRight
+            color: Kirigami.Theme.disabledTextColor
+            font: Studio.SettingStyle.font
+        }
+    }
+
+    SettingLabel {
+        text: root.visibleName
+        Layout.alignment: Qt.AlignTop
+        Layout.preferredHeight: Math.round(Kirigami.Units.gridUnit * 1.2)
+        verticalAlignment: Text.AlignVCenter
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        Label {
+            visible: !bundlePlan.ready
+            text: i18n("Checking what the app needs…")
+            color: Kirigami.Theme.disabledTextColor
+            font: Studio.SettingStyle.font
+        }
+
+        Repeater {
+            model: bundlePlan.ready ? root.plan.problems : []
+            delegate: Line {
+                required property string modelData
+                icon: "dialog-warning"
+                text: modelData
+                wrap: true
+                color: Kirigami.Theme.neutralTextColor
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: bundlePlan.ready && root.plan.ok
+            spacing: Kirigami.Units.smallSpacing
+
+            Line {
+                icon: "applications-games"
+                text: i18n("Project")
+                detail: [i18np("%1 screen", "%1 screens", root.plan.screens ?? 0), i18np("%1 script", "%1 scripts", root.plan.scripts ?? 0)].join(" · ")
+            }
+            Repeater {
+                model: root.plan.ok ? (root.plan.files ?? []).slice(0, root.shown) : []
+                delegate: Line {
+                    required property var modelData
+                    icon: modelData.icon
+                    text: modelData.name
+                    detail: modelData.folder ? i18np("%1 file", "%1 files", modelData.count) + " · " + Studio.ExportFormats.formatBytes(modelData.bytes)
+                                             : Studio.ExportFormats.formatBytes(modelData.bytes)
+                }
+            }
+            Label {
+                visible: (root.plan.files?.length ?? 0) > root.shown
+                Layout.leftMargin: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing
+                text: i18np("and %1 more media file", "and %1 more media files", (root.plan.files?.length ?? 0) - root.shown)
+                color: Kirigami.Theme.disabledTextColor
+                font: Studio.SettingStyle.font
+            }
+            Label {
+                visible: (root.plan.files?.length ?? 0) === 0
+                Layout.leftMargin: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing
+                text: i18n("No local media files")
+                color: Kirigami.Theme.disabledTextColor
+                font: Studio.SettingStyle.font
+            }
+            Line {
+                icon: "utilities-terminal"
+                text: i18n("Launcher")
+                detail: i18n("run.sh and a .desktop file")
+            }
+            Label {
+                visible: (root.plan.remote ?? 0) > 0
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: i18np("%1 web address needs a network connection.",
+                            "%1 web addresses need a network connection.", root.plan.remote ?? 0)
+                color: Kirigami.Theme.disabledTextColor
+                font: Kirigami.Theme.smallFont
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: i18n("Runs where Plasma Studio is installed.")
+            color: Kirigami.Theme.disabledTextColor
+            font: Kirigami.Theme.smallFont
+        }
+    }
+}

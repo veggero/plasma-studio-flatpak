@@ -1,0 +1,33 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A node's kind at a glance: its icon, white, on its kind's colour.
+Rectangle {
+    id: root
+    // A node, or a component name.
+    property var node
+    property string iconName: Studio.NodeStyle.icon(root.node)
+    property real iconScale: 0.7
+    // The scale the badge is drawn at, when an ancestor scales it.
+    property real rasterZoom: 1
+
+    implicitWidth: Kirigami.Units.iconSizes.smallMedium
+    implicitHeight: implicitWidth
+    radius: Math.round(width / 4.5)
+    color: Studio.NodeStyle.color(root.node)
+
+    Studio.ZoomIcon {
+        anchors.centerIn: parent
+        width: Math.round(parent.width * root.iconScale)
+        height: width
+        source: root.iconName
+        color: "white"
+        isMask: true
+        zoom: root.rasterZoom
+    }
+}

@@ -1,0 +1,192 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting RawImage whiteBalanceControl
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A raw photo's white balance as the light's temperature and tint. As shot
+// or Auto, the fields read what the develop chose; editing either, a preset
+// light or a gray picked in the preview turns it Custom from there, in one
+// undo step. A custom balance can be keyframed.
+SettingRow {
+    id: root
+    showLabel: false
+
+    readonly property var node: root.sourceItem
+    readonly property string mode: root.node ? root.node.whiteBalance : "As shot"
+    readonly property bool custom: root.mode === "Custom"
+    readonly property bool picking: !!root.node && Studio.ColorSampling.node === root.node
+
+    readonly property var choices: Studio.GradeMath.rawBalances()
+    // The choice on show.
+    readonly property int chosen: Studio.GradeMath.rawBalanceIndex(root.mode, root.node?.temperature ?? 0, root.node?.tint ?? 0)
+
+    // What a field shows for `n`: its own balance once custom, the develop's before.
+    function shown(n, key) { return n.whiteBalance === "Custom" ? n[key] : key === "temperature" ? n.shownTemperature : n.shownTint }
+    function differs(key) { return Studio.SettingRows.mixed(root.nodes.filter(n => !!n).map(n => Math.round(root.shown(n, key)))) }
+    readonly property bool modeMixed: Studio.SettingRows.mixed(root.nodes.filter(n => !!n).map(n => n.whiteBalance))
+
+    // Sets Custom with `values` ({ temperature, tint }, either or both) on
+    // every node as one step; turning Custom keeps each one's balance on screen.
+    function setCustom(values, what) {
+        if (!root.node) return
+        const nodes = root.nodes.filter(n => !!n)
+        root.manager.setEach(nodes, nodes.map(n => n.whiteBalance === "Custom" ? values
+                                                   : Object.assign({ whiteBalance: "Custom", temperature: n.shownTemperature, tint: n.shownTint }, values)), what)
+    }
+    function edit(key, value) {
+        let values = {}
+        values[key] = value
+        root.setCustom(values, i18nc("@action:undo", "Change White Balance"))
+    }
+    function choose(index) {
+        const c = root.choices[index]
+        if (!root.node || (index === root.chosen && !root.modeMixed)) return
+        if (c.mode === "Custom") root.setCustom({}, i18nc("@action:undo", "Change White Balance"))
+        else if (c.mode) root.manager.setNodesProperty(root.nodes, "whiteBalance", c.mode)
+        else root.setCustom({ temperature: c.temperature, tint: c.tint }, i18nc("@action:undo", "Change White Balance"))
+    }
+    // A gray picked from the developed picture: the balance that makes it gray.
+    function pick() { Studio.ColorSampling.begin(root.node, root, true) }
+    Connections {
+        target: Studio.ColorSampling
+        function onPicked(requester, c) {
+            if (requester !== root || !root.node) return
+            const now = root.custom ? [root.node.temperature, root.node.tint] : [root.node.shownTemperature, root.node.shownTint]
+            const light = Studio.GradeMath.rawLightOf(c, now[0], now[1], root.node.info.xyzToCamera ?? [], root.node.info.cameraToRgb ?? [])
+            if (light.temperature !== undefined) root.setCustom(light, i18nc("@action:undo", "Pick White Balance"))
+        }
+    }
+
+    SettingLabel {
+        text: i18nc("@label a raw photo's color of light", "White balance")
+        Layout.alignment: Qt.AlignTop
+        Layout.preferredHeight: Studio.SettingStyle.fieldHeight
+        verticalAlignment: Text.AlignVCenter
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Studio.SettingStyle.columnGap
+
+            OptionsCombo {
+                objectName: "whiteBalanceChoice"
+                options: root.choices.map(c => c.text)
+                storedIndex: root.chosen
+                detail: root.modeMixed ? i18nc("@info several values that differ", "Mixed") : ""
+                onActivated: (index) => root.choose(index)
+                Accessible.name: i18nc("@label a raw photo's color of light", "White balance")
+            }
+            MiniButton {
+                objectName: "pickRawNeutralButton"
+                icon.name: "color-picker"
+                checkable: true
+                checked: root.picking
+                tip: i18nc("@info:tooltip", "Pick a gray from the preview")
+                onClicked: {
+                    root.picking ? Studio.ColorSampling.cancel() : root.pick()
+                    checked = Qt.binding(() => root.picking)
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Studio.SettingStyle.columnGap
+
+            // Side by side where both read whole, their units too; in a narrow
+            // inspector one above the other, as a bare "+90" does not say it is
+            // the tint. Measured at the widest each can read, so dragging one
+            // never moves them.
+            GridLayout {
+                id: boxes
+                Layout.fillWidth: true
+                columnSpacing: Studio.SettingStyle.columnGap
+                rowSpacing: Kirigami.Units.smallSpacing
+                columns: (width - columnSpacing) / 2 >= Math.max(widestTemperature.width, widestTint.width) + Kirigami.Units.smallSpacing * 2 ? 2 : 1
+
+                TextMetrics {
+                    id: widestTemperature
+                    font: Studio.SettingStyle.font
+                    text: Studio.SettingRows.formatNumber(12000, temperatureBox.format) + " " + temperatureBox.unit
+                }
+                TextMetrics {
+                    id: widestTint
+                    font: Studio.SettingStyle.font
+                    text: Studio.SettingRows.formatNumber(-150, tintBox.format) + " " + tintBox.unit
+                }
+
+                DraggableValueBox {
+                    id: temperatureBox
+                    objectName: "whiteBalanceTemperature"
+                    Layout.fillWidth: true
+                    manager: root.manager
+                    from: 2000
+                    to: 12000
+                    format: ({ unit: "K", decimals: 0 })
+                    animated: root.custom && keys.animated
+                    mixed: root.differs("temperature")
+                    value: root.node ? (root.custom ? root.node.temperature : root.node.shownTemperature) : 5500
+                    onValueEdited: (v) => root.edit("temperature", v)
+                    Accessible.name: i18nc("@label white balance", "Temperature")
+                    ToolTip.text: root.custom ? i18nc("@info:tooltip", "Temperature") : root.mode === "Auto"
+                        ? i18nc("@info:tooltip", "Automatic temperature. Drag to change it.")
+                        : i18nc("@info:tooltip", "As-shot temperature. Drag to change it.")
+                    ToolTip.visible: hovered && !dragging
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+
+                DraggableValueBox {
+                    id: tintBox
+                    objectName: "whiteBalanceTint"
+                    Layout.fillWidth: true
+                    manager: root.manager
+                    from: -150
+                    to: 150
+                    format: ({ unit: i18nc("@label unit after a white balance's tint value", "tint"), decimals: 0, showSign: true })
+                    animated: root.custom && keys.animated
+                    mixed: root.differs("tint")
+                    value: root.node ? (root.custom ? root.node.tint : root.node.shownTint) : 0
+                    onValueEdited: (v) => root.edit("tint", v)
+                    Accessible.name: i18nc("@label white balance", "Tint")
+                    ToolTip.text: i18nc("@info:tooltip", "Green to magenta")
+                    ToolTip.visible: hovered && !dragging
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+
+            // Keys hold a custom balance: the first one keys the balance on screen.
+            KeyframeDiamond {
+                rowKeys: RowKeys {
+                    id: keys
+                    node: root.node
+                    peers: root.peers
+                    manager: root.manager
+                    keys: ["temperature", "tint"]
+                }
+                TapHandler {
+                    enabled: !root.custom
+                    // Took from the diamond on press, which would key the stored values.
+                    gesturePolicy: TapHandler.WithinBounds
+                    onTapped: {
+                        root.manager.journal.beginGesture(i18nc("@action:undo", "Add Keyframe"))
+                        root.choose(root.choices.length - 1)
+                        keys.addKey()
+                        root.manager.journal.endGesture()
+                    }
+                }
+            }
+        }
+    }
+}

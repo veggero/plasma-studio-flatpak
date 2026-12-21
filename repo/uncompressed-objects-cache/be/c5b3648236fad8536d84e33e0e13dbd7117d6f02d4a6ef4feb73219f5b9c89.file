@@ -1,0 +1,82 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// A scene's picture at card size: following it frame by frame while it is
+// live or next, and refreshed every second or so otherwise, so a dozen
+// scenes do not each cost a full render. The panel keeps the document's
+// hidden preview drawing while any of these shows.
+//
+// What shows is a copy of the last still taken whole: while a switch
+// crosses over only its two scenes are drawn, so a still of any other taken
+// then comes out empty, and is taken again once the crossing is done.
+ShaderEffectSource {
+    id: root
+
+    property var scene
+    // The part of the scene to show, in its own coordinates; empty for all of it.
+    property rect region: Qt.rect(0, 0, 0, 0)
+    property bool following: false
+    // Off, it takes no stills: one out of sight, as the studio monitor's is
+    // outside studio mode, would make a pass of the whole window each time.
+    // Not `visible`, which a card drawing it through a texture turns off.
+    property bool active: true
+    // A switch is crossing over and this scene is not in it.
+    property bool holding: false
+
+    readonly property size pixels: Qt.size(Math.max(1, Math.ceil(width * Screen.devicePixelRatio)), Math.max(1, Math.ceil(height * Screen.devicePixelRatio)))
+    sourceItem: grab
+    hideSource: true
+    textureSize: root.pixels
+    live: root.following && !root.holding
+    smooth: true
+
+    ShaderEffectSource {
+        id: grab
+        width: root.width
+        height: root.height
+        sourceItem: root.scene ?? null
+        sourceRect: root.region
+        textureSize: root.pixels
+        live: root.following && !root.holding
+        hideSource: false
+        smooth: true
+    }
+
+    // A scene is layers of textures that only refresh while something draws
+    // it, so a still is a short burst of grabs rather than one: the last one
+    // lands after the layers under it have caught up, and the copy follows it.
+    property int burst: 0
+    // A crossing came through the burst, so its grabs may be empty.
+    property bool spoiled: false
+    // A card handed another scene, as a reorder does, shows it at once.
+    property bool urgent: false
+    function refresh(now) {
+        root.spoiled = false
+        root.urgent = now
+        root.burst = 5
+    }
+    onHoldingChanged: if (root.holding) root.spoiled = true
+    onSceneChanged: root.refresh(true)
+    Timer {
+        interval: 1200
+        repeat: true
+        triggeredOnStart: true
+        running: !root.following && root.active
+        onTriggered: if (root.burst === 0) root.refresh(false)
+    }
+    Timer {
+        interval: 50
+        repeat: true
+        running: root.burst > 0 && !root.holding && root.active
+        onTriggered: {
+            if (--root.burst > 0) {
+                grab.scheduleUpdate()
+                if (root.urgent) root.scheduleUpdate()
+            } else if (root.spoiled) root.refresh(false)
+            else root.scheduleUpdate()
+        }
+    }
+}

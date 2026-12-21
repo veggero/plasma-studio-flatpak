@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The transition the graph's arranging runs: the cards glide to their new
+// spots instead of teleporting, and their write-back is suppressed meanwhile.
+QtObject {
+    id: glide
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    property bool running: false
+    signal finished()
+
+    property var items: []
+    // Flat [x, y, x, y, ...]: where each slot started, and where the model now says it goes.
+    property var from: []
+    property var to: []
+    property real progress: 0
+    // Past this many slots the transition is a slideshow.
+    readonly property int maxNodes: 400
+
+    property NumberAnimation animation: NumberAnimation {
+        target: glide
+        property: "progress"
+        from: 0
+        to: 1
+        duration: Kirigami.Units.veryLongDuration
+        easing.type: Easing.OutCubic
+        onFinished: glide.land()
+    }
+
+    onProgressChanged: {
+        if (!glide.running) return
+        for (let i = 0; i < glide.items.length; ++i) glide.place(i, glide.progress)
+    }
+
+    function place(i, t) {
+        let s = glide.items[i]
+        if (!s) return
+        s.x = glide.from[i * 2] + (glide.to[i * 2] - glide.from[i * 2]) * t
+        s.y = glide.from[i * 2 + 1] + (glide.to[i * 2 + 1] - glide.from[i * 2 + 1]) * t
+    }
+
+    // Exactly on the model's numbers: the moment the two have to agree again.
+    function land() {
+        if (!glide.running) return
+        for (let i = 0; i < glide.items.length; ++i) glide.place(i, 1)
+        glide.running = false
+        glide.items = []
+        glide.from = []
+        glide.to = []
+        glide.finished()
+    }
+
+    function cancel() {
+        if (!glide.running) return
+        glide.animation.stop()
+        glide.land()
+    }
+
+    function snapshot() {
+        glide.items = []
+        glide.from = []
+        for (const s of glide.cards.allCards()) {
+            glide.items.push(s)
+            glide.from.push(s.x, s.y)
+        }
+    }
+
+    function readTargets() {
+        glide.to = []
+        let moved = false
+        for (let i = 0; i < glide.items.length; ++i) {
+            let x = Math.round(glide.items[i].nodeX), y = Math.round(glide.items[i].nodeY)
+            glide.to.push(x, y)
+            if (x !== glide.from[i * 2] || y !== glide.from[i * 2 + 1]) moved = true
+        }
+        return moved
+    }
+
+    // Runs `arrange`, which moves the cards in the model, and walks them there.
+    // `running` goes up first: the slots follow the model the instant it changes.
+    function run(arrange) {
+        glide.cancel()
+        glide.snapshot()
+        glide.running = true
+        arrange()
+        if (!glide.readTargets() || glide.items.length > glide.maxNodes) return glide.land()
+        for (let i = 0; i < glide.items.length; ++i) glide.place(i, 0)
+        glide.progress = 0
+        glide.animation.restart()
+    }
+}

@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma Singleton
+
+import QtQuick
+
+// The colour labels a file can be marked with, as PhotoRatings keeps them:
+// the names other photo programs give them, in the order of their keys, 6 to
+// 9 (purple has none, as in Lightroom).
+QtObject {
+    readonly property var all: [
+        { key: "red", text: i18n("Red"), color: "#e5453a" },
+        { key: "yellow", text: i18n("Yellow"), color: "#f2c233" },
+        { key: "green", text: i18n("Green"), color: "#3fb950" },
+        { key: "blue", text: i18n("Blue"), color: "#3d8fe6" },
+        { key: "purple", text: i18n("Purple"), color: "#a35fd6" }
+    ]
+    function colorOf(label) { return all.find(l => l.key === label)?.color ?? "transparent" }
+    function textOf(label) { return all.find(l => l.key === label)?.text ?? i18n("No Label") }
+    // The label a digit key gives, "" for one that gives none.
+    function forKey(digit) { return all[digit - 6]?.key ?? "" }
+}

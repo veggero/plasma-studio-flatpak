@@ -1,0 +1,167 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls as Controls
+import Studio as Studio
+import StudioEditor as Studio
+
+// Cut, copy, paste, duplicate, delete, raise, lower and ungroup as Actions a
+// view can put on its context menu, bound to their keys in Keymap; and Copy as SVG.
+QtObject {
+    id: root
+
+    required property var manager
+    property bool viewActive: true
+    // Whether this set owns the key sequences, or only feeds a menu.
+    property bool declaresShortcuts: true
+    // What Del means in this view.
+    property bool deletesElementBehindSelection: true
+    // Set when another view offers Duplicate and Delete for the same selection:
+    // those two shortcuts stand down, the actions stay on the menu.
+    property bool yieldsDuplicateAndDelete: false
+
+    // The window the view is in. Its keys are its own: Del pressed in the
+    // Settings window or in a file dialog over it deletes nothing here.
+    property var window: null
+    readonly property bool keysElsewhere: !!root.window && Studio.ModifierWatcher.keyWindow !== root.window
+    // A text field being typed in keeps Ctrl+C for itself.
+    readonly property bool available: root.viewActive && !(root.declaresShortcuts && (Studio.ModifierWatcher.editingText || root.keysElsewhere))
+    readonly property bool hasSelection: root.available && root.manager.selectedNode !== null
+
+    // Only the view knows where the user is looking.
+    signal pasteRequested()
+    // The first copy Duplicate made, for the view to bring into sight.
+    signal duplicated(var copy)
+
+    readonly property Controls.Action cutAction: Controls.Action {
+        text: i18n("Cut")
+        icon.name: "edit-cut"
+        shortcut: root.declaresShortcuts && !root.yieldsDuplicateAndDelete ? Studio.Keymap.keys("edit.cut")[0] ?? "" : ""
+        enabled: root.hasSelection
+        onTriggered: root.manager.clipboard.cutSelection(root.deletesElementBehindSelection)
+    }
+
+    readonly property Controls.Action copyAction: Controls.Action {
+        text: i18n("Copy")
+        icon.name: "edit-copy"
+        shortcut: root.declaresShortcuts ? Studio.Keymap.keys("edit.copy")[0] ?? "" : ""
+        enabled: root.hasSelection
+        onTriggered: root.manager.clipboard.copySelection()
+    }
+
+    // Each picked element whole, as its group shows it, for a vector editor to paste.
+    readonly property Studio.SvgExport svgCopy: Studio.SvgExport {}
+    readonly property Controls.Action copySvgAction: Controls.Action {
+        text: i18n("Copy as SVG")
+        icon.name: "draw-bezier-curves"
+        enabled: root.hasSelection && !root.svgCopy.busy
+        onTriggered: root.svgCopy.copy(root.manager.selectedNodes.map(n => root.manager.elementChain(n).slice(-1)[0] ?? n))
+    }
+
+    readonly property Controls.Action pasteAction: Controls.Action {
+        text: i18n("Paste")
+        icon.name: "edit-paste"
+        shortcut: root.declaresShortcuts ? Studio.Keymap.keys("edit.paste")[0] ?? "" : ""
+        enabled: root.available && root.manager.clipboard.canPaste
+        onTriggered: root.pasteRequested()
+    }
+
+    readonly property Controls.Action duplicateAction: Controls.Action {
+        text: i18n("Duplicate")
+        icon.name: "edit-duplicate"
+        shortcut: root.declaresShortcuts && !root.yieldsDuplicateAndDelete ? Studio.Keymap.keys("edit.duplicate")[0] ?? "" : ""
+        enabled: root.hasSelection
+        onTriggered: root.duplicated(root.manager.clipboard.duplicateSelection())
+    }
+
+    readonly property Controls.Action deleteAction: Controls.Action {
+        text: i18n("Delete")
+        icon.name: "edit-delete"
+        shortcut: root.declaresShortcuts && !root.yieldsDuplicateAndDelete ? Studio.Keymap.keys("edit.delete")[0] ?? "" : ""
+        enabled: root.hasSelection
+        onTriggered: root.manager.deleteSelection(root.deletesElementBehindSelection)
+    }
+
+    // Raise and lower move the selection within its group's paint order.
+    readonly property Studio.GroupEdits groupEdits: Studio.GroupEdits { manager: root.manager }
+    readonly property Controls.Action raiseAction: Controls.Action {
+        text: i18n("Raise")
+        icon.name: "object-order-raise"
+        shortcut: root.declaresShortcuts ? Studio.Keymap.keys("edit.raise")[0] ?? "" : ""
+        enabled: root.hasSelection && root.groupEdits.canRaise
+        onTriggered: root.manager.raiseChild(root.manager.selectedNode)
+    }
+
+    readonly property Controls.Action lowerAction: Controls.Action {
+        text: i18n("Lower")
+        icon.name: "object-order-lower"
+        shortcut: root.declaresShortcuts ? Studio.Keymap.keys("edit.lower")[0] ?? "" : ""
+        enabled: root.hasSelection && root.groupEdits.canLower
+        onTriggered: root.manager.lowerChild(root.manager.selectedNode)
+    }
+
+    // A photo or clip shot sideways or upside down, put right: the picture
+    // of each selected one's file turned, as its sidebar's Turn row does.
+    readonly property var turnable: root.hasSelection ? root.manager.turnableOf(root.manager.selectedNodes) : []
+    readonly property Controls.Action turnLeftAction: Controls.Action {
+        text: i18n("Rotate Left")
+        icon.name: "object-rotate-left"
+        shortcut: root.declaresShortcuts ? Studio.Keymap.keys("edit.turnLeft")[0] ?? "" : ""
+        enabled: root.turnable.length > 0
+        onTriggered: root.manager.turnNodes(root.turnable, -90)
+    }
+    readonly property Controls.Action turnRightAction: Controls.Action {
+        text: i18n("Rotate Right")
+        icon.name: "object-rotate-right"
+        shortcut: root.declaresShortcuts ? Studio.Keymap.keys("edit.turnRight")[0] ?? "" : ""
+        enabled: root.turnable.length > 0
+        onTriggered: root.manager.turnNodes(root.turnable, 90)
+    }
+    readonly property Controls.Action flipAction: Controls.Action {
+        text: i18nc("@action mirror the picture left to right", "Flip")
+        icon.name: "object-flip-horizontal"
+        shortcut: root.declaresShortcuts ? Studio.Keymap.keys("edit.flip")[0] ?? "" : ""
+        enabled: root.turnable.length > 0
+        onTriggered: root.manager.flipNodes(root.turnable)
+    }
+
+    // An Action binds one sequence: an action's other keys - Ctrl+Ins and
+    // Shift+Ins, Backspace, the rotations' for layouts with [ and ] behind
+    // AltGr, any added in Settings - are bound beside it, live as it is.
+    component OtherKeys: Shortcut {
+        required property Controls.Action action
+        required property string keyId
+        property bool claimed: true
+        sequences: Studio.Keymap.keys(keyId).slice(1)
+        enabled: root.declaresShortcuts && claimed && action.enabled
+        onActivated: action.trigger()
+    }
+    readonly property list<Shortcut> otherKeys: [
+        OtherKeys { action: root.cutAction; keyId: "edit.cut"; claimed: !root.yieldsDuplicateAndDelete },
+        OtherKeys { action: root.copyAction; keyId: "edit.copy" },
+        OtherKeys { action: root.pasteAction; keyId: "edit.paste" },
+        OtherKeys { action: root.duplicateAction; keyId: "edit.duplicate"; claimed: !root.yieldsDuplicateAndDelete },
+        OtherKeys { action: root.deleteAction; keyId: "edit.delete"; claimed: !root.yieldsDuplicateAndDelete },
+        OtherKeys { action: root.raiseAction; keyId: "edit.raise" },
+        OtherKeys { action: root.lowerAction; keyId: "edit.lower" },
+        OtherKeys { action: root.turnLeftAction; keyId: "edit.turnLeft" },
+        OtherKeys { action: root.turnRightAction; keyId: "edit.turnRight" },
+        OtherKeys { action: root.flipAction; keyId: "edit.flip" }
+    ]
+
+    // Ungroup's counterpart, for whatever the selection can be grouped as.
+    readonly property Controls.Action groupAction: Controls.Action {
+        text: i18n("Group")
+        icon.name: "object-group"
+        enabled: root.hasSelection && root.manager.combineCandidates.some(c => c.component === "Group")
+        onTriggered: root.manager.combineSelection("Group")
+    }
+
+    readonly property Controls.Action ungroupAction: Controls.Action {
+        text: i18n("Ungroup")
+        icon.name: "object-ungroup"
+        enabled: root.hasSelection && root.groupEdits.canUngroup
+        onTriggered: root.manager.ungroup(root.manager.selectedNode)
+    }
+}

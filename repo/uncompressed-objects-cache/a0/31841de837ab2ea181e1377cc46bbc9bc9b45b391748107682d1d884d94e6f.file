@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Effects
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A media file on its way to the timeline, the graph or the preview: a small
+// card with its still, name and length that lifts off under the pointer and
+// travels in the window while `dragArea` drags it. The panel hands it what to
+// deliver when the drag ends; the drop target that takes it makes the node,
+// so a drag let go where nothing takes it leaves nothing behind.
+Item {
+    id: ghost
+
+    // Where the card rests between drags, and what `dragArea` fills.
+    required property Item delegateItem
+    required property MouseArea dragArea
+    // What drop targets read while a drop is delivered: files, each
+    // { file, type, trim } with the node type it becomes and the stretch
+    // picked in it ({ inTime, outTime } or null), or { node } already made.
+    property var payloadFiles: []
+    // The files it carries, as URLs, from the start of the drag: what targets
+    // read while it is over them, before the drop says how each is taken.
+    property var carrying: []
+    property string thumbnail
+    property string title
+    property string detail
+    // "video", "audio", "image", "raw", or a component name for the badge.
+    property string kind
+
+    readonly property bool active: ghost.dragArea.drag.active
+
+    width: card.implicitWidth
+    height: card.implicitHeight
+    z: 99999
+    Drag.active: ghost.active
+    Drag.keys: ["projectItem"]
+    Drag.source: ghost
+    Drag.hotSpot: Qt.point(ghost.width / 2, ghost.height / 2)
+
+    // Before a drag, the card waits centred under the press, so it lifts from there.
+    function aim(x, y) {
+        if (ghost.active) return
+        ghost.x = x - ghost.width / 2
+        ghost.y = y - ghost.height / 2
+    }
+
+    // Drops `files`, entries as payloadFiles holds them, where the card is; the
+    // action the target took, or Qt.IgnoreAction.
+    function deliver(files) {
+        ghost.payloadFiles = files.filter(f => f.node || (f.type ?? "") !== "")
+        let action = ghost.payloadFiles.length === 0 ? Qt.IgnoreAction : ghost.Drag.drop()
+        ghost.payloadFiles = []
+        return action
+    }
+
+    // Back under its row once the drop has been delivered.
+    function settle() {
+        ghost.parent = ghost.delegateItem
+        ghost.x = 0
+        ghost.y = 0
+    }
+
+    states: State {
+        when: ghost.active
+        ParentChange {
+            target: ghost
+            parent: ghost.delegateItem.Window.window ? ghost.delegateItem.Window.window.contentItem : ghost.delegateItem.Window.contentItem
+        }
+    }
+
+    MultiEffect {
+        source: card
+        anchors.fill: card
+        visible: ghost.active
+        opacity: card.opacity
+        scale: card.scale
+        shadowEnabled: true
+        shadowBlur: 0.7
+        shadowVerticalOffset: 4
+        shadowOpacity: 0.35
+    }
+
+    Control {
+        id: card
+        opacity: ghost.active ? 0.96 : 0
+        scale: ghost.active ? 1 : 0.85
+        visible: opacity > 0
+        Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutBack } }
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+        padding: Kirigami.Units.smallSpacing
+        rightPadding: Kirigami.Units.largeSpacing
+        background: Rectangle {
+            radius: Kirigami.Units.cornerRadius + 1
+            color: Kirigami.Theme.backgroundColor
+            border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.7)
+        }
+        contentItem: RowLayout {
+            spacing: Kirigami.Units.smallSpacing * 1.5
+
+            Rectangle {
+                Layout.preferredWidth: 48
+                Layout.preferredHeight: 30
+                radius: 3
+                color: Kirigami.Theme.alternateBackgroundColor
+                clip: true
+                visible: ghost.thumbnail !== ""
+                Image {
+                    anchors.fill: parent
+                    source: ghost.thumbnail
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                }
+            }
+            Studio.KindBadge {
+                visible: ghost.thumbnail === ""
+                node: ghost.kind === "audio" ? "Audio" : ghost.kind === "video" ? "Video" : ghost.kind === "image" || ghost.kind === "raw" ? "Image"
+                    : ghost.kind === "subtitles" ? "Subtitles" : ghost.kind === "lut" ? "LUT" : ghost.kind
+            }
+            ColumnLayout {
+                spacing: 0
+                Label {
+                    text: ghost.title
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideMiddle
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 12
+                }
+                Label {
+                    visible: ghost.detail !== ""
+                    text: ghost.detail
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.disabledTextColor
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+
+// The interface controls of a running page, as items a screen reader can find:
+// each stands over its control's box and says what it is, from the control's text.
+// `x = (page x - originX) * scaleX`, the same for y.
+Item {
+    id: mirror
+
+    required property var interaction
+    property real originX: 0
+    property real originY: 0
+    property real scaleX: 1
+    property real scaleY: 1
+
+    Repeater {
+        model: mirror.interaction.running ? mirror.interaction.controls : []
+        delegate: Item {
+            id: control
+            required property var modelData
+            x: (modelData.rect.x - mirror.originX) * mirror.scaleX
+            y: (modelData.rect.y - mirror.originY) * mirror.scaleY
+            width: modelData.rect.width * mirror.scaleX
+            height: modelData.rect.height * mirror.scaleY
+
+            Accessible.role: modelData.role
+            Accessible.name: modelData.name
+            Accessible.description: modelData.state
+            Accessible.focusable: true
+            Accessible.focused: modelData.focused
+            Accessible.checkable: modelData.checkable
+            Accessible.checked: modelData.state === "on"
+            Accessible.onPressAction: {
+                const r = control.modelData.rect
+                mirror.interaction.pointerPress(r.x + r.width / 2, r.y + r.height / 2)
+                mirror.interaction.pointerRelease(r.x + r.width / 2, r.y + r.height / 2)
+            }
+        }
+    }
+}

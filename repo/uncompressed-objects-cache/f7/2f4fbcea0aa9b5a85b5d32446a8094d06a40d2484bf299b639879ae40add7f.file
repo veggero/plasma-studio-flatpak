@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// How the application starts, keeps work safe and looks.
+SettingsPage {
+    id: root
+
+    title: i18n("General")
+    defaultsOf: "general"
+
+    readonly property Studio.ProjectTypes catalog: Studio.ProjectTypes {}
+
+    SettingsSection {
+        title: i18n("Starting up")
+
+        SettingsRow {
+            text: i18n("When Plasma Studio starts")
+            keywords: i18nc("words the Settings search finds this by", "startup welcome screen reopen last project empty")
+            SettingChoice {
+                Layout.preferredWidth: 240
+                choices: [{ id: "welcome", text: i18n("Show the welcome screen") },
+                          { id: "last", text: i18n("Reopen the last projects") },
+                          { id: "empty", text: i18n("Start an empty project") }]
+                value: Studio.AppSettings.startup
+                onChosen: (id) => Studio.AppSettings.startup = id
+            }
+        }
+    }
+
+    SettingsSection {
+        title: i18n("Keeping work safe")
+
+        SettingsRow {
+            text: i18n("Autosave")
+            description: Studio.AppSettings.autosaveSeconds > 0 ? "" : i18n("Changes not saved are lost if the application crashes")
+            keywords: i18nc("words the Settings search finds Autosave by", "recovery save backup")
+            SettingChoice {
+                choices: [{ id: 30, text: i18n("Every 30 seconds") }, { id: 60, text: i18n("Every minute") },
+                          { id: 120, text: i18n("Every 2 minutes") }, { id: 300, text: i18n("Every 5 minutes") },
+                          { id: 0, text: i18n("Never") }]
+                value: Studio.AppSettings.autosaveSeconds
+                onChosen: (id) => Studio.AppSettings.autosaveSeconds = id
+            }
+        }
+    }
+
+    SettingsSection {
+        title: i18n("Appearance")
+
+        SettingsRow {
+            text: i18n("Color scheme")
+            description: i18n("Applies after a restart")
+            keywords: i18nc("words the Settings search finds Color scheme by", "appearance theme dark light")
+            SettingChoice {
+                Layout.preferredWidth: 240
+                choices: [{ id: "", text: i18n("Follow the system") }].concat(
+                    Studio.SystemInfo.colorSchemes.map(s => ({ id: s.id, text: s.name })))
+                value: Studio.AppSettings.colorScheme
+                onChosen: (id) => {
+                    if (id === Studio.AppSettings.colorScheme) return
+                    Studio.AppSettings.colorScheme = id
+                }
+            }
+        }
+    }
+
+    SettingsSection {
+        title: i18n("New projects")
+
+        SettingsRow {
+            text: i18n("Frame rate")
+            keywords: i18nc("words the Settings search finds this by", "fps new project video")
+            SettingChoice {
+                Layout.preferredWidth: 240
+                choices: [{ id: 0, text: i18n("From the template") }].concat(
+                    root.catalog.frameRates.map(r => ({ id: r, text: i18n("%1 fps", Studio.Timecode.rateText(r)) })))
+                value: Studio.AppSettings.newFps
+                onChosen: (id) => Studio.AppSettings.newFps = id
+            }
+        }
+        SettingsRow {
+            text: i18n("Video size")
+            keywords: i18nc("words the Settings search finds this by", "resolution new project page")
+            SettingChoice {
+                Layout.preferredWidth: 240
+                choices: [{ id: "", text: i18n("From the template") }].concat(
+                    [[1280, 720], [1920, 1080], [2560, 1440], [3840, 2160]].map(s => ({ id: s.join("x"), text: i18n("%1 × %2", String(s[0]), String(s[1])) })))
+                value: Studio.AppSettings.newWidth > 0 ? Studio.AppSettings.newWidth + "x" + Studio.AppSettings.newHeight : ""
+                onChosen: (id) => {
+                    Studio.AppSettings.newWidth = id === "" ? 0 : Number(id.split("x")[0])
+                    Studio.AppSettings.newHeight = id === "" ? 0 : Number(id.split("x")[1])
+                }
+            }
+        }
+        SettingsRow {
+            text: i18n("Still length")
+            description: i18n("How long a photo or a title lasts on the timeline")
+            keywords: i18nc("words the Settings search finds this by", "photo image title duration seconds")
+            Studio.UnitSpinBox {
+                objectName: "stillLengthBox"
+                // In tenths of a second, a whole second a step.
+                decimals: 1
+                from: 10
+                to: 6000
+                stepSize: 10
+                value: Math.round(Studio.AppSettings.stillSeconds * 10)
+                withUnit: (number, seconds) => Number.isInteger(seconds) ? i18np("%1 second", "%1 seconds", seconds)
+                    : i18nc("@item:valuesuffix a fraction of seconds", "%1 seconds", number)
+                onValueModified: Studio.AppSettings.stillSeconds = value / 10
+            }
+        }
+    }
+
+    SettingsSection {
+        title: i18n("Timeline")
+
+        SettingsRow {
+            text: i18n("Ripple edits move")
+            description: i18n("What shifts to close up after a ripple delete, trim or move")
+            keywords: i18nc("words the Settings search finds this by", "timeline ripple delete trim lanes tracks shift sync")
+            SettingChoice {
+                Layout.preferredWidth: 240
+                choices: [{ id: true, text: i18n("Clips on every unlocked lane") },
+                          { id: false, text: i18n("Only clips on the edited lanes") }]
+                value: Studio.AppSettings.rippleEveryLane
+                onChosen: (id) => Studio.AppSettings.rippleEveryLane = id
+            }
+        }
+    }
+}

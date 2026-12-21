@@ -1,0 +1,881 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The settings sidebar: the element the selection belongs to, the nodes
+// pinned beside it, and its chain from the source up as sections that open,
+// close, reorder by dragging their header, and bypass. Several nodes
+// selected from different places become one section editing them together
+// when they are of one type, or a section each.
+//
+// `addEffectRequested()` is emitted by the "Add effect" button: the window
+// answers it with the Add node palette filtered to effects for the
+// selection, and sets `paletteAvailable` so the sidebar's own fallback menu
+// stays closed.
+FocusScope {
+    id: root
+
+    required property var manager
+    // Whether something answers addEffectRequested with the Add node palette.
+    property bool paletteAvailable: false
+    // Whether the selected node's wiring is listed under its settings, as in the Nodes view.
+    property bool showConnections: false
+    signal addEffectRequested()
+    // A section's "Show in Nodes": the window goes to the Nodes view and to `node`'s card.
+    property bool canShowInNodes: false
+    signal showInNodesRequested(var node)
+    // What the footer adds, for the palette's filter: beside a live output
+    // (a stream, a recording) a "source", beside a render another "output",
+    // an "effect" otherwise.
+    readonly property string addKind: !root.outputMode ? "effect" : root.chain[0].liveMode === true ? "source" : "output"
+    // The code view's model while it is the one shown, for the line an element is defined on.
+    property var codeModel: null
+    // The timeline's edits, for what is done to several of its clips at once.
+    property var timeline: null
+
+    // The element the header pin holds the sidebar on, or null to follow the selection.
+    property var pinnedElement: null
+    readonly property alias contextMenu: sectionMenu
+
+    // What the sidebar is about, and whether several things from elsewhere are selected.
+    readonly property var selection: root.manager.selectedNodes
+    readonly property var subject: root.pinnedElement ?? root.followed
+    // What the chain was built from: the current node, except that picking a
+    // section of the chain on show keeps the chain, rather than rebuilding it
+    // from a link in the middle of it.
+    property var followed: root.manager.currentNode
+    Connections {
+        target: root.manager
+        function onCurrentNodeChanged() {
+            let n = root.manager.currentNode
+            let kept = root.chain.includes(n) || (root.outputMode && root.shown.includes(n))
+            if (!n || !kept || root.manager.nodeIdOf(root.followed) < 0) root.followed = n
+        }
+    }
+    readonly property var chain: [...subjectChain.nodes]
+    Studio.ElementChain {
+        id: subjectChain
+        manager: root.manager
+        node: root.subject
+    }
+    readonly property bool multi: !root.pinnedElement && root.selection.length > 1 && !root.selection.every(n => root.chain.includes(n))
+    readonly property bool sameKind: root.multi && root.members.every(n =>
+        Studio.JSDocParser.getComponentName(n) === Studio.JSDocParser.getComponentName(root.members[0]))
+
+    // The timeline's modifiers in a chain on a page - Clip and Delay - are
+    // not sections: In · Out is edited in the source's own section.
+    readonly property var folded: {
+        let c = root.chain
+        if (c.length < 2 || !chainTop.container) return []
+        return c.slice(1).filter(n => ["Delay", "Clip"].includes(Studio.JSDocParser.getComponentName(n)))
+    }
+    Studio.NodeContainer {
+        id: chainTop
+        manager: root.manager
+        node: root.chain.length ? root.chain[root.chain.length - 1] : null
+    }
+    readonly property var clipNode: root.folded.find(n => Studio.JSDocParser.getComponentName(n) === "Clip") ?? null
+
+    // A node of the chain selected on its own - an effect, a modifier -
+    // which the header names in place of the element. Clip and Delay are
+    // edited as the source's, so they leave the element named, and so does
+    // the page's own placement on top (a 3D object's in its scene), which a
+    // click on the element selects.
+    readonly property var picked: {
+        let n = root.manager.selectedNode
+        return !root.multi && !root.outputMode && n && root.chain.includes(n) && !root.folded.includes(n)
+            && !root.standsForElement(n, root.chain) ? n : null
+    }
+    // Whether `n`, selected, stands for its whole element: its source, a Clip
+    // or Delay edited as the source's In · Out, or the placement on top.
+    function standsForElement(n, chain) {
+        const comp = Studio.JSDocParser.getComponentName(n)
+        return n === chain[0] || ["Delay", "Clip"].includes(comp)
+            || (n === chain[chain.length - 1] && (Studio.JSDocParser.isPlacementType(comp) || comp === "Transform3D"))
+    }
+
+    // An output on its own is its own section. A live one - a stream, a
+    // recording - shares the show with the other live outputs of what it
+    // reads and the capture sources feeding them, with the effects on those.
+    readonly property bool outputMode: !root.multi && root.chain.length === 1 && root.manager.isPinned(root.chain[0])
+        && !Studio.JSDocParser.typeDerivesFrom(Studio.JSDocParser.getComponentName(root.chain[0]), "Scope")
+    readonly property var outputs: {
+        if (!root.outputMode) return []
+        let read = root.chain[0].target
+        if (root.chain[0].liveMode !== true || !read) return [root.chain[0]]
+        return readPins.nodes.filter(n => n.liveMode === true)
+    }
+    // What reads a live output's source beside it.
+    Studio.NodePins {
+        id: readPins
+        manager: root.manager
+        node: root.outputMode && root.chain[0].liveMode === true ? root.chain[0].target ?? null : null
+    }
+    readonly property var liveSources: {
+        let out = []
+        const sources = liveChains.nodes, chains = liveChains.chains
+        for (let i = 0; i < sources.length && i < chains.length; ++i)
+            for (const link of chains[i])
+                if (!out.includes(link) && (link === sources[i] || (link.bypassable === true
+                        && !Studio.JSDocParser.isPlacementType(Studio.JSDocParser.getComponentName(link))))) out.push(link)
+        return out
+    }
+    // The captures feeding a live output's source, and their chains.
+    Studio.NodeUpstream {
+        id: liveUpstream
+        manager: root.manager
+        node: root.outputMode && root.chain[0].liveMode === true ? root.chain[0].target ?? null : null
+    }
+    Studio.ElementChains {
+        id: liveChains
+        manager: root.manager
+        nodes: liveUpstream.nodes.filter(n => Studio.NodeStyle.kindOf(n) === "capture" && !root.manager.isPinned(n) && n.target === undefined)
+    }
+    // With several elements of one kind selected, the effects every one of
+    // them wears, matched by kind and by place among those of their kind
+    // (the second Blur with the second Blur): each shows once, as the first
+    // element's, and an edit goes to all of them. Only for elements selected
+    // whole (`members`).
+    Studio.ElementChains {
+        id: selectionChains
+        manager: root.manager
+        nodes: root.multi ? root.selection : []
+    }
+    // What each selected node stands for, as one selected alone would: the
+    // clip a click on the timeline selects by its placement is its element,
+    // edited from its source. Nodes that are not each a whole element of one
+    // kind stay as selected, their placements still edited together.
+    readonly property var members: {
+        const chains = selectionChains.chains, selection = root.selection
+        if (!root.multi || chains.length !== selection.length) return selection
+        const whole = selection.map((n, i) => chains[i].length > 0 && root.standsForElement(n, chains[i]) ? chains[i][0] : n)
+        const kind = (n) => Studio.JSDocParser.getComponentName(n)
+        return new Set(whole).size === whole.length && whole.every(n => kind(n) === kind(whole[0])) ? whole : selection
+    }
+    readonly property var sharedEffects: {
+        const chains = selectionChains.chains
+        if (!root.sameKind || chains.length !== root.members.length) return []
+        if (!chains.every((c, i) => c.length > 0 && c[0] === root.members[i])) return []
+        const kindOf = (n) => Studio.JSDocParser.getComponentName(n)
+        const out = [], seen = {}
+        for (const n of chains[0].slice(1)) {
+            const kind = kindOf(n)
+            // Edited as the source's In · Out, as with one element.
+            if (["Delay", "Clip"].includes(kind)) continue
+            const nth = seen[kind] = (seen[kind] ?? -1) + 1
+            const peers = []
+            for (const c of chains.slice(1)) {
+                const match = c.slice(1).filter(m => kindOf(m) === kind)[nth]
+                if (!match) break
+                peers.push(match)
+            }
+            if (peers.length === chains.length - 1) out.push({ node: n, peers: peers })
+        }
+        return out
+    }
+    readonly property var shown: root.multi ? (root.sameKind ? [root.members[0], ...root.sharedEffects.map(e => e.node)] : root.selection)
+        : root.outputMode ? [...root.outputs, ...root.liveSources]
+        : root.chain.filter(n => !root.folded.includes(n))
+    readonly property var peers: root.multi && root.sameKind ? root.members.slice(1) : []
+    // What an edit of `node`'s section goes to besides it.
+    function peersOf(node) {
+        if (!root.sameKind) return []
+        if (node === root.members[0]) return root.peers
+        return root.sharedEffects.find(e => e.node === node)?.peers ?? []
+    }
+    // The section an effect added goes on top of, as the footer names it: not a Clip or Delay folded
+    // into the source's section, nor the placement on top, which stays outermost, nor a fade or a
+    // Normalize over the clip's trim, under which an effect goes. Beside an output, the output.
+    readonly property var topSection: {
+        if (root.outputMode) return root.chain[root.chain.length - 1]
+        const s = root.shown
+        const top = s.length ? s[s.length - 1] : null
+        const under = !root.multi && top && root.manager ? root.manager.effectsTop(top) : null
+        if (under && s.includes(under)) return under
+        const comp = top ? Studio.JSDocParser.getComponentName(top) : ""
+        return s.length > 1 && (Studio.JSDocParser.isPlacementType(comp) || comp === "Transform3D") ? s[s.length - 2] : top
+    }
+
+    // The scopes pinned beside the chain, and beside the page it sits on. An
+    // output pinned there (Export, Record) has nothing to show at this size.
+    readonly property var pinnedNodes: {
+        if (root.multi || (root.chain.length === 1 && root.manager.isPinned(root.chain[0]))) return []
+        let out = []
+        for (const p of [...subjectChain.pinned, ...activePins.nodes])
+            if (!out.includes(p) && Studio.JSDocParser.typeDerivesFrom(Studio.JSDocParser.getComponentName(p), "Scope")) out.push(p)
+        return out
+    }
+    Studio.NodePins {
+        id: activePins
+        manager: root.manager
+        node: root.manager.activeNode
+    }
+
+    // The outputs drawn from the page the element on show is on, pinned at the foot; in a
+    // document with no page, as a recording's, from the outermost group it is in.
+    readonly property var pinnedOutputs: [...pageOutputs.nodes]
+    Studio.NodeOutputs {
+        id: pageOutputs
+        manager: root.manager
+        node: root.multi || root.outputMode || root.chain.length === 0 ? null : chainPage.page ?? chainPage.outermost
+    }
+    // The page the element on show is on.
+    Studio.NodePage {
+        id: chainPage
+        manager: root.manager
+        node: root.chain.length ? root.chain[0] : null
+    }
+
+    // The Canvas whose variables are pinned above the sections: the page the element on show is on, once it has any.
+    readonly property var variablePage: {
+        const page = !root.multi ? chainPage.page : null
+        return root.manager.interaction.logicRevision >= 0 && page && page !== root.chain[0] && root.manager.logic.variables(page).length > 0 ? page : null
+    }
+
+    // The group on show, whose Group Settings come first: any group, and a page
+    // once something on it is shown there.
+    readonly property var settingsGroup: {
+        if (root.multi || root.outputMode || root.chain.length === 0) return null
+        const g = root.chain[0]
+        const comp = Studio.JSDocParser.getComponentName(g)
+        // As NodeManager::settingsHolderOf counts them: not a lane, a sequence or a screen.
+        const holds = comp === "Group" || Studio.JSDocParser.typeDerivesFrom(comp, "Canvas")
+            || Studio.JSDocParser.typeDerivesFrom(comp, "LayoutGroup") || comp === "Group3D"
+        if (!holds || root.manager.shownGroup(g) !== g) return null
+        return Studio.JSDocParser.typeDerivesFrom(comp, "Canvas") && subjectSettings.entries.length === 0 ? null : g
+    }
+    // A Linked Copy on show: its group's settings, with values of its own.
+    readonly property var settingsCopy: {
+        if (root.multi || root.outputMode || root.chain.length === 0) return null
+        const c = root.chain[0]
+        return Studio.JSDocParser.getComponentName(c) === "LinkedCopy" && c.source ? c : null
+    }
+    Studio.GroupSettings {
+        id: subjectSettings
+        manager: root.manager
+        node: !root.multi && root.chain.length ? root.chain[0] : null
+    }
+
+    // The element's behaviors and interactions come as sections after its own settings; a
+    // pinned node is not on the page, so nothing on it can be clicked or moved.
+    readonly property bool logicShown: !root.multi && !root.outputMode && root.chain.length > 0 && root.chain[0].logic !== undefined
+                                       && !root.manager.isPinned(root.chain[0])
+    // A rule the app asked to show: its element is selected, and the section flashes the rule once it is on screen.
+    property var revealNode: null
+    property int revealIndex: -1
+
+    function revealed(row) {
+        root.revealNode = null
+        root.revealIndex = -1
+        scrollAnimation.stop()
+        root.scrollTo(Math.max(0, Math.min(flick.contentItem.mapFromItem(row, 0, 0).y - Kirigami.Units.gridUnit * 3, flick.contentHeight - flick.height)))
+    }
+    Connections {
+        target: root.manager.interaction
+        function onRuleRevealed(node, index) {
+            root.revealNode = node
+            root.revealIndex = index
+            if (root.chain[0] !== node) root.manager.clickSelect(node, Qt.NoModifier)
+        }
+    }
+
+    // The sections, one per node id, kept in step with `shown` by moves
+    // rather than rebuilt, so a reorder moves the open sections it reorders.
+    ListModel { id: sectionModel }
+    property var arriving: ({})
+    property bool holdSync: false
+    // Kept in step while on screen; a shut sidebar catches up as it opens.
+    onShownChanged: if (root.visible) syncSections()
+    onVisibleChanged: if (root.visible) syncSections()
+    Component.onCompleted: syncSections()
+
+    function syncSections() {
+        if (root.holdSync) return
+        let ids = root.shown.map(n => root.manager.nodeIdOf(n))
+        let wanted = new Set(ids)
+        // The model's ids, mirrored as it is edited: reading them back one by one was quadratic.
+        let have = []
+        for (let i = 0; i < sectionModel.count; ++i) have.push(sectionModel.get(i).nodeId)
+        for (let i = have.length - 1; i >= 0; --i)
+            if (!wanted.has(have[i])) { sectionModel.remove(i); have.splice(i, 1) }
+        // A long list is made a screenful at a time, the rest a frame later
+        // each, in order: a hundred sections at once held the window for a second.
+        let made = 0, deferred = false, at = 0
+        for (const id of ids) {
+            let from = have.indexOf(id, at)
+            if (from < 0) {
+                if (made >= root.sectionsPerFrame) { deferred = true; continue }
+                sectionModel.insert(at, { nodeId: id })
+                have.splice(at, 0, id)
+                ++made
+            } else if (from !== at) {
+                sectionModel.move(from, at, 1)
+                have.splice(at, 0, have.splice(from, 1)[0])
+            }
+            ++at
+        }
+        if (deferred) moreSections.restart()
+    }
+    readonly property int sectionsPerFrame: 16
+    Timer {
+        id: moreSections
+        interval: 16
+        onTriggered: if (root.visible) root.syncSections()
+    }
+
+    // Expanded state by node id, held here as sections come and go: a node
+    // added this session starts open, the rest closed, until toggled; the
+    // selected one opens. The element's Behaviors and Interactions are kept
+    // beside its node, under its id and "behaviors" or "rules".
+    property var addedIds: ({})
+    property var expandOverrides: ({})
+
+    function expandKey(node, part) { return root.manager.nodeIdOf(node) + (part ? ":" + part : "") }
+    function isExpanded(node) {
+        if (!node) return false
+        let id = root.manager.nodeIdOf(node)
+        if (id in root.expandOverrides) return root.expandOverrides[id]
+        return root.addedIds[id] === true || root.shown.length === 1 || root.outputs.includes(node)
+    }
+    function setExpanded(node, on, part) {
+        if (!node) return
+        let next = Object.assign({}, root.expandOverrides)
+        next[root.expandKey(node, part)] = on
+        root.expandOverrides = next
+    }
+    function setAllExpanded(on) {
+        let next = Object.assign({}, root.expandOverrides)
+        for (const n of root.shown) next[root.manager.nodeIdOf(n)] = on
+        if (root.logicShown) for (const part of ["variables", "behaviors", "rules"]) next[root.expandKey(root.chain[0], part)] = on
+        root.expandOverrides = next
+    }
+    function logicChoices(node) {
+        return { variables: root.expandOverrides[root.expandKey(node, "variables")], behaviors: root.expandOverrides[root.expandKey(node, "behaviors")],
+                 rules: root.expandOverrides[root.expandKey(node, "rules")] }
+    }
+
+    // Once a document has loaded, whatever it contains reads as "was already here".
+    function resetSessionState() {
+        root.addedIds = ({})
+        root.expandOverrides = ({})
+        root.pinnedElement = null
+    }
+
+    Connections {
+        target: root.manager
+        function onNodeAdded(node) {
+            if (!node) return
+            let id = root.manager.nodeIdOf(node)
+            root.addedIds = Object.assign({}, root.addedIds, { [id]: true })
+            // Its section may already be there, as the wiring came first.
+            for (let i = 0; i < sections.count; ++i) {
+                let s = sections.itemAt(i)
+                if (s && s.nodeId === id) { s.arriving = true; return }
+            }
+            root.arriving = Object.assign({}, root.arriving, { [id]: true })
+        }
+        function onSelectedNodeChanged() {
+            // Once the sections have followed the selection.
+            Qt.callLater(() => {
+                let n = root.manager.selectedNode
+                if (!n || !root.shown.includes(n)) return
+                root.setExpanded(n, true)
+                revealTimer.node = n
+                revealTimer.restart()
+            })
+        }
+        function onNodeParamsChanged() {
+            // A pinned element that was deleted lets go.
+            if (root.pinnedElement && root.manager.nodeIdOf(root.pinnedElement) < 0) root.pinnedElement = null
+        }
+    }
+
+    // A chain put on show in place of another: its picked section is
+    // brought into view at once rather than scrolled to.
+    onFollowedChanged: revealTimer.jump = true
+
+    // Brings the picked section into view once it is laid out open - a
+    // frame after the pick, as a picked section opens without unfolding -
+    // and holds it there while the sections above it build; again as its own
+    // settings land, until the list is scrolled.
+    Timer {
+        id: revealTimer
+        property var node: null
+        property bool jump: false
+        property Item item: null
+        interval: 16
+        onTriggered: {
+            let i = root.shown.indexOf(node)
+            let item = i >= 0 ? sections.itemAt(i) : null
+            revealTimer.item = item
+            if (!item) return
+            // A section just added is measured once it has grown in, where the list has laid it out.
+            if (item.arriving) return revealTimer.restart()
+            sectionColumn.forceLayout()
+            const jump = revealTimer.jump
+            revealTimer.jump = false
+            let top = item.y, bottom = item.y + item.height
+            let target = flick.contentY
+            if (bottom > flick.contentY + flick.height) target = Math.min(top, bottom - flick.height)
+            if (top < target) target = top
+            target = Math.max(0, Math.min(target, flick.contentHeight - flick.height))
+            if (jump) {
+                scrollAnimation.stop()
+                root.scrollTo(target)
+                anchor.hold(item)
+            } else if (target !== flick.contentY) {
+                scrollAnimation.to = target
+                scrollAnimation.restart()
+            }
+        }
+    }
+
+    function scrollTo(y) {
+        anchor.writing = true
+        flick.contentY = y
+        anchor.writing = false
+    }
+
+    // The picked section kept still on screen while sections above it land
+    // their settings and grow, for a moment after a pick; scrolling, or
+    // opening and closing sections, lets go at once.
+    QtObject {
+        id: anchor
+        property Item item: null
+        property real top: 0
+        property bool writing: false
+        function hold(it) {
+            anchor.item = it
+            anchor.top = it.y - flick.contentY
+            anchorRelease.restart()
+        }
+        function follow() {
+            if (!anchor.item) return
+            root.scrollTo(Math.max(0, Math.min(anchor.item.y - anchor.top, flick.contentHeight - flick.height)))
+        }
+    }
+    Connections {
+        target: anchor.item
+        function onYChanged() { anchor.follow() }
+    }
+    Connections {
+        target: revealTimer.item
+        function onImplicitHeightChanged() { revealTimer.restart() }
+    }
+    Connections {
+        target: flick
+        function onContentHeightChanged() { anchor.follow() }
+        function onContentYChanged() {
+            if (anchor.writing) return
+            anchor.item = null
+            if (!scrollAnimation.running) revealTimer.item = null
+        }
+    }
+    Timer {
+        id: anchorRelease
+        interval: 1500
+        onTriggered: anchor.item = null
+    }
+
+    // ---- reordering: the dragged section follows the pointer, the ones it
+    // passes slide aside, and on release it settles into its slot.
+    property int dragIndex: -1
+    property int dropIndex: -1
+    property real dragDy: 0
+    property bool settling: false
+    readonly property int firstMovable: 1
+
+    function shiftOf(i) {
+        if (root.dragIndex < 0 || i === root.dragIndex) return 0
+        let h = sections.itemAt(root.dragIndex) ? sections.itemAt(root.dragIndex).height : 0
+        if (root.dragIndex < root.dropIndex && i > root.dragIndex && i <= root.dropIndex) return -h
+        if (root.dropIndex < root.dragIndex && i >= root.dropIndex && i < root.dragIndex) return h
+        return 0
+    }
+    // How far the section at `i` can go by `step`: a Join, Audio Only or
+    // Picture Only stops it, as moving across one would wire picture into
+    // sound or sound into picture (NodeManager.canMoveInChain).
+    function reach(i, step) {
+        let j = i
+        while (j + step >= root.firstMovable && j + step < root.shown.length
+               && root.manager.canMoveInChain(root.shown[i], root.chain.indexOf(root.shown[j + step])))
+            j += step
+        return j
+    }
+    property int dragLo: 0
+    property int dragHi: 0
+    function beginDrag(i) {
+        root.dragLo = root.reach(i, -1)
+        root.dragHi = root.reach(i, 1)
+        root.dragIndex = i; root.dropIndex = i; root.dragDy = 0
+    }
+    function moveDrag(i, dy) {
+        let dragged = sections.itemAt(i)
+        // Bounds taken when the drag began, kept inside a list an undo may have shortened since.
+        root.dragHi = Math.min(root.dragHi, sections.count - 1)
+        let first = sections.itemAt(root.dragLo), last = sections.itemAt(root.dragHi)
+        const lo = first.y - dragged.y, hi = last.y + last.height - dragged.y - dragged.height
+        dy = Math.max(lo, Math.min(hi, dy))
+        root.dragDy = dy
+        let c = dragged.y + dragged.height / 2 + dy
+        let to = i
+        for (let j = i + 1; j <= root.dragHi; ++j) { let it = sections.itemAt(j); if (c > it.y + it.height / 2) to = j }
+        for (let j = i - 1; j >= root.dragLo; --j) { let it = sections.itemAt(j); if (c < it.y + it.height / 2) to = j }
+        // Pushed against either end, it lands there, whatever the heights: its middle never gets
+        // past the middle of an end section as tall as it is.
+        root.dropIndex = dy >= hi ? root.dragHi : dy <= lo ? root.dragLo : to
+    }
+    function slotOffset() {
+        let off = 0
+        if (root.dropIndex > root.dragIndex) for (let j = root.dragIndex + 1; j <= root.dropIndex; ++j) off += sections.itemAt(j).height
+        else for (let j = root.dropIndex; j < root.dragIndex; ++j) off -= sections.itemAt(j).height
+        return off
+    }
+    function endDrag() {
+        settle.to = root.slotOffset()
+        settle.restart()
+    }
+    function cancelDrag() {
+        root.dropIndex = root.dragIndex
+        settle.to = 0
+        settle.restart()
+    }
+    function commitDrag() {
+        let node = root.shown[root.dragIndex]
+        let target = root.shown[root.dropIndex]
+        root.settling = true
+        if (node && target && node !== target) {
+            root.holdSync = true
+            root.manager.moveInChain(node, root.chain.indexOf(target))
+            root.holdSync = false
+            root.syncSections()
+        }
+        root.dragIndex = -1
+        root.dropIndex = -1
+        root.dragDy = 0
+        Qt.callLater(() => root.settling = false)
+    }
+    // The selected effects of the chain on show, bottom first - or `node` alone
+    // when it is not among them: what Copy puts on the clipboard for another
+    // clip, and Save as Preset keeps.
+    function copyEffects(node) {
+        root.manager.clipboard.copyEffects(root.effectsFor(node))
+    }
+    function effectsFor(node) {
+        let picked = root.shown.filter((n, i) => i > 0 && root.manager.isSelected(n))
+        return picked.includes(node) ? picked : [node]
+    }
+
+    // From the menu or the keyboard: the same slide a drag ends with.
+    function moveBy(node, delta) {
+        let i = root.shown.indexOf(node)
+        let to = i + delta
+        if (root.dragIndex >= 0 || i < root.firstMovable || to < root.firstMovable || to >= root.shown.length) return
+        if (!root.manager.canMoveInChain(node, root.chain.indexOf(root.shown[to]))) return
+        root.dragIndex = i
+        root.dropIndex = to
+        root.dragDy = 0
+        settle.to = root.slotOffset()
+        settle.restart()
+    }
+
+    NumberAnimation {
+        id: settle
+        target: root
+        property: "dragDy"
+        duration: Kirigami.Units.shortDuration
+        easing.type: Easing.OutCubic
+        onFinished: root.commitDrag()
+    }
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    Rectangle {
+        anchors.fill: parent
+        color: Kirigami.Theme.backgroundColor
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+        visible: root.shown.length > 0
+
+        InspectorHeader {
+            Layout.fillWidth: true
+            manager: root.manager
+            chain: root.multi ? [] : root.chain
+            selection: root.multi ? root.members : []
+            picked: root.picked
+            pinned: !!root.pinnedElement
+            codeModel: root.codeModel
+            menu: headerMenu
+            onPinToggled: root.pinnedElement = root.pinnedElement ? null : root.chain[0]
+            onElementRequested: root.manager.clickSelect(root.chain[0], Qt.NoModifier)
+        }
+
+        SyncAudioStrip {
+            edits: root.timeline
+            nodes: root.multi ? root.selection : []
+        }
+
+        // The Canvas's variables, while one of its elements is shown.
+        Loader {
+            Layout.fillWidth: true
+            active: root.variablePage !== null
+            visible: active
+            sourceComponent: VariablesSection {
+                manager: root.manager
+                page: root.variablePage
+                pinned: true
+                onToggleExpanded: choice = !expanded
+            }
+        }
+
+        PinnedScopes {
+            Layout.fillWidth: true
+            visible: root.pinnedNodes.length > 0
+            manager: root.manager
+            nodes: root.pinnedNodes
+            exposure: root.chain.length > 0 && root.chain[0].info ? Studio.NodeFacts.exposureOf(root.chain[0].info) : ""
+        }
+
+        Studio.NodeDropArea {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            manager: root.manager
+            useDropCoordinates: false
+            onNodeReady: (node, dropX, dropY) => root.manager.placeOrAppend(node, root.manager.currentNode)
+            // A preset of effects goes on the clip shown, on top of its effects.
+            presetOnto: () => root.manager.currentNode ? root.manager.elementBehind(root.manager.currentNode) ?? root.manager.currentNode : null
+
+            Flickable {
+                id: flick
+                anchors.fill: parent
+                contentWidth: width
+                contentHeight: sectionColumn.height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: Studio.GutterScrollBar { id: vbar }
+                // A list inside, as a section's cue list, takes the wheel over it.
+                Studio.PanelWheelHandler { target: flick }
+                NumberAnimation on contentY {
+                    id: scrollAnimation
+                    running: false
+                    duration: Kirigami.Units.longDuration
+                    easing.type: Easing.OutCubic
+                }
+
+                Column {
+                    id: sectionColumn
+                    // Clear of the scroll bar, when there is one.
+                    width: flick.width - vbar.room
+
+                    Loader {
+                        objectName: "groupSettings"
+                        width: sectionColumn.width
+                        active: root.settingsGroup !== null || root.settingsCopy !== null
+                        visible: active
+                        sourceComponent: GroupSettingsSection {
+                            manager: root.manager
+                            copy: root.settingsCopy
+                            group: root.settingsCopy ? root.settingsCopy.source : root.settingsGroup
+                            onToggleExpanded: choice = !expanded
+                        }
+                    }
+
+                    Repeater {
+                        id: sections
+                        model: sectionModel
+                        delegate: EffectSection {
+                            id: section
+                            required property int index
+                            required property int nodeId
+                            width: sectionColumn.width
+                            manager: root.manager
+                            node: sectionNode.node
+                            Studio.NodeById {
+                                id: sectionNode
+                                manager: root.manager
+                                nodeId: section.nodeId
+                            }
+                            isSource: !root.multi && !root.outputMode && index === 0 && root.chain.length > 1
+                            namedByKind: !root.multi && !root.outputMode && index === 0
+                            // An output's target is what its header says it renders.
+                            standalone: (index === 0 || (root.multi && !root.sameKind)) && !root.manager.isPinned(node)
+                            expanded: root.isExpanded(node) || (root.multi && root.sameKind)
+                            // An effect stacked on a mask grades only the mask's region.
+                            mask: {
+                                for (let i = root.chain.indexOf(node) - 1; i > 0; --i) {
+                                    let comp = Studio.JSDocParser.getComponentName(root.chain[i])
+                                    if (Studio.JSDocParser.typeDerivesFrom(comp, "MaskBase")) return root.chain[i]
+                                    if (!Studio.JSDocParser.typeDerivesFrom(comp, "Effect")) return null
+                                }
+                                return null
+                            }
+                            clipNode: isSource ? root.clipNode : null
+                            headed: !root.multi && node === root.chain[0]
+                            peers: root.peersOf(node)
+                            footer: index === 0 && root.logicShown ? logicSections : null
+                            draggable: !root.multi && !root.outputMode && index >= root.firstMovable && root.shown.length > root.firstMovable + 1
+                            lifted: root.dragIndex === index
+                            menuShown: !!sectionMenu.item && sectionMenu.item.visible && sectionMenu.item.section === section
+                            Component.onCompleted: {
+                                if (!(nodeId in root.arriving)) return
+                                let next = Object.assign({}, root.arriving)
+                                delete next[nodeId]
+                                root.arriving = next
+                                arriving = true
+                            }
+
+                            transform: [
+                                Translate {
+                                    y: section.index === root.dragIndex ? root.dragDy : root.shiftOf(section.index)
+                                    Behavior on y {
+                                        enabled: !root.settling && section.index !== root.dragIndex
+                                        NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+                                    }
+                                },
+                                Scale {
+                                    origin.x: section.width / 2
+                                    origin.y: section.height / 2
+                                    xScale: section.lifted ? 1.02 : 1
+                                    yScale: xScale
+                                    Behavior on xScale { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                                }
+                            ]
+
+                            onToggleExpanded: {
+                                anchor.item = null
+                                root.setExpanded(node, !expanded)
+                            }
+                            onClicked: (modifiers) => root.manager.clickSelect(node, modifiers)
+                            onMenuRequested: (anchor) => {
+                                // Several selected stay selected: the menu acts on each of them.
+                                if (!root.multi) root.manager.contextSelect(node)
+                                const menu = sectionMenu.load()
+                                menu.section = section
+                                menu.node = node
+                                // A name is one node's: not given to the first of several edited together.
+                                menu.canRename = !namedByKind && section.peers.length === 0
+                                menu.canDuplicate = !isSource && !root.multi
+                                menu.canMoveUp = !root.multi && index >= root.firstMovable && root.reach(index, -1) < index
+                                menu.canMoveDown = !root.multi && index >= root.firstMovable && root.reach(index, 1) > index
+                                menu.bypassable = bypassable
+                                menu.peers = section.peers
+                                menu.hasSettings = section.copyable
+                                if (anchor) menu.popup(anchor, 0, anchor.height)
+                                else menu.popup()
+                            }
+                            onDragStarted: root.beginDrag(index)
+                            onDragMoved: (dy) => root.moveDrag(index, dy)
+                            onDragEnded: root.endDrag()
+                            onDragCancelled: root.cancelDrag()
+                            onMoveRequested: (delta) => { if (draggable) root.moveBy(node, delta) }
+                            onCopyRequested: root.copyEffects(node)
+                            onPasteRequested: root.manager.clipboard.pasteEffectsOnto(root.chain[root.chain.length - 1])
+                        }
+                    }
+
+                    // The selected node's wiring, below its chain.
+                    Item {
+                        width: sectionColumn.width
+                        height: connections.implicitHeight + Kirigami.Units.largeSpacing * 2
+                        visible: root.showConnections && !root.multi && !!root.manager.selectedNode
+                        Rectangle {
+                            width: parent.width
+                            height: 1
+                            color: Studio.SettingStyle.separator(Kirigami.Theme)
+                        }
+                        NodeConnections {
+                            id: connections
+                            anchors.fill: parent
+                            anchors.margins: Kirigami.Units.largeSpacing
+                            anchors.leftMargin: Kirigami.Units.smallSpacing * 3
+                            manager: root.manager
+                            node: root.manager.selectedNode
+                        }
+                    }
+                }
+            }
+        }
+
+        PinnedOutputs {
+            Layout.fillWidth: true
+            visible: root.pinnedOutputs.length > 0
+            manager: root.manager
+            nodes: root.pinnedOutputs
+        }
+
+        // Add an effect to what is shown, one on each when several are; E does the same from anywhere.
+        AddEffectFooter {
+            Layout.fillWidth: true
+            manager: root.manager
+            topNode: root.topSection
+            count: root.multi ? new Set(root.selection.map(n => root.manager.elementBehind(n) || n)).size : 0
+            paletteAvailable: root.paletteAvailable
+            addKind: root.addKind
+            onRequested: root.addEffectRequested()
+        }
+    }
+
+    Kirigami.PlaceholderMessage {
+        anchors.centerIn: parent
+        width: parent.width - Kirigami.Units.largeSpacing * 4
+        visible: root.shown.length === 0
+        icon.name: "document-properties"
+        text: i18n("Nothing selected")
+    }
+
+    Component {
+        id: logicSections
+        ElementLogic {
+            manager: root.manager
+            node: root.chain[0]
+            reveal: root.revealNode === node ? root.revealIndex : -1
+            choices: root.logicChoices(node)
+            onExpandChosen: (part, open) => root.setExpanded(node, open, part)
+            onRevealed: (row) => root.revealed(row)
+        }
+    }
+
+    Studio.MenuLoader {
+        id: sectionMenu
+        sourceComponent: SectionMenu {
+            property var section: null
+            manager: root.manager
+            onRenameRequested: if (section) section.beginRename()
+            onMoveRequested: (delta) => root.moveBy(node, delta)
+            canShowInNodes: root.canShowInNodes
+            onShowInNodesRequested: root.showInNodesRequested(node)
+            onSavePresetRequested: savePresetDialog.load().ask(root.shown.filter((n, i) => i > 0 && !root.manager.isPinned(n)), root.effectsFor(node))
+        }
+    }
+
+    Studio.DialogLoader {
+        id: savePresetDialog
+        host: root
+        sourceComponent: SavePresetDialog {
+            objectName: "savePresetDialog"
+            manager: root.manager
+        }
+    }
+
+    Studio.MenuLoader {
+        id: headerMenu
+        sourceComponent: InspectorMenu {
+            manager: root.manager
+            edits: root.timeline
+            chain: root.chain
+            shown: root.shown
+            several: root.multi
+            onExpandAll: (open) => root.setAllExpanded(open)
+        }
+    }
+}

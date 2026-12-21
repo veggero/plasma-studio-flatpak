@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Scatter
+ * @description Scatters copies of elements at random within a box.
+ * @keywords random copies distribute particles
+ * @typedef {LayoutGroup} Scatter
+ * @category Position and Geometry
+ * @icon distribute-randomize
+ * @weight 21
+ * @group Layout
+ * @param {number<0>} count - Copies
+ * @param {number} seed - Seed
+ * @param {number} areaWidth - Area width
+ * @param {number} areaHeight - Area height
+ * @param {slider<0.05,4>} minScale - Smallest
+ * @param {slider<0.05,4>} maxScale - Largest
+ * @param {slider<0,180>} maxAngle - Max turn
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.LayoutGroup {
+    id: root
+    name: "Scatter"
+
+    // How many copies; several targets cycle through.
+    property int count: 12
+
+    // Which draw to take; the same seed lays out the same scatter on every load.
+    property int seed: 1
+
+    // The box the copies land in.
+    property real areaWidth: root.cellWidth * 4
+    property real areaHeight: root.cellHeight * 4
+
+    property real minScale: 0.5
+    property real maxScale: 1.5
+    property real maxAngle: 0
+
+    placements: Studio.LayoutPlacement.scatter(
+        root.sizes, root.count, root.seed,
+        { width: root.areaWidth, height: root.areaHeight,
+          minScale: root.minScale, maxScale: root.maxScale, maxAngle: root.maxAngle })
+}

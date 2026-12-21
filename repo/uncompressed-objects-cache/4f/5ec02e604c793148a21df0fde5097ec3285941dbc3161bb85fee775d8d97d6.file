@@ -1,0 +1,369 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One lane's header: its colour, its name - double-click to rename - whether
+// it is heard, soloed, seen and can be edited, and a lane with sound its
+// volume. Clicked, it picks the lane, whose effects the sidebar then shows.
+// Dragged up or down, it takes its lane over or under the others; its bottom
+// edge dragged, the lane grows or shrinks.
+Item {
+    id: header
+
+    // Which lane it heads, top first: kept as the lanes change under it, so a drag on it goes on.
+    required property int index
+    required property Studio.NodeManager manager
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineEdits edits
+    required property Studio.TimelineSelection selection
+    required property Studio.TimelineGesture gesture
+    required property Studio.LaneStack stack
+    required property Studio.TimelineLook look
+    readonly property var modelData: header.tracks.lanes[index]
+    property real scrollY: 0
+
+    readonly property int laneIndex: modelData.index
+    readonly property bool dragged: drag.active
+    readonly property real restY: header.stack.laneY(laneIndex) - scrollY
+
+    height: modelData.height
+    y: dragged ? drag.startY + drag.translation.y : restY
+    z: dragged ? 10 : 0
+    Behavior on y {
+        enabled: !header.dragged && (header.stack.dragFrom >= 0 || header.gesture.moveRefs.length > 0 || header.gesture.settling)
+        NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+    }
+
+    readonly property color tint: header.look.kindColor(modelData.kind)
+    readonly property bool off: modelData.visual ? modelData.hidden : modelData.muted || modelData.outOfSolo
+    readonly property bool picked: header.selection.lane === header.laneIndex
+    // Footage and sound play out loud; a lane of them has a volume, a mute and a solo.
+    readonly property bool sound: modelData.sound
+    // The volume of its Lane volume effect, in dB.
+    readonly property real gain: !!header.modelData ? laneEffects.gain : 1
+    readonly property Studio.LaneEffectList laneEffects: Studio.LaneEffectList { manager: header.manager; edits: header.edits; lane: header.laneIndex }
+
+    Rectangle {
+        anchors.fill: parent
+        color: Kirigami.Theme.backgroundColor
+        Rectangle {
+            anchors.fill: parent
+            color: Kirigami.Theme.highlightColor
+            opacity: header.picked ? 0.18 : header.dragged ? 0.12 : hover.hovered ? 0.08 : 0
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+    }
+
+    // Lifted while it is carried.
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -1
+        z: -1
+        visible: header.dragged
+        color: "transparent"
+        border.color: Qt.alpha("black", 0.18)
+        radius: 2
+    }
+
+    Rectangle {
+        width: 3
+        height: parent.height
+        color: header.tint
+        opacity: header.off ? 0.4 : 1
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 3 + 8
+        anchors.rightMargin: 6
+        spacing: 0
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 2
+
+            Label {
+                Layout.fillWidth: true
+                text: header.modelData.name
+                elide: Text.ElideRight
+                font.pointSize: 9.4
+                color: header.off ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.textColor
+                visible: !field.visible
+            }
+
+            TextField {
+                id: field
+                objectName: "laneRename"
+                Layout.fillWidth: true
+                visible: false
+                focus: visible
+                font.pointSize: 9.4
+                topPadding: 1
+                bottomPadding: 1
+                onEditingFinished: if (field.visible) header.commitRename()
+                onActiveFocusChanged: if (!activeFocus && field.visible) header.commitRename()
+                Keys.onEscapePressed: field.visible = false
+            }
+
+            component LaneToggle: ToolButton {
+                readonly property int lane: header.laneIndex
+                Layout.preferredWidth: 22
+                Layout.preferredHeight: 22
+                icon.width: Kirigami.Units.iconSizes.small
+                icon.height: Kirigami.Units.iconSizes.small
+                padding: 3
+                display: AbstractButton.IconOnly
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: text
+            }
+
+            LaneToggle {
+                objectName: "laneMute"
+                visible: header.sound
+                icon.name: header.modelData.muted ? "audio-volume-muted" : "audio-volume-high"
+                text: header.modelData.muted ? i18n("Unmute this lane") : i18n("Mute this lane")
+                opacity: header.modelData.muted ? 1 : 0.85
+                onClicked: header.edits.setLane(header.laneIndex, "muted", !header.modelData.muted)
+            }
+
+            LaneToggle {
+                objectName: "laneSolo"
+                visible: header.modelData.kind === "audio"
+                icon.name: "audio-headphones"
+                checkable: true
+                checked: header.modelData.soloed
+                text: header.modelData.soloed ? i18n("Unsolo this lane") : i18n("Solo this lane")
+                opacity: header.modelData.soloed ? 1 : 0.85
+                onClicked: header.edits.setLane(header.laneIndex, "soloed", !header.modelData.soloed)
+            }
+
+            LaneToggle {
+                objectName: "laneVisibility"
+                visible: header.modelData.visual
+                icon.name: header.modelData.hidden ? "view-hidden" : "view-visible"
+                text: header.modelData.hidden ? i18n("Show this lane") : i18n("Hide this lane")
+                opacity: header.modelData.hidden ? 1 : 0.85
+                onClicked: header.edits.setLane(header.laneIndex, "hidden", !header.modelData.hidden)
+            }
+
+            LaneToggle {
+                objectName: "laneLock"
+                icon.name: header.modelData.locked ? "object-locked" : "object-unlocked"
+                text: header.modelData.locked ? i18n("Unlock this lane") : i18n("Lock this lane against edits")
+                opacity: header.modelData.locked ? 1 : 0.6
+                onClicked: header.edits.setLane(header.laneIndex, "locked", !header.modelData.locked)
+            }
+        }
+
+        // The lane's volume, over every clip in it, as one undo step a drag.
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.bottomMargin: 2
+            visible: header.sound && header.height >= 40
+            spacing: 4
+            Slider {
+                id: volume
+                objectName: "laneVolume"
+                Layout.fillWidth: true
+                from: -24
+                to: 12
+                stepSize: 0.5
+                value: header.gain
+                enabled: !header.modelData.muted && header.modelData.count > 0
+                Accessible.name: i18n("Volume of %1", header.modelData.name)
+                // One undo step a drag, from the press to letting go.
+                Studio.UndoGesture {
+                    manager: header.manager
+                    text: i18nc("@action:undo", "Change Lane Volume")
+                    active: volume.pressed
+                }
+                onMoved: header.edits.setLaneGain(header.laneIndex, value)
+                // A tip of its own: the shared one takes its text as it is
+                // asked to show, so a drag made before it appeared left it
+                // reading the volume from before the drag.
+                ToolTip {
+                    objectName: "laneVolumeTip"
+                    visible: volume.hovered || volume.pressed
+                    delay: volume.pressed ? 0 : Kirigami.Units.toolTipDelay
+                    text: i18n("Lane volume: %1", gainText.text)
+                }
+            }
+            Label {
+                id: gainText
+                Layout.preferredWidth: Math.ceil(fontMetrics.advanceWidth("−24.5 dB"))
+                horizontalAlignment: Text.AlignRight
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+                text: (volume.value > 0.04 ? "+" : volume.value < -0.04 ? "−" : "") + i18nc("@info a level in decibels", "%1 dB", Math.abs(volume.value).toFixed(1))
+                FontMetrics { id: fontMetrics; font: gainText.font }
+            }
+        }
+    }
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 1
+        color: header.look.separatorColor
+    }
+
+    function beginRename() {
+        field.text = header.modelData.name
+        field.visible = true
+        field.forceActiveFocus()
+        field.selectAll()
+    }
+    function commitRename() {
+        field.visible = false
+        if (field.text.trim() !== header.modelData.name) header.edits.setLane(header.laneIndex, "name", field.text)
+    }
+
+    HoverHandler { id: hover }
+
+    // The bottom edge: dragged, the lane's own height; double-clicked, its
+    // kind's height again (Reset Height), as in the audio editor.
+    Studio.LaneResizeEdge {
+        id: edge
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        // Thin enough to leave the volume slider and the buttons their presses.
+        height: 3
+        z: 5
+        manager: header.manager
+        property real startHeight: 0
+        onStarted: edge.startHeight = header.height
+        // Never down to 0, which would hand the lane back its kind's height.
+        onDragged: (dy) => header.edits.setLane(header.laneIndex, "height", Math.max(1, edge.startHeight + dy))
+        onReset: if (header.modelData.sized) header.edits.setLane(header.laneIndex, "height", 0)
+    }
+
+    TapHandler {
+        acceptedButtons: Qt.LeftButton
+        onTapped: header.selection.selectLane(header.laneIndex)
+        onDoubleTapped: header.beginRename()
+    }
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: menu.load().popup()
+    }
+
+    // Carried along the lanes; where it would land is the stack's `dragTo`.
+    DragHandler {
+        id: drag
+        target: null
+        xAxis.enabled: false
+        property real startY: 0
+        // A drag the window took away lands nowhere.
+        property bool lost: false
+        cursorShape: active ? Qt.ClosedHandCursor : Qt.ArrowCursor
+        onCanceled: lost = true
+        onActiveChanged: {
+            if (active) {
+                lost = false
+                startY = header.restY
+                header.stack.dragFrom = header.laneIndex
+                header.stack.dragTo = header.laneIndex
+                return
+            }
+            // A turn later, once a cancel has had its say.
+            Qt.callLater(drag.land)
+        }
+        function land() {
+            let from = header.stack.dragFrom, to = header.stack.dragTo
+            header.gesture.settle()
+            header.stack.dragFrom = -1
+            header.stack.dragTo = -1
+            if (!lost && from >= 0 && to >= 0 && from !== to) {
+                const picked = header.selection.lane === from
+                header.edits.moveLane(from, to)
+                if (picked) header.selection.lane = to
+            }
+        }
+        onTranslationChanged: {
+            if (!active) return
+            let centre = startY + translation.y + header.height / 2 + header.scrollY
+            let others = header.tracks.lanes.filter(l => l.index !== header.laneIndex)
+            let above = 0, y = 0
+            for (let l of others) {
+                if (centre > y + l.height / 2) ++above
+                y += l.height
+            }
+            header.stack.dragTo = others.length - above
+        }
+    }
+
+    Studio.MenuLoader {
+        id: menu
+        sourceComponent: Menu {
+            // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+            Component.onCompleted: contentItem.keyNavigationEnabled = false
+            MenuItem {
+                text: i18n("Rename…")
+                icon.name: "edit-rename"
+                onTriggered: header.beginRename()
+            }
+            MenuItem {
+                text: i18n("Lane Effects")
+                icon.name: "document-properties"
+                onTriggered: header.selection.selectLane(header.laneIndex)
+            }
+            MenuItem {
+                text: header.modelData.soloed ? i18n("Unsolo") : i18n("Solo")
+                icon.name: "audio-headphones"
+                visible: header.sound && header.modelData.count > 0
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                onTriggered: header.edits.setLane(header.laneIndex, "soloed", !header.modelData.soloed)
+            }
+            MenuItem {
+                text: i18n("Reset Height")
+                icon.name: "zoom-fit-height"
+                visible: header.modelData.sized
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                onTriggered: header.edits.setLane(header.laneIndex, "height", 0)
+            }
+            MenuItem {
+                text: i18n("Reset Volume")
+                icon.name: "edit-undo"
+                visible: header.sound && Math.abs(header.gain) > 0.01
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                onTriggered: header.edits.setLaneGain(header.laneIndex, 0)
+            }
+            MenuItem {
+                text: i18n("Select All Clips in Lane")
+                icon.name: "edit-select-all"
+                onTriggered: header.selection.select(header.tracks.clips.filter(c => c.lane === header.laneIndex).map(c => c.targetRef), false)
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: i18n("Add Lane Above")
+                icon.name: "list-add"
+                onTriggered: header.edits.addLane(header.laneIndex + 1)
+            }
+            MenuItem {
+                text: i18n("Add Lane Below")
+                icon.name: "list-add"
+                onTriggered: header.edits.addLane(header.laneIndex)
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: header.modelData.count > 0 ? i18np("Remove Lane and Its Clip", "Remove Lane and Its %1 Clips", header.modelData.count) : i18n("Remove Lane")
+                icon.name: "edit-delete"
+                enabled: !header.modelData.locked
+                onTriggered: header.edits.removeLane(header.laneIndex)
+            }
+        }
+    }
+}

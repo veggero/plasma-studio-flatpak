@@ -1,0 +1,277 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One setting of a rule or behavior, in the editor its type asks for: a
+// number in the value field, a formula in the formula field, an element, a
+// variable or a screen as a chip that points at it, a key to press, a
+// handful of choices as buttons. `option` is the catalog's description of it
+// ({ key, label, type, default, unit, ... }); `edited` says the new value.
+Loader {
+    id: root
+
+    required property var option
+    required property var manager
+    required property var node
+    // Where the chips look for what they can pick.
+    required property var choices
+    property var value
+    // A formula's number is signed, as "by +1" reads.
+    property bool signedValue: false
+    // What the unit of a formula's number is, when the option says none.
+    property string unit: root.option.unit ?? ""
+    signal edited(var value)
+    signal scriptRequested()
+
+    readonly property string type: root.option.type
+    readonly property var current: root.value ?? root.option.default
+    readonly property bool isChoice: root.type.startsWith("choice:")
+
+    sourceComponent: root.type === "number" ? number
+        : root.type === "formula" ? (root.option.leading ? watch : formula)
+        : root.type === "key" ? key
+        : root.type === "targets" ? targets
+        : root.type === "element" ? element
+        : root.type === "variable" || root.type === "screen" ? named
+        : root.type === "message" ? message
+        : root.isChoice ? choice
+        : root.type === "lines" ? lines
+        : root.type === "code" ? code : text
+
+    Component {
+        id: number
+        DraggableValueBox {
+            implicitWidth: Math.round(Kirigami.Units.gridUnit * (root.unit === "" ? 2.9 : 4.2))
+            manager: root.manager
+            value: Number(root.current ?? 0)
+            format: ({ unit: root.unit })
+            onValueEdited: (v) => root.edited(v)
+            Accessible.name: root.option.label
+            ToolTip.text: root.option.label
+            ToolTip.visible: hovered && !dragging
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+
+    Component {
+        id: formula
+        RuleValueField {
+            manager: root.manager
+            node: root.node
+            value: root.current
+            unit: root.unit
+            showSign: root.signedValue
+            name: root.option.label
+            onEdited: (v) => root.edited(v)
+        }
+    }
+
+    // The value a rule watches: a variable as a chip, or a formula of its own.
+    Component {
+        id: watch
+        Row {
+            id: pick
+            property bool typing: false
+            readonly property bool bare: String(root.current ?? "") === "" || /^[A-Za-z_]\w*$/.test(String(root.current))
+            spacing: Math.round(Kirigami.Units.smallSpacing * 1.25)
+
+            RefChip {
+                visible: pick.bare && !pick.typing
+                value: String(root.current ?? "")
+                choices: root.choices
+                kind: "variable"
+                placeholder: i18n("Choose a value…")
+                onAboutToOpen: entries = [...root.choices.choices("variable").map(v => ({ name: v.name, hint: v.hint, icon: v.icon, create: v.create, group: i18n("Variables") })),
+                                          { name: i18n("A formula…"), group: i18n("Or write"), formula: true }]
+                onPicked: (entry) => {
+                    if (!entry.formula) return root.edited(entry.create ? root.choices.newVariable() : entry.name)
+                    pick.typing = true
+                    editor.forceFocus()
+                }
+            }
+            RuleValueField {
+                id: editor
+                visible: !pick.bare || pick.typing
+                manager: root.manager
+                node: root.node
+                value: root.current
+                formulaOnly: true
+                placeholder: i18n("a formula, like score + lives")
+                name: root.option.label
+                onEdited: (v) => root.edited(v)
+            }
+        }
+    }
+
+    // A key, or several of which any will do: "E or Space". One is kept as its name, more as a list.
+    Component {
+        id: key
+        Flow {
+            id: keys
+            // A list from C++ is a sequence, not an array: Array.from reads either.
+            readonly property var names: typeof root.current === "object" && root.current !== null ? Array.from(root.current) : root.current ? [String(root.current)] : []
+            spacing: Math.round(Kirigami.Units.smallSpacing * 1.25)
+            function store(list) { root.edited(list.length === 1 ? list[0] : list) }
+
+            Repeater {
+                model: keys.names
+                delegate: Row {
+                    id: keyItem
+                    required property int index
+                    required property string modelData
+                    spacing: keys.spacing
+                    Label {
+                        visible: keyItem.index > 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: i18nc("one key or another sets a rule off", "or")
+                        font: Studio.SettingStyle.font
+                        color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    }
+                    KeyChip {
+                        objectName: "keyChip"
+                        choices: root.choices
+                        value: keyItem.modelData
+                        removable: keys.names.length > 1
+                        onEdited: (name) => keys.store(keys.names.map((n, i) => i === keyItem.index ? name : n).filter((n, i, all) => all.indexOf(n) === i))
+                        onRemoved: keys.store(keys.names.filter((n, i) => i !== keyItem.index))
+                    }
+                }
+            }
+            KeyChip {
+                objectName: "addKey"
+                choices: root.choices
+                placeholder: "+"
+                onEdited: (name) => { if (!keys.names.includes(name)) keys.store(keys.names.concat([name])) }
+            }
+        }
+    }
+
+    Component {
+        id: targets
+        TargetChips {
+            choices: root.choices
+            value: root.current
+            multiple: typeof root.option.default === "object" && root.option.default !== null
+            onEdited: (v) => root.edited(v)
+        }
+    }
+
+    // An element of the page; none named is the one the rule is on, unless it has to be another one.
+    Component {
+        id: element
+        RefChip {
+            readonly property var target: root.choices.named(value)
+            readonly property bool media: (root.option.filter ?? "").includes("media")
+            readonly property bool other: media || (root.option.filter ?? "").includes("other")
+            value: String(root.current ?? "") === "" && !other ? i18n("This element") : String(root.current ?? "")
+            choices: root.choices
+            kind: String(root.current ?? "") === "" ? "" : "element"
+            iconName: target ? Studio.NodeStyle.icon(target) : ""
+            placeholder: media ? i18n("Choose media…") : i18n("Choose…")
+            emptyText: media ? i18n("No video or sound on this page") : i18n("No other elements on this page")
+            onAboutToOpen: {
+                const found = root.choices.choices("element", root.option.filter ?? "")
+                entries = other ? found : [{ name: i18n("This element"), self: true }, ...found]
+            }
+            onPicked: (entry) => root.edited(entry.self ? "" : entry.node ?? entry.name)
+        }
+    }
+
+    // A variable or a screen, by name.
+    Component {
+        id: named
+        RefChip {
+            value: String(root.current ?? "")
+            choices: root.choices
+            kind: root.type
+            placeholder: root.type === "screen" ? i18n("Choose a screen…") : i18n("Choose a variable…")
+            emptyText: i18n("No screens")
+            onAboutToOpen: entries = root.choices.choices(root.type)
+            onPicked: (entry) => root.edited(entry.create ? root.choices.newVariable() : entry.name)
+        }
+    }
+
+    // A message, typed or taken from the ones used elsewhere on the page.
+    Component {
+        id: message
+        ComboBox {
+            editable: true
+            implicitHeight: Studio.SettingStyle.fieldHeight
+            implicitWidth: Kirigami.Units.gridUnit * 7
+            font: Studio.SettingStyle.font
+            model: root.choices.choices("message").map(m => m.name)
+            editText: String(root.current ?? "")
+            Accessible.name: root.option.label
+            onAccepted: root.edited(editText)
+            onActivated: root.edited(currentText)
+            onActiveFocusChanged: if (!activeFocus && editText !== String(root.current ?? "")) root.edited(editText)
+            Connections {
+                target: popup
+                function onAboutToShow() { model = root.choices.choices("message").map(m => m.name) }
+            }
+        }
+    }
+
+    Component {
+        id: choice
+        Studio.JoinedButtons {
+            readonly property var values: root.type.substring(7).split("|")
+            readonly property var labels: (root.option.labels ?? root.type.substring(7)).split("|")
+            readonly property var tips: (root.option.tips ?? "").split("|")
+            compact: true
+            model: labels.map((l, i) => ({ text: l, tip: tips[i] ?? "" }))
+            currentIndex: Math.max(0, values.indexOf(String(root.current)))
+            onActivated: (i) => root.edited(values[i])
+            Accessible.name: root.option.label
+        }
+    }
+
+    Component {
+        id: text
+        TextField {
+            implicitHeight: Studio.SettingStyle.fieldHeight
+            implicitWidth: Kirigami.Units.gridUnit * 8
+            topPadding: 0
+            bottomPadding: 0
+            font: Studio.SettingStyle.font
+            text: String(root.current ?? "")
+            Accessible.name: root.option.label
+            onEditingFinished: if (text !== String(root.current ?? "")) root.edited(text)
+        }
+    }
+
+    // Lines of text, one to a line, written back when the field is left.
+    Component {
+        id: lines
+        TextArea {
+            objectName: "linesField"
+            implicitWidth: Kirigami.Units.gridUnit * 11
+            font: Studio.SettingStyle.font
+            wrapMode: TextEdit.Wrap
+            placeholderText: i18n("What is said, a line each")
+            text: String(root.current ?? "")
+            Accessible.name: root.option.label
+            onEditingFinished: if (text !== String(root.current ?? "")) root.edited(text)
+        }
+    }
+
+    // Scripts are written in the Code view: the button takes you there.
+    Component {
+        id: code
+        Button {
+            icon.name: "code-context"
+            text: i18n("Edit script…")
+            font: Studio.SettingStyle.font
+            onClicked: root.scriptRequested()
+            ToolTip.text: i18n("Open in the Code view")
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+}

@@ -1,0 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting slider
+ */
+NumberSetting {
+    from: propertyType ? propertyType.min : 0
+    to: propertyType ? propertyType.max : 1
+}

@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+
+// A clickable card on the welcome screen: a framed view-coloured panel that
+// lifts under the pointer and is ringed in the highlight colour when chosen
+// or focused from the keyboard.
+AbstractButton {
+    id: root
+
+    // Ringed: the card whose presets are open, or the one a card row's arrows are on.
+    property bool selected: false
+
+    readonly property bool ringed: root.selected || root.visualFocus
+    readonly property color frameColor: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.16)
+    readonly property color separatorColor: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.10)
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    hoverEnabled: true
+    focusPolicy: Qt.StrongFocus
+    padding: 0
+
+    transform: Translate {
+        y: root.hovered && root.enabled ? -2 : 0
+        Behavior on y { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+    }
+
+    background: Kirigami.ShadowedRectangle {
+        radius: Kirigami.Units.cornerRadius
+        color: Kirigami.Theme.backgroundColor
+        border.width: root.ringed ? 2 : 1
+        border.color: root.ringed ? Kirigami.Theme.highlightColor
+                    : root.hovered ? Kirigami.ColorUtils.linearInterpolation(root.frameColor, Kirigami.Theme.highlightColor, 0.5)
+                    : root.frameColor
+        shadow.size: root.hovered ? Kirigami.Units.gridUnit * 0.8 : 0
+        shadow.yOffset: root.hovered ? 3 : 0
+        shadow.color: Qt.rgba(0, 0, 0, 0.14)
+
+        Behavior on shadow.size { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+}

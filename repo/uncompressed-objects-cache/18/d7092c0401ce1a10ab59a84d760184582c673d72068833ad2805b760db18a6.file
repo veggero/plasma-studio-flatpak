@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// What the timeline's keys, menus and pointer ask of it besides the edits
+// themselves: a cut where it was asked for or at the playhead, the marks put
+// around clips, what lies between them taken out, and the way into a group
+// clip and back out.
+QtObject {
+    id: commands
+
+    required property Studio.NodeManager manager
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineEdits edits
+    required property Studio.TimeAxis axis
+    required property Studio.TimelineClock clock
+    required property Studio.TimelineSelection selection
+
+    function cutClipAt(ref, time, alone) {
+        commands.axis.holdView()
+        commands.edits.cutClipAt(ref, commands.clock.toFrame(time), alone)
+    }
+    function splitAtPlayhead() {
+        commands.axis.holdView()
+        commands.edits.splitAtPlayhead(commands.clock.toFrame(commands.clock.playheadTime), commands.selection.refs)
+    }
+    // The marks around the selected clips, else around the top clip under the playhead.
+    function markClips() {
+        let under = commands.tracks.clipsAt(commands.clock.playheadTime).sort((a, b) => b.lane - a.lane)
+        let span = commands.selection.span ?? (under.length ? { from: under[0].start, to: under[0].end } : null)
+        if (span) commands.clock.setMarks(span.from, span.to)
+    }
+    // The files whose lanes a range edit keeps to - the audio editor's lanes picked over - or every lane for none.
+    property var rangeSources: []
+    // Lift (or with `ripple` extract) what lies between the marks.
+    function removeRange(ripple) {
+        if (commands.clock.hasRange) commands.edits.removeRange(commands.clock.rangeFrom, commands.clock.rangeTo, ripple, commands.rangeSources)
+    }
+    // A Mute over exactly the stretch between the marks, on what is heard there.
+    function silenceRange() {
+        if (commands.clock.hasRange) commands.edits.applyToRange("AudioMute", commands.clock.rangeFrom, commands.clock.rangeTo, commands.rangeSources, i18n("Silence"))
+    }
+
+    // ---- groups: a double-clicked group clip is opened in the timeline and the preview.
+    // The groups around the one shown, outermost first: the way back out,
+    // however it was entered - here, from the graph or from the tree.
+    readonly property var trail: {
+        let out = []
+        const up = commands.shownTrail.nodes
+        for (let i = up.length - 2; i >= 0 && up[i].targets !== undefined; --i)
+            if (!Studio.SourceChain.laneBehind(up[i])) out.unshift(up[i])
+        return out
+    }
+    readonly property Studio.NodeTrail shownTrail: Studio.NodeTrail { manager: commands.manager; node: commands.clock.groupItem }
+    // What the lanes' header names while inside: the group, or the clip opened on its own.
+    readonly property string openedName: {
+        const shown = commands.clock.groupItem
+        return !shown ? "" : Studio.NodeStyle.nameOf(commands.clock.clipOpened ? (commands.manager.elementBehind(shown) ?? shown) : shown)
+    }
+    // A sound clip opens the same way, in the audio editor that takes the preview's place.
+    function enterGroup(clip) {
+        if (!clip || !clip.leaf || (clip.kind !== "group" && clip.kind !== "audio")) return
+        commands.selection.clear()
+        commands.manager.activeNode = clip.kind === "audio" ? clip.targetRef : (clip.group ?? clip.leaf)
+    }
+    function leaveGroup() {
+        if (commands.trail.length) commands.manager.activeNode = commands.trail[commands.trail.length - 1]
+    }
+    // Points a clip whose file moved at where it is now.
+    function relink(leaf) {
+        const key = leaf ? commands.manager.mediaPathProperty(leaf) : ""
+        if (key !== "") Studio.MediaResolver.requestRelink(String(leaf[key]), leaf)
+    }
+}

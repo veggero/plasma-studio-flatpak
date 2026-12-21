@@ -1,0 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Intersection
+ * @description Keeps where all the shapes overlap.
+ * @keywords boolean intersect
+ * @typedef {PathUnion} PathIntersection
+ * @category Vector Graphics
+ * @icon path-intersection
+ * @weight 8
+ * @group Combine
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.PathUnion {
+    name: "Path Intersection"
+    path: Studio.SvgHelper.intersectionPaths(paths)
+}

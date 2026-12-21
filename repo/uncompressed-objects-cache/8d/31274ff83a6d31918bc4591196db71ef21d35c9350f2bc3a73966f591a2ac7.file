@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+import org.kde.kirigami as Kirigami
+
+// Every key the editor listens to, grouped by where it works: read from
+// Keymap, the list the shortcuts themselves are bound from.
+SettingsPage {
+    id: root
+
+    // The key cap to take the keyboard back to, { id, slot }, once a change
+    // has made every row again.
+    property var focusAfter: null
+    // The action whose row last listened for a key or asked about one: the
+    // others give theirs up, so a question never sits under one row while
+    // another listens.
+    property string busyId: ""
+    // Narrows the list to the shortcuts whose name, keys or place contain it.
+    property string filter: ""
+
+    // Keymap's contexts, each action carrying the keys as this system spells them.
+    readonly property var sections: Studio.Keymap.custom.overrides === null ? [] : Studio.Keymap.contexts.map(c => ({
+        title: c.title, note: c.note,
+        actions: c.actions.map(a => {
+            // One text per key, in its place: a key is changed or removed by it.
+            let texts = Studio.Keymap.keys(a.id).map(k => Studio.Keymap.textOf(k))
+            return { id: a.id, name: a.name, held: !!a.held, keys: a.range ? [texts[0], texts[texts.length - 1]] : texts, range: !!a.range }
+        })
+    }))
+
+    readonly property var shown: {
+        let q = root.filter.trim().toLowerCase()
+        if (q === "") return root.sections
+        return root.sections.map(s => ({ title: s.title, note: s.note, actions: s.actions.filter(a =>
+            Studio.Keymap.found(a.id, q) || s.title.toLowerCase().includes(q)) }))
+            .filter(s => s.actions.length > 0)
+    }
+
+    title: i18n("Shortcuts")
+    // Asks before every key chosen here goes.
+    readonly property alias resetPrompt: resetPrompt
+
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.topMargin: Kirigami.Units.smallSpacing
+        Label {
+            Layout.fillWidth: true
+            text: i18n("Click a key to change or remove it, or + to add another.")
+            wrapMode: Text.Wrap
+            color: Kirigami.Theme.disabledTextColor
+        }
+        Button {
+            objectName: "resetAllShortcuts"
+            text: i18n("Reset All")
+            icon.name: "edit-undo"
+            enabled: Studio.Keymap.changedCount > 0
+            onClicked: resetPrompt.open()
+            ToolTip.text: i18n("Put every shortcut back on its default keys")
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+    }
+
+    Kirigami.PromptDialog {
+        id: resetPrompt
+        objectName: "resetShortcutsPrompt"
+        parent: Overlay.overlay
+        title: i18n("Reset all shortcuts?")
+        subtitle: i18np("The shortcut you changed goes back to its default keys.",
+                        "The %1 shortcuts you changed go back to their default keys.", Studio.Keymap.changedCount)
+        dialogType: Kirigami.PromptDialog.Warning
+        preferredWidth: Kirigami.Units.gridUnit * 24
+        standardButtons: Kirigami.Dialog.NoButton
+        customFooterActions: [
+            Kirigami.Action {
+                objectName: "resetShortcutsConfirm"
+                text: i18n("Reset All")
+                icon.name: "edit-undo"
+                onTriggered: { Studio.Keymap.resetAll(); resetPrompt.close() }
+            },
+            Kirigami.Action {
+                text: i18n("Cancel")
+                icon.name: "dialog-cancel"
+                onTriggered: resetPrompt.close()
+            }
+        ]
+    }
+
+    Repeater {
+        model: root.shown
+        SettingsSection {
+            id: section
+            required property var modelData
+            title: modelData.title
+            note: modelData.note
+            Repeater {
+                model: section.modelData.actions
+                ShortcutRow {
+                    required property var modelData
+                    entry: modelData
+                    page: root
+                }
+            }
+        }
+    }
+}

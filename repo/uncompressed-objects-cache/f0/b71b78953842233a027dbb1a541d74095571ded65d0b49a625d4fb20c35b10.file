@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Effects
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A node on its way somewhere: a small lifted card with its kind and name,
+// which pops in when a drag starts and wears a "+" while over a place that
+// would take it.
+Item {
+    id: root
+    // A component name.
+    property string component
+    property string text
+    property bool overTarget: false
+
+    implicitWidth: card.implicitWidth
+    implicitHeight: card.implicitHeight
+
+    MultiEffect {
+        source: card
+        anchors.fill: card
+        scale: card.scale
+        shadowEnabled: true
+        shadowBlur: 0.6
+        shadowVerticalOffset: 4
+        shadowOpacity: 0.35
+    }
+
+    Control {
+        id: card
+        padding: Kirigami.Units.smallSpacing
+        leftPadding: Kirigami.Units.smallSpacing * 1.5
+        rightPadding: Kirigami.Units.largeSpacing
+        scale: root.visible ? 1 : 0.8
+        Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutBack } }
+        background: Rectangle {
+            radius: Kirigami.Units.cornerRadius + 2
+            color: Kirigami.Theme.backgroundColor
+            border.color: root.overTarget ? Kirigami.Theme.highlightColor : Qt.alpha(Studio.NodeStyle.color(root.component), 0.8)
+            border.width: root.overTarget ? 2 : 1
+            Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+        }
+        contentItem: RowLayout {
+            spacing: Kirigami.Units.smallSpacing
+            Studio.KindBadge { node: root.component }
+            Label { text: root.text; font.weight: Font.DemiBold }
+        }
+    }
+
+    // What a drop here would do: add the node.
+    Rectangle {
+        x: card.width - width * 0.6
+        y: -height * 0.4
+        width: Kirigami.Units.iconSizes.small
+        height: width
+        radius: width / 2
+        color: Kirigami.Theme.highlightColor
+        border.width: 1
+        border.color: Kirigami.Theme.backgroundColor
+        scale: root.overTarget ? 1 : 0.4
+        opacity: root.overTarget ? 1 : 0
+        visible: opacity > 0
+        Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutBack } }
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+        Kirigami.Icon {
+            anchors.centerIn: parent
+            width: Math.round(parent.width * 0.75)
+            height: width
+            source: "list-add"
+            color: Kirigami.Theme.highlightedTextColor
+            isMask: true
+        }
+    }
+}

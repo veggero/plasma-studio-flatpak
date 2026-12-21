@@ -1,0 +1,102 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A key, as a rule names it: click it, then press the key it should be.
+// Escape gives the capture up; a modifier alone is not a key. With no key
+// yet it shows `placeholder`; one of several has a × to remove it.
+AbstractButton {
+    id: chip
+
+    // The key's name as the session matches it ("Space", "Left", "A").
+    property string value
+    property string placeholder
+    property bool removable: false
+    // Turns a Qt key into that name.
+    required property var choices
+    property bool capturing: false
+    signal edited(string name)
+    signal removed()
+
+    readonly property var modifiers: [Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_Meta, Qt.Key_AltGr, Qt.Key_CapsLock]
+
+    hoverEnabled: true
+    activeFocusOnTab: true
+    implicitHeight: Studio.SettingStyle.fieldHeight
+    implicitWidth: Math.max(chip.value === "" ? Studio.SettingStyle.fieldHeight : Kirigami.Units.gridUnit * 3, face.implicitWidth + leftPadding + rightPadding)
+    leftPadding: chip.value === "" ? Kirigami.Units.smallSpacing : Kirigami.Units.smallSpacing * 2.5
+    rightPadding: chip.removable ? Kirigami.Units.smallSpacing * 1.5 : leftPadding
+    topPadding: 0
+    bottomPadding: 0
+    Accessible.role: Accessible.Button
+    Accessible.name: chip.capturing ? i18n("Press a key") : chip.value === "" ? i18n("Add a key") : i18n("Key: %1", chip.value)
+    ToolTip.text: chip.capturing ? (chip.value === "" ? i18n("Press a key, or Escape") : i18n("Press a key, or Escape to keep %1", chip.value))
+                                 : chip.value === "" ? i18n("Add another key") : i18n("Click, then press a key")
+    ToolTip.visible: (chip.hovered || chip.visualFocus) && !chip.down
+    ToolTip.delay: Kirigami.Units.toolTipDelay
+
+    onClicked: chip.capturing = true
+    onActiveFocusChanged: if (!activeFocus) chip.capturing = false
+
+    // While capturing, every key is the answer; the window's shortcuts stay out of it.
+    Keys.onShortcutOverride: (event) => event.accepted = chip.capturing || [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key)
+    Keys.onPressed: (event) => {
+        event.accepted = true
+        if (!chip.capturing) {
+            if ([Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key)) chip.capturing = true
+            else if (event.key === Qt.Key_Delete && chip.removable) chip.removed()
+            else event.accepted = false
+        } else if (event.key === Qt.Key_Escape) {
+            chip.capturing = false
+        } else if (!chip.modifiers.includes(event.key)) {
+            chip.capturing = false
+            chip.edited(chip.choices.keyName(event.key))
+        }
+    }
+
+    background: Rectangle {
+        radius: Studio.SettingStyle.fieldRadius
+        color: chip.capturing ? Qt.alpha(Kirigami.Theme.highlightColor, 0.14) : chip.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.05) : Kirigami.Theme.backgroundColor
+        border.width: 1
+        border.color: chip.capturing || chip.visualFocus || chip.hovered ? Kirigami.Theme.highlightColor : Studio.SettingStyle.border(Kirigami.Theme)
+        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+    contentItem: RowLayout {
+        id: face
+        spacing: Kirigami.Units.smallSpacing
+        Label {
+            Layout.fillWidth: true
+            text: chip.capturing ? i18n("Press a key…") : chip.value === "" ? chip.placeholder : chip.value
+            font: Studio.SettingStyle.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            color: chip.capturing || chip.value === "" ? Studio.SettingStyle.muted(Kirigami.Theme) : Kirigami.Theme.textColor
+        }
+        // A × of its own, which takes the click rather than capturing.
+        Kirigami.Icon {
+            visible: chip.removable && !chip.capturing
+            source: "window-close"
+            isMask: true
+            color: removeArea.containsMouse ? Kirigami.Theme.negativeTextColor : Studio.SettingStyle.muted(Kirigami.Theme)
+            Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.85)
+            Layout.preferredHeight: Layout.preferredWidth
+            MouseArea {
+                id: removeArea
+                anchors.fill: parent
+                anchors.margins: -2
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: chip.removed()
+            }
+            Accessible.role: Accessible.Button
+            Accessible.name: i18n("Remove %1", chip.value)
+            Accessible.onPressAction: chip.removed()
+        }
+    }
+}

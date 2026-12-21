@@ -1,0 +1,271 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One recording in the editor: a gutter with its mute and solo and a letter
+// per channel, its name over the time area, and every piece of it as a block
+// per channel along the same row. Its bottom edge drags to resize it.
+Item {
+    id: lane
+
+    // The AudioEditorView, for its state and its edits.
+    required property var view
+    required property Studio.TimeAxis axis
+    // { source, label, segments: [{ ref, owner, start, duration, mediaStart, mediaDuration, reversed, heard }] }
+    required property var laneData
+    property real channelHeight: 80
+
+    readonly property real gutter: lane.view.gutterWidth
+    readonly property real labelHeight: lane.view.labelHeight
+    // Mono or stereo, as the file is; two until it says otherwise. More than two are mixed down to two.
+    readonly property int channelCount: probe.sourceChannelCount > 0 ? Math.min(2, probe.sourceChannelCount) : 2
+    readonly property bool muted: lane.view.edits.revision >= 0 && lane.view.edits.laneMuted(lane.laneData.segments)
+    // None of its pieces heard: the file muted, or each clip muted, on a lane muted on the
+    // timeline, or kept out by a solo of others.
+    readonly property bool silent: lane.laneData.segments.length > 0 && lane.laneData.segments.every(s => !s.heard)
+    readonly property bool soloed: lane.view.soloed.includes(lane.laneData.source)
+    readonly property bool selected: lane.view.inSelection(lane.laneData.source)
+    readonly property int effectCount: lane.laneData.segments.length ? lane.view.edits.effectsOf(lane.laneData.segments[0].ref).length : 0
+    readonly property color lineColor: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.16)
+    readonly property color sepColor: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.1)
+
+    implicitHeight: lane.labelHeight + lane.channelCount * lane.channelHeight + 1
+
+    // What a delegate reads while its index is briefly past the end of the
+    // array, between the pieces changing and the Repeater dropping the row.
+    readonly property var noPiece: ({ ref: null, owner: null, start: 0, duration: 0, source: "", mediaStart: 0, mediaDuration: 0 })
+
+    // The seams where two pieces could be put back together.
+    readonly property var joins: {
+        let pieces = lane.laneData.segments.slice().sort((a, b) => a.start - b.start)
+        let out = []
+        for (let i = 0; i + 1 < pieces.length; ++i)
+            if (lane.view.joinable(pieces[i], pieces[i + 1])) out.push({ first: pieces[i], second: pieces[i + 1], at: pieces[i + 1].start })
+        return out
+    }
+
+    function segmentAt(time) {
+        return lane.laneData.segments.find(s => time >= s.start && time < s.start + s.duration) || null
+    }
+    // The piece whose fades or volume (x, y) of `item` would grab, and what: { block, handle } or null.
+    function envelopeAt(item, x, y) {
+        for (let i = 0; i < blocks.count; ++i) {
+            // A block whose piece was just taken away (a delete, a reverse) is
+            // still listed while it is torn down, its functions gone with it.
+            const block = blocks.itemAt(i), handle = block && typeof block.envelopeHit === "function" ? block.envelopeHit(item, x, y) : ""
+            if (handle) return { block: block, handle: handle }
+        }
+        return null
+    }
+
+    // Not drawn: asks the cache how many channels the media has.
+    Studio.AudioWaveform {
+        id: probe
+        width: 0
+        height: 0
+        source: lane.laneData.source
+    }
+
+    // The time area: everything right of the gutter.
+    Item {
+        id: content
+        x: lane.gutter
+        width: lane.width - lane.gutter
+        height: lane.height
+
+        RowLayout {
+            x: 4
+            height: lane.labelHeight
+            spacing: Kirigami.Units.smallSpacing * 1.5
+            Kirigami.Icon {
+                source: "audio-x-generic"
+                Layout.preferredWidth: 12
+                Layout.preferredHeight: 12
+                color: Kirigami.Theme.disabledTextColor
+                isMask: true
+            }
+            Label {
+                text: lane.laneData.label
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+                color: lane.silent ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.textColor
+                elide: Text.ElideRight
+                Layout.maximumWidth: content.width / 2
+            }
+            Studio.Pill {
+                visible: lane.effectCount > 0
+                tone: "highlight"
+                text: i18np("%1 effect", "%1 effects", lane.effectCount)
+            }
+        }
+
+        // Counted, with the piece read out of the array: a model of objects is
+        // copied into QVariant maps holding raw node pointers, which dangle
+        // once a node is destroyed.
+        Repeater {
+            id: blocks
+            model: lane.laneData.segments.length
+
+            LaneBlock {
+                required property int index
+                segment: lane.laneData.segments[index] ?? lane.noPiece
+                row: lane
+                height: content.height
+            }
+        }
+
+        // The selection over this lane, its waveform inside it drawn in the highlight.
+        Rectangle {
+            id: selectionBand
+            x: lane.axis.viewXOf(lane.view.selectionStart)
+            width: Math.max(0, (lane.view.selectionEnd - lane.view.selectionStart) * lane.axis.timeScale)
+            height: lane.height - 1
+            color: Qt.alpha(Kirigami.Theme.highlightColor, 0.14)
+            opacity: lane.selected ? 1 : 0
+            visible: opacity > 0
+            z: 4
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+            // One grip per edge, wider than the line it moves.
+            Repeater {
+                model: 2
+                Item {
+                    id: grip
+                    required property int index
+                    x: grip.index === 0 ? -4 : selectionBand.width - 5
+                    width: 9
+                    height: selectionBand.height
+
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: gripArea.containsMouse || gripArea.pressed ? 3 : 1.5
+                        height: parent.height
+                        color: Kirigami.Theme.highlightColor
+                        Behavior on width { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                    }
+
+                    MouseArea {
+                        id: gripArea
+                        objectName: "selectionGrip"
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.SizeHorCursor
+                        preventStealing: true
+                        // One undo step for the whole drag of a mark, as the ruler's marks make.
+                        onPressed: lane.view.manager.journal.beginGesture(i18nc("@action:undo", "Mark the In and Out Points"))
+                        onReleased: lane.view.manager.journal.endGesture()
+                        onCanceled: lane.view.manager.journal.endGesture()
+                        onPositionChanged: (mouse) => {
+                            if (!pressed) return
+                            let t = lane.view.snap(lane.axis.timeAt(mapToItem(content, mouse.x, 0).x), mouse.modifiers)
+                            if (grip.index === 0) lane.view.setSelection(t, lane.view.selectionEnd)
+                            else lane.view.setSelection(lane.view.selectionStart, t)
+                        }
+                    }
+                }
+            }
+        }
+
+        Repeater {
+            model: lane.joins.length
+
+            RoundButton {
+                id: seam
+                required property int index
+                Accessible.name: ToolTip.text
+                readonly property var join: lane.joins[index] ?? null   // gone the instant its pieces are
+                x: lane.axis.viewXOf(seam.join ? seam.join.at : 0) - width / 2
+                y: (lane.labelHeight - height) / 2
+                width: 18
+                height: 18
+                padding: 0
+                z: 7
+                icon.name: "join"
+                icon.width: 12
+                icon.height: 12
+                onClicked: if (seam.join) lane.view.joinPieces(seam.join.first, seam.join.second)
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                ToolTip.text: i18n("Join these pieces")
+            }
+        }
+    }
+
+    // The gutter: mute and solo, and which channel is which.
+    Rectangle {
+        width: lane.gutter
+        height: lane.height
+        color: Kirigami.Theme.backgroundColor
+        z: 8
+        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: lane.lineColor }
+
+        component LaneToggle: Button {
+            implicitWidth: 22
+            implicitHeight: 22
+            padding: 0
+            checkable: true
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+            font.weight: Font.DemiBold
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+
+        Column {
+            x: 8
+            y: lane.labelHeight + 2
+            spacing: 3
+            LaneToggle {
+                objectName: "laneMute"
+                text: i18nc("mute, as on a mixing desk", "M")
+                checked: lane.muted
+                onToggled: lane.view.edits.setLaneMuted(lane.laneData.segments, checked)
+                ToolTip.text: i18n("Mute")
+            }
+            LaneToggle {
+                objectName: "laneSolo"
+                text: i18nc("solo, as on a mixing desk", "S")
+                visible: lane.view.canSolo
+                checked: lane.soloed
+                onToggled: lane.view.toggleSolo(lane.laneData.source)
+                ToolTip.text: i18n("Solo while editing")
+            }
+        }
+
+        Repeater {
+            model: lane.channelCount
+            Label {
+                required property int index
+                x: lane.gutter - 14
+                width: 10
+                y: lane.labelHeight + index * lane.channelHeight + (lane.channelHeight - 6 - height) / 2
+                horizontalAlignment: Text.AlignHCenter
+                text: lane.channelCount === 1 ? i18nc("mono channel", "M")
+                    : lane.channelCount === 2 ? (index === 0 ? i18nc("left channel", "L") : i18nc("right channel", "R"))
+                    : String(index + 1)
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.disabledTextColor
+                visible: lane.channelHeight >= 40 && (index > 0 || lane.channelHeight >= 64)
+            }
+        }
+    }
+
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: lane.sepColor; z: 9 }
+
+    // Dragging the bottom edge makes every channel of the lane taller or shorter;
+    // a double-click fits it again. The timeline's lanes do the same.
+    Studio.LaneResizeEdge {
+        anchors.bottom: parent.bottom
+        width: parent.width
+        z: 10
+        manager: lane.view.manager
+        property real startHeight: 0
+        onStarted: startHeight = lane.channelHeight
+        onDragged: (dy) => lane.view.setLaneHeight(lane.laneData.source, startHeight + dy / lane.channelCount)
+        onReset: lane.view.setLaneHeight(lane.laneData.source, 0)
+    }
+}

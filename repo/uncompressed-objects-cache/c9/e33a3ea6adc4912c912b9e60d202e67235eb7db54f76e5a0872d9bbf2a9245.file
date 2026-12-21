@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Render encoder
+ * @setting Stream encoder
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Where the picture is encoded: Auto takes the best GPU encoder for the codec
+// (VA-API, NVENC), else the CPU; a GPU encoder by name where there are two kinds.
+OutputSetting {
+    id: root
+
+    readonly property bool hardwareHere: root.summary.hardwareAvailable
+    // A codec VA-API encodes where the window lets it (not ProRes, PNG or GIF).
+    readonly property bool vaapiFamily: !!root.node && ["h264", "hevc", "av1"].includes(Studio.ExportFormats.codecFamily(root.node.videoCodec, root.node.outputDepth))
+    // [{ label, detail, hwAccel, hardwareEncoder, hint? }], from ExportFormats.encoderChoices.
+    readonly property var choices: root.summary.encoderChoices
+    readonly property var current: root.choices[root.summary.encoderIndex] ?? null
+
+    function withDetail(detail) {
+        return detail ? root.current.label + " <font color=\"" + Kirigami.Theme.disabledTextColor + "\">" + detail + "</font>" : root.current.label
+    }
+
+    Studio.OutputCombo {
+        objectName: "exportEncoderCombo"
+        model: root.choices.map(c => c.detail ? i18nc("an encoder choice, then the encoder it picks", "%1 (%2)", c.label, c.detail) : c.label)
+        currentIndex: root.summary.encoderIndex
+        richText: !root.current ? "" : root.withDetail(root.current.detail)
+        // "Auto VA-API · AMD Radeon" gives up the GPU's name before the API; null leaves it whole.
+        shorterTexts: {
+            const parts = root.current?.detail ? root.current.detail.split(" · ") : []
+            // "x264 · size too big" keeps its reason.
+            if (parts.length === 0 || root.current.hint) return null
+            const out = []
+            for (let n = parts.length - 1; n > 0; --n) out.push(root.withDetail(parts.slice(0, n).join(" · ")))
+            return out
+        }
+        enabled: root.choices.length > 1
+        onActivated: (index) => root.writeValues({ hwAccel: root.choices[index].hwAccel, hardwareEncoder: root.choices[index].hardwareEncoder })
+
+        ToolTip.text: root.current?.hint ? root.current.hint
+                    : root.hardwareHere ? i18n("Faster, and keeps the preview smooth")
+                    : root.vaapiFamily && Studio.ExportFormats.drawsWithGlx ? i18n("On X11 the GPU cannot take what Plasma Studio draws, so the CPU encodes. In a Wayland session the GPU can.")
+                                        : i18n("The GPU cannot encode this format")
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+}

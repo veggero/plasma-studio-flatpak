@@ -1,0 +1,285 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The bottom panel for an interactive page: its screens left to right, the
+// start screen flagged, and an arrow for every Go to screen rule, labelled
+// with what sets it off. Clicking a screen shows it and selects it; clicking
+// an arrow selects the element whose rule it is.
+Rectangle {
+    id: root
+
+    required property var manager
+
+    readonly property bool trying: root.manager.interaction.running
+    readonly property alias map: map
+    // What is selected, whose arrows light up.
+    readonly property var selected: root.manager.selectedNode
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+    clip: true
+    // Its screens whole, the line under each tile included, and the scrollbar along them when they
+    // run wider than the panel: what the panel opens to, so nothing is cut off at its bottom edge.
+    implicitHeight: header.Layout.preferredHeight + 1 + (strip.visible ? strip.height : 0)
+                    + (flick.contentWidth > flick.width ? alongBar.implicitHeight : 0)
+
+    Studio.ScreenMap {
+        id: map
+        manager: root.manager
+        active: root.visible
+    }
+
+    // The tiles keep the document's hidden preview drawing, as they show its screens.
+    readonly property bool drawing: root.visible && map.count > 0
+    onDrawingChanged: if (root.manager) root.drawing ? root.manager.beginStill() : root.manager.endStill()
+    Component.onDestruction: if (root.drawing && root.manager) root.manager.endStill()
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        RowLayout {
+            id: header
+            Layout.fillWidth: true
+            Layout.preferredHeight: 38
+            Layout.leftMargin: Kirigami.Units.smallSpacing * 3
+            Layout.rightMargin: Kirigami.Units.smallSpacing * 3
+            spacing: Kirigami.Units.smallSpacing * 1.5
+
+            Label {
+                text: i18n("Screens")
+                font.weight: Font.DemiBold
+            }
+            Studio.Pill {
+                visible: map.count > 0
+                text: map.count
+            }
+            Item { Layout.fillWidth: true }
+        }
+
+        Kirigami.Separator { Layout.fillWidth: true; opacity: 0.6 }
+
+        Flickable {
+            id: flick
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: strip.visible ? strip.width : 0
+            contentHeight: strip.visible ? strip.height : 0
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.horizontal: ScrollBar { id: alongBar; policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            Studio.ScrollGestures { flickable: flick }
+
+            Item {
+                id: strip
+                visible: map.count > 0
+
+                readonly property real margin: Kirigami.Units.gridUnit * 2
+                // The tiles' height, and the room over them for arcs: a row each, and a band for rules on no screen.
+                readonly property real thumbHeight: Math.round(Kirigami.Units.gridUnit * 5.6)
+                readonly property real rowStep: Math.round(Kirigami.Units.gridUnit * 1.75)
+                readonly property bool hasAny: map.arrows.some(a => a.from < 0)
+                readonly property real anyBand: hasAny ? rowStep : 0
+                readonly property real tilesTop: anyBand + (map.levels > 0 ? map.levels * rowStep + Math.round(Kirigami.Units.gridUnit * 1.2) : Math.round(Kirigami.Units.gridUnit * 0.6))
+
+                width: row.x + row.width + addTile.width + margin * 1.5
+                height: tilesTop + thumbHeight + Math.round(Kirigami.Units.gridUnit * 2.9)
+
+                // Into the first screen, where an app starts.
+                Item {
+                    x: Kirigami.Units.smallSpacing
+                    y: strip.tilesTop + strip.thumbHeight / 2
+                    width: strip.margin - Kirigami.Units.smallSpacing - 2
+                    Rectangle { x: 0; y: -3.5; width: 7; height: 7; radius: 3.5; color: Kirigami.Theme.positiveTextColor }
+                    Rectangle { x: 3; y: -1; width: parent.width - 3; height: 2; color: Kirigami.Theme.positiveTextColor }
+                    Shape {
+                        x: parent.width
+                        preferredRendererType: Shape.CurveRenderer
+                        ShapePath {
+                            fillColor: Kirigami.Theme.positiveTextColor
+                            strokeColor: "transparent"
+                            startX: -9
+                            startY: -5
+                            PathLine { x: 0; y: 0 }
+                            PathLine { x: -9; y: 5 }
+                        }
+                    }
+                }
+
+                Row {
+                    id: row
+                    x: strip.margin
+                    y: strip.tilesTop
+
+                    Repeater {
+                        id: tiles
+                        model: map
+
+                        delegate: Item {
+                            id: cell
+
+                            required property int index
+                            required property var node
+                            required property string name
+                            required property bool start
+                            required property bool current
+                            required property int elements
+                            required property int rules
+
+                            // The picture's place in the strip, for the arrows that meet it.
+                            readonly property real tileX: row.x + cell.x
+                            readonly property real thumbWidth: tile.thumbWidth
+
+                            width: tile.width + gap.width
+                            height: tile.height
+
+                            ScreenTile {
+                                id: tile
+                                screen: cell.node
+                                name: cell.name
+                                start: cell.start
+                                current: cell.current
+                                elements: cell.elements
+                                rules: cell.rules
+                                page: map.page
+                                thumbHeight: strip.thumbHeight
+                                trying: root.trying
+                                onPicked: map.openScreen(cell.index)
+                            }
+
+                            // Where the arrows from this screen to the next run.
+                            Item {
+                                id: gap
+                                x: tile.width
+                                width: cell.index >= map.count - 1 ? 0 : runs.count > 0 ? Math.max(Kirigami.Units.gridUnit * 6, runColumn.implicitWidth) : Kirigami.Units.gridUnit * 2.4
+                                height: tile.thumbHeight
+
+                                ColumnLayout {
+                                    id: runColumn
+                                    y: (gap.height - height) / 2
+                                    width: gap.width
+                                    spacing: 0
+                                    Repeater {
+                                        id: runs
+                                        model: cell.index < map.count - 1 ? map.arrows.filter(a => a.kind === "next" && a.from === cell.index) : []
+                                        delegate: ScreenRun {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            arrow: modelData
+                                            lit: map.arrowBelongsTo(modelData.index, root.selected)
+                                            onPicked: map.openArrow(modelData.index)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Rules that are on no screen leave from here.
+                Studio.Pill {
+                    id: anyStub
+                    x: strip.margin
+                    y: (strip.anyBand - height) / 2
+                    visible: strip.hasAny
+                    text: i18n("Any screen")
+                    ToolTip.text: i18n("Rules that work on every screen")
+                    ToolTip.visible: stubHover.hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    HoverHandler { id: stubHover }
+                }
+
+                Repeater {
+                    model: map.arrows.filter(a => a.kind === "arc")
+                    delegate: ScreenArc {
+                        required property var modelData
+                        arrow: modelData
+                        lit: map.arrowBelongsTo(modelData.index, root.selected)
+                        from: modelData.from >= 0 && tiles.count >= 0 ? tiles.itemAt(modelData.from) : null
+                        target: tiles.count >= 0 ? tiles.itemAt(modelData.to) : null
+                        origin: Qt.point(anyStub.x + anyStub.width, anyStub.y + anyStub.height / 2)
+                        tilesTop: strip.tilesTop
+                        rowStep: strip.rowStep
+                        onPicked: map.openArrow(modelData.index)
+                    }
+                }
+
+                // Adds a screen: a dashed outline, filled in on hover.
+                AbstractButton {
+                    id: addTile
+                    objectName: "addScreen"
+                    x: row.x + row.width + strip.margin * 0.5
+                    y: strip.tilesTop
+                    width: Kirigami.Units.gridUnit * 6.5
+                    height: strip.thumbHeight
+                    hoverEnabled: true
+                    enabled: !root.trying
+                    onClicked: root.manager.selectedNode = root.manager.logic.addScreen(map.page)
+
+                    background: Item {
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Kirigami.Units.cornerRadius * 1.5
+                            color: Kirigami.Theme.highlightColor
+                            opacity: addTile.hovered || addTile.visualFocus ? 0.08 : 0
+                            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                        }
+                        Studio.DashedFrame {
+                            anchors.fill: parent
+                            radius: Kirigami.Units.cornerRadius * 1.5
+                            strokeWidth: 1.5
+                            strokeColor: addTile.visualFocus ? Kirigami.Theme.focusColor
+                                : Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, addTile.hovered ? 0.5 : 0.28)
+                        }
+                    }
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.smallSpacing
+                        Item { Layout.fillWidth: true }
+                        Kirigami.Icon {
+                            source: "list-add"
+                            color: Kirigami.Theme.disabledTextColor
+                            Layout.preferredWidth: Kirigami.Units.iconSizes.small * 0.75
+                            Layout.preferredHeight: Layout.preferredWidth
+                        }
+                        Label {
+                            text: i18n("Screen")
+                            color: Kirigami.Theme.disabledTextColor
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    ToolTip.text: root.trying ? i18n("Stop trying the page to add a screen") : i18n("Add a screen")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+        }
+    }
+
+    // Under the title line, never over it; its icon and its words only where there is room.
+    Kirigami.PlaceholderMessage {
+        objectName: "screensEmpty"
+        x: Math.round((parent.width - width) / 2)
+        y: flick.y + Math.max(0, Math.round((flick.height - height) / 2))
+        width: Math.min(parent.width - Kirigami.Units.gridUnit * 4, Kirigami.Units.gridUnit * 30)
+        visible: map.count === 0
+        icon.name: flick.height >= Kirigami.Units.gridUnit * 13 ? "view-presentation" : ""
+        text: map.page ? i18n("No screens") : i18n("No page to put screens on")
+        helpfulAction: Kirigami.Action {
+            visible: !!map.page
+            enabled: !root.trying
+            icon.name: "list-add"
+            text: i18n("Make this page a screen")
+            onTriggered: root.manager.selectedNode = root.manager.logic.makePageAScreen(map.page)
+        }
+    }
+}

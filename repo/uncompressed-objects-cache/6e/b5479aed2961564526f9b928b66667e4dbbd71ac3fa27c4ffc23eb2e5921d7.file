@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Group
+ * @description Holds several 3D objects so one transform moves them all.
+ * @keywords parent null container
+ * @typedef {Object3D} Group3D
+ * @category 3D
+ * @icon object-group
+ * @weight 23
+ * @param {list<Object3D>} targets - Objects
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Object3D {
+    id: root
+
+    property list<Item> targets
+    sources: root.targets
+    onTargetsChanged: {
+        for (let i = 0; i < root.targets.length; ++i)
+            if (root.targets[i]) root.targets[i].consumer = root
+    }
+
+    // Everything `pick` finds across the targets, flattened into one list.
+    function gather(pick) {
+        return Array.from(root.targets).reduce((all, o) => o && root.shows(o) ? all.concat(pick(o)) : all, [])
+    }
+
+    shapes: gather(o => o.shapes)
+    lights: gather(o => o.lights)
+    world: Array.from(root.targets).reduce((w, o) => w || (o ? o.world : null), null)
+}

@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// Reordering the rows of a Repeater by dragging: the dragged row follows the
+// pointer, the ones it passes slide aside, and on release it settles into
+// its slot, where `moved(from, to)` says the list should change. Rows read
+// `dyOf(i)` - their offset - for a Translate.
+QtObject {
+    id: state
+
+    // The Repeater of the rows, which are laid out one under another.
+    required property Repeater rows
+    // The space between rows.
+    property real gap: 0
+    property int dragIndex: -1
+    property int dropIndex: -1
+    property real dragDy: 0
+    // The list has just changed: rows take their places without sliding there.
+    property bool settling: false
+    signal moved(int from, int to)
+
+    function rowHeight(i) { return state.rows.itemAt(i) ? state.rows.itemAt(i).height : 0 }
+    // How far row `i` is off its place: the dragged one by the pointer, the ones it passes by its height.
+    function dyOf(i) {
+        if (state.dragIndex < 0) return 0
+        if (i === state.dragIndex) return state.dragDy
+        const h = state.rowHeight(state.dragIndex) + state.gap
+        if (state.dragIndex < state.dropIndex && i > state.dragIndex && i <= state.dropIndex) return -h
+        return state.dropIndex < state.dragIndex && i >= state.dropIndex && i < state.dragIndex ? h : 0
+    }
+    function begin(i) { state.dragIndex = i; state.dropIndex = i; state.dragDy = 0 }
+    // The row under the pointer's middle is where it would land.
+    function drag(i, dy) {
+        const n = state.rows.count, at = state.rows.itemAt(i)
+        const lo = state.rows.itemAt(0).y - at.y, hi = state.rows.itemAt(n - 1).y + state.rows.itemAt(n - 1).height - at.y - at.height
+        state.dragDy = Math.max(lo, Math.min(hi, dy))
+        const middle = at.y + at.height / 2 + state.dragDy
+        let to = i
+        for (let j = 0; j < n; ++j) {
+            const it = state.rows.itemAt(j)
+            if ((j > i && middle > it.y + it.height / 2) || (j < i && middle < it.y + it.height / 2 && to === i)) to = j
+        }
+        // Pushed against either end, it lands there, whatever the heights.
+        state.dropIndex = state.dragDy >= hi ? n - 1 : state.dragDy <= lo ? 0 : to
+    }
+    function settleTo(drop) {
+        state.dropIndex = drop
+        let off = 0
+        for (let j = Math.min(drop, state.dragIndex); j < Math.max(drop, state.dragIndex); ++j)
+            off += (drop > state.dragIndex ? 1 : -1) * (state.rowHeight(drop > state.dragIndex ? j + 1 : j) + state.gap)
+        settle.to = off
+        settle.restart()
+    }
+    function end() { state.settleTo(state.dropIndex) }
+    function cancel() { state.settleTo(state.dragIndex) }
+    // From the menu or the keyboard: the same slide a drag ends with.
+    function step(i, delta) {
+        const to = i + delta
+        if (state.dragIndex >= 0 || to < 0 || to >= state.rows.count) return
+        state.begin(i)
+        state.settleTo(to)
+    }
+
+    readonly property NumberAnimation settle: NumberAnimation {
+        target: state
+        property: "dragDy"
+        duration: Kirigami.Units.shortDuration
+        easing.type: Easing.OutCubic
+        onFinished: {
+            state.settling = true
+            if (state.dropIndex !== state.dragIndex) state.moved(state.dragIndex, state.dropIndex)
+            state.dragIndex = -1
+            state.dropIndex = -1
+            state.dragDy = 0
+            Qt.callLater(() => state.settling = false)
+        }
+    }
+}

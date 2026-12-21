@@ -1,0 +1,260 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The active group's clips on its lanes along a time axis: the header with
+// the transport and the tools, the lane headers down the left, and the track.
+// The parts are wired together here; each does its own work.
+FocusScope {
+    id: view
+    required property Studio.NodeManager manager
+
+    // Transport and seeks are requested, not written: the preview's controller
+    // must stop its playhead animation before a seek reaches the videos.
+    signal togglePlayRequested()
+    signal seekRequested(real time)
+
+    // The audio editor is in front with keys of its own, the same: these stand down.
+    property bool keysYield: false
+    // The keyframes panel shows in this one's place: the keys for the marks, the markers and snapping work there too.
+    property bool keyframesShown: false
+    // Whether Delete, Ctrl+D and Alt+arrows mean the selected clips: off
+    // while a view above claims them for nodes.
+    property bool clipKeysActive: true
+    // Whether the keys are the timeline's: it was clicked or tabbed into last.
+    readonly property bool holdsKeys: timelineKeys.activeFocus
+
+    // A rung of the window's Escape: a drag in flight is put down, then an armed tool, then a picked lane.
+    readonly property bool gestureActive: gesture.dragging || gesture.envelopeDrag !== null
+    readonly property bool canUnwind: view.visible && (view.gestureActive || gesture.activeTool !== "" || selection.lane >= 0)
+    function unwind() {
+        if (view.gestureActive) trackArea.cancelDrag()
+        else if (gesture.activeTool !== "") gesture.activeTool = ""
+        else selection.lane = -1
+    }
+
+    readonly property alias look: look
+    readonly property alias clock: clock
+    readonly property alias selection: selection
+    readonly property alias gesture: gesture
+    readonly property alias stack: stack
+    readonly property alias commands: commands
+    // For the window: the clip picked, the lane picked, and what looping plays over -
+    // between the marks, else the selected clips.
+    readonly property var selectedClip: selection.clip
+    property alias selectedLane: selection.lane
+    readonly property var selectedLaneInfo: selection.laneInfo
+    readonly property var selectedLaneNode: selection.laneNode
+    readonly property var loopRange: clock.hasRange ? { from: clock.rangeFrom, to: clock.rangeTo } : selection.span
+    // The view playing what the timeline shows (playInToOut, playingInToOut), for the menu's Play In to Out.
+    property var monitor: null
+    // What plays a clip opened on its own, when it is not the clip: the page the audio editor hears it on.
+    property alias playedBy: clock.playedBy
+    Binding { target: trackArea.clipMenu.item; property: "player"; value: view.monitor; when: trackArea.clipMenu.item !== null }
+
+    TimelineLook { id: look }
+    Studio.TimelineClock {
+        id: clock
+        manager: view.manager
+        tracks: view.tracks
+        markers: view.markers
+        axis: view.axis
+        onSeekRequested: (time) => view.seekRequested(time)
+    }
+    Studio.TimelineSelection {
+        id: selection
+        manager: view.manager
+        tracks: view.tracks
+        keysTo: timelineKeys
+    }
+    Studio.TimelineGesture {
+        id: gesture
+        axis: view.axis
+        tracks: view.tracks
+    }
+    Studio.LaneStack {
+        id: stack
+        tracks: view.tracks
+        gesture: gesture
+        // Above the time scroll bar, when the track is zoomed in.
+        height: Math.max(0, view.height - look.headerHeight - look.rulerHeight - trackArea.timeScrollRoom)
+    }
+    Studio.TimelineCommands {
+        id: commands
+        manager: view.manager
+        tracks: view.tracks
+        edits: view.edits
+        axis: view.axis
+        clock: clock
+        selection: selection
+    }
+
+    readonly property Studio.TimeAxis axis: Studio.TimeAxis {
+        areaWidth: view.width - look.laneHeaderWidth - 1
+        room: trackArea.laneScrollRoom
+        totalSpan: clock.totalSpan
+        frozen: gesture.dragging
+        frozenScale: gesture.lockedTimeScale
+    }
+    Connections {
+        target: clock
+        function onPlayheadTimeChanged() { view.axis.follow(clock.playheadTime) }
+    }
+
+    readonly property Studio.TimelineTracks tracks: Studio.TimelineTracks {
+        groupItem: clock.groupItem
+        frozen: gesture.dragging
+        keepsSolo: true
+    }
+    readonly property Studio.TimelineMarkers markers: Studio.TimelineMarkers { groupItem: clock.groupItem }
+    readonly property Studio.TimelineEdits edits: Studio.TimelineEdits {
+        manager: view.manager
+        tracks: view.tracks
+        chains: view.chains
+        frameStep: clock.frameStep
+        markIn: clock.markIn
+        markOut: clock.markOut
+        takesFiles: !!clock.groupItem && (view.tracks.clips.length > 0 || clock.documentFps > 0)
+        ripple: gesture.rippleArmed
+        rippleEveryLane: Studio.AppSettings.rippleEveryLane
+        snapReach: 10 / view.axis.timeScale
+        snapExtras: clock.snapExtras
+        onSelectRequested: (refs, alone) => selection.select(refs, false, alone)
+        onSelectionCleared: selection.clear()
+        onHoldViewRequested: view.axis.holdView()
+        onMarksCleared: clock.clearMarks()
+        onSeekRequested: (time) => clock.requestSeek(time)
+    }
+    // An item in the scene, as its grabs only render there.
+    readonly property alias thumbs: thumbnails
+    TimelineThumbnails { id: thumbnails; paused: clock.playing }
+    // What a clip's envelope is drawn from: the sound after the nodes above it.
+    readonly property Studio.AudioChains chains: Studio.AudioChains { manager: view.manager; mayRender: view.visible && !clock.playing }
+
+    // A lane locked from the tree.
+    Connections {
+        target: view.manager
+        function onLocksChanged() { view.tracks.rebuild() }
+        // An undo or a redo keeps the view where it is, as the edit it takes back or makes again did.
+        function onUndoStepping() { view.axis.holdView() }
+    }
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    implicitHeight: look.headerHeight + look.rulerHeight + Math.max(view.tracks.contentHeight, Kirigami.Units.gridUnit * 4)
+    clip: true
+
+    Rectangle {
+        anchors.fill: parent
+        color: Kirigami.Theme.backgroundColor
+    }
+
+    TimelineKeys {
+        id: timelineKeys
+        manager: view.manager
+        tracks: view.tracks
+        edits: view.edits
+        axis: view.axis
+        markers: view.markers
+        clock: clock
+        selection: selection
+        gesture: gesture
+        commands: commands
+        shown: view.visible && !view.keysYield
+        keyframesShown: view.keyframesShown && !view.keysYield
+        clipKeysActive: view.clipKeysActive
+        // The selected clip's menu, at the playhead.
+        onMenuRequested: if (selection.clip) trackArea.clipMenu.load().openFor(selection.clip, clock.toFrame(clock.playheadTime), selection.clip.lane)
+    }
+
+    TimelineHeader {
+        width: parent.width
+        height: look.headerHeight
+        axis: view.axis
+        clock: clock
+        gesture: gesture
+        onTogglePlayRequested: view.togglePlayRequested()
+    }
+
+    LaneColumn {
+        y: look.headerHeight
+        width: look.laneHeaderWidth
+        height: parent.height - y
+        manager: view.manager
+        tracks: view.tracks
+        edits: view.edits
+        clock: clock
+        selection: selection
+        gesture: gesture
+        stack: stack
+        commands: commands
+        look: look
+    }
+
+    Kirigami.Separator {
+        x: look.laneHeaderWidth
+        y: look.headerHeight
+        height: parent.height - y
+    }
+
+    TrackArea {
+        id: trackArea
+        x: look.laneHeaderWidth + 1
+        y: look.headerHeight
+        width: parent.width - x
+        height: parent.height - y
+        manager: view.manager
+        tracks: view.tracks
+        edits: view.edits
+        axis: view.axis
+        markers: view.markers
+        chains: view.chains
+        thumbs: view.thumbs
+        clock: clock
+        selection: selection
+        gesture: gesture
+        stack: stack
+        commands: commands
+        look: look
+        // A press on the lanes or the ruler gives the keys to the clips: focusing the
+        // view would hand them to whichever field held them last, a lane's name field long hidden.
+        keysTo: timelineKeys
+        // Worked from the keyboard: the selected clips wear the focus mark.
+        showsFocus: timelineKeys.activeFocus && Studio.ModifierWatcher.keyboardNavigating
+    }
+
+    // Nothing shown, or nothing in what is shown plays over time. A drop on
+    // the track still lands: the empty lane is where footage goes.
+    readonly property bool noGroup: !clock.groupItem || clock.groupItem.targets === undefined
+    readonly property bool untimed: !view.noGroup && (clock.groupItem.duration || 0) <= 0
+    Kirigami.PlaceholderMessage {
+        objectName: "timelineEmpty"
+        anchors.centerIn: parent
+        anchors.horizontalCenterOffset: view.noGroup ? 0 : look.laneHeaderWidth / 2
+        anchors.verticalCenterOffset: (look.headerHeight + look.rulerHeight) / 2
+        width: parent.width - (view.noGroup ? 0 : look.laneHeaderWidth) - Kirigami.Units.largeSpacing * 4
+        // Under the ruler, without its picture when the panel is short, and not at all when even
+        // the words would reach over the ruler.
+        readonly property real room: parent.height - look.headerHeight - look.rulerHeight
+        visible: (view.noGroup || view.untimed) && room >= implicitHeight
+        // Its picture is drawn half again as big as a huge icon, over a heading and two lines of explanation.
+        icon.name: room >= Math.round(Kirigami.Units.iconSizes.huge * 1.5) + Kirigami.Units.gridUnit * 6 ? "chronometer" : ""
+        // A page with nothing on it yet is waiting for its first clip.
+        readonly property bool bare: !view.noGroup && clock.groupItem.targets.length === 0
+        text: clock.clipOpened ? i18n("%1 is open on its own", commands.openedName)
+            : view.noGroup ? i18n("No timeline to show") : bare ? i18n("No clips") : i18n("Nothing here plays over time")
+        explanation: !clock.clipOpened && bare ? i18n("Drag a file here from Files or the Project Bin, or double-click one there") : ""
+        helpfulAction: clock.clipOpened && commands.trail.length ? backAction : null
+        Kirigami.Action {
+            id: backAction
+            icon.name: "go-previous"
+            text: i18n("Back to %1", Studio.NodeStyle.buttonText(Studio.NodeStyle.nameOf(commands.trail[commands.trail.length - 1])))
+            onTriggered: commands.leaveGroup()
+        }
+    }
+}

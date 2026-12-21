@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Audio Fade Out
+ * @description Ramps the sound down to silence at the end.
+ * @keywords crossfade ramp volume
+ * @typedef {AudioEffect} AudioFadeOut
+ * @category Audio Effects
+ * @icon media-playback-stop
+ * @weight 89
+ * @param {number} fadeDuration - Duration
+ * @param {slider<0, 1>} fadeTo - To
+ */
+import Studio
+
+AudioEffect {
+    effectName: "fadeout"
+
+    property real fadeDuration: 1000
+    // Where it ends, as the start of a fade a split left on the piece after.
+    property real fadeTo: 0
+}

@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Low-Pass Filter
+ * @description Cuts hiss above a chosen frequency.
+ * @keywords lowpass lpf highcut hiss
+ * @typedef {AudioEffect} AudioLowPass
+ * @category Audio Effects
+ * @icon gnumeric-autofilter
+ * @weight 53
+ * @group Filter
+ * @param {slider<200, 20000>} frequency - Cutoff
+ * @param {combobox<12 dB/oct,24 dB/oct,36 dB/oct,48 dB/oct>} steepness - Steepness
+ */
+import Studio
+
+AudioEffect {
+    effectName: "lowpass"
+
+    property real frequency: 8000
+    property string steepness: "12 dB/oct"
+}

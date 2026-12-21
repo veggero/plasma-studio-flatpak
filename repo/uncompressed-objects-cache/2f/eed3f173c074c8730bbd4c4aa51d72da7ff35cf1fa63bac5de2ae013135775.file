@@ -1,0 +1,33 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting Text fontStyle
+ */
+import QtQuick
+import QtQuick.Layouts
+import Studio as Studio
+import StudioEditor as Studio
+
+// Which of its family's faces a Text is set in: each style the family comes
+// in, written as the Text's weight and slant.
+SettingRow {
+    id: root
+
+    readonly property var node: root.sourceItem
+    readonly property var styles: root.node ? fonts.styles(root.node.fontFamily) : []
+
+    function choose(style) {
+        if (!style || !root.manager) return
+        root.manager.setEach(root.nodes, root.nodes.map(() => ({ fontWeight: style.weight, italic: style.italic })), i18nc("@action:undo", "Change Font Style"))
+    }
+
+    Studio.FontFamilies { id: fonts }
+
+    ChoiceControl {
+        name: root.visibleName
+        options: root.styles.map(s => s.name)
+        storedIndex: root.node ? fonts.styleIndex(root.styles, root.node.fontWeight, root.node.italic) : -1
+        onActivated: (index) => root.choose(root.styles[index])
+    }
+}

@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Opacity Map
+ * @description Cuts holes in a 3D surface where a picture is dark.
+ * @keywords alpha transparency texture
+ * @typedef {Texture3D} OpacityMap3D
+ * @category 3D
+ * @icon edit-opacity
+ * @group Surface Map
+ * @weight 22
+ */
+import Studio as Studio
+
+Studio.Texture3D {
+    channel: "opacityMap"
+    brightness: true
+}

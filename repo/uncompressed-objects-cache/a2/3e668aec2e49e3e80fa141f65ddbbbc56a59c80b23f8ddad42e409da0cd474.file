@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A card's still: 96 pixels of what the node draws, cropped to fill, or
+// whole for a page or a drawn shape, with rounded corners. It opens and closes rather than
+// popping, and stands down entirely while closed.
+Item {
+    id: root
+
+    required property var node
+    required property var manager
+    property bool wanted: false
+    // The scale the still is rendered for.
+    property real rasterZoom: 1
+
+    readonly property real boxHeight: 96
+    // Zoomed out, a bigger still shrinks smoothly; zoomed in, it is what keeps the still sharp.
+    readonly property real pixelScale: Math.max(1, root.rasterZoom) * Screen.devicePixelRatio
+    readonly property string component: Studio.JSDocParser.getComponentName(root.node)
+    // A page or a shape - or something done to one - is shown whole, as
+    // cropping would cut it; footage fills the box.
+    readonly property string drawn: root.node && root.manager ? Studio.JSDocParser.getComponentName(root.manager.elementBehind(root.node) || root.node) : ""
+    readonly property bool whole: [root.component, root.drawn].some(c => Studio.JSDocParser.typeDerivesFrom(c, "BaseGroup")
+                                                                     || Studio.JSDocParser.typeDerivesFrom(c, "Path"))
+    readonly property real aspect: {
+        let w = root.node ? (root.node.implicitWidth || root.node.width || 16) : 16
+        let h = root.node ? (root.node.implicitHeight || root.node.height || 9) : 9
+        return w / h
+    }
+    // A 3D object is seen only through its camera.
+    readonly property bool shown: root.wanted && still.hasPicture && !Studio.JSDocParser.typeDerivesFrom(root.component, "Object3D")
+    // Whether the first still has landed: until then the texture holds nothing worth showing.
+    property bool ready: false
+    Connections {
+        target: still
+        function onRefreshingChanged() { if (still.refreshing === 0) root.ready = true }
+    }
+
+    implicitHeight: root.shown ? root.boxHeight + 6 : 0
+    height: implicitHeight
+    clip: true
+    Behavior on implicitHeight { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+    Item {
+        id: box
+        x: 6
+        width: parent.width - 12
+        height: root.boxHeight
+        opacity: root.shown && root.ready ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+
+        Item {
+            id: holder
+            anchors.fill: parent
+            clip: true
+
+            Rectangle {
+                anchors.fill: parent
+                color: root.whole ? "transparent" : Kirigami.Theme.alternateBackgroundColor
+            }
+
+            // Portrait footage keeps its upper part, where faces are.
+            Studio.NodePreview {
+                id: still
+                x: (box.width - width) / 2
+                y: root.whole ? (box.height - height) / 2 : (box.height - height) * 0.25
+                sourceItem: root.node
+                manager: root.manager
+                width: root.whole ? Math.min(box.width, box.height * root.aspect) : Math.max(box.width, box.height * root.aspect)
+                // Built while open or opening; a closed card takes no stills.
+                visible: root.wanted && hasPicture
+                textureScale: root.pixelScale
+            }
+        }
+
+        ShaderEffectSource {
+            id: texture
+            sourceItem: holder
+            hideSource: true
+            visible: false
+            textureSize: Qt.size(Math.max(1, Math.ceil(holder.width * root.pixelScale)), Math.max(1, Math.ceil(holder.height * root.pixelScale)))
+        }
+
+        Kirigami.ShadowedTexture {
+            anchors.fill: parent
+            source: texture
+            radius: 4
+            color: "transparent"
+        }
+    }
+}

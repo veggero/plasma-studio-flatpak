@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// Under the header while several timeline clips with sound are selected:
+// one button lines them up by what they recorded, as the clip menu's Sync Audio does.
+RowLayout {
+    id: root
+
+    // The timeline's TimelineEdits, and the nodes selected.
+    property var edits: null
+    property var nodes: []
+    readonly property bool offered: !!root.edits && root.nodes.length > 1
+                                    && root.edits.tracks.clips.length >= 0 && root.edits.canSyncBySound(root.nodes)
+    readonly property bool syncing: !!root.edits && root.edits.syncing
+
+    visible: root.offered
+    spacing: Kirigami.Units.smallSpacing
+    Layout.leftMargin: Kirigami.Units.largeSpacing
+    Layout.rightMargin: Kirigami.Units.largeSpacing
+    Layout.topMargin: Kirigami.Units.smallSpacing
+    Layout.bottomMargin: Kirigami.Units.smallSpacing
+
+    Label {
+        Layout.fillWidth: true
+        text: root.syncing ? i18n("Syncing…") : ""
+        font: Kirigami.Theme.smallFont
+        color: Kirigami.Theme.disabledTextColor
+        wrapMode: Text.WordWrap
+    }
+    BusyIndicator {
+        visible: root.syncing
+        running: visible
+        Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+        Layout.preferredHeight: Layout.preferredWidth
+    }
+    Button {
+        objectName: "sidebarSyncAudio"
+        text: i18n("Sync Audio")
+        icon.name: "align-horizontal-left-to-anchor"
+        enabled: !root.syncing
+        onClicked: root.edits.syncBySound(root.nodes)
+        ToolTip.text: i18n("Line up and link the clips by their sound")
+        ToolTip.visible: hovered
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+}

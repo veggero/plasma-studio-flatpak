@@ -1,0 +1,126 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting font
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The family as a field that opens a searchable list of every installed one,
+// each drawn in its own face. Only the rows on screen are made, so a system
+// with thousands of families opens it at once.
+SettingRow {
+    id: root
+
+    function pick(row) {
+        if (row >= 0 && row < families.count) root.setFamily(families.familyAt(row))
+        popup.close()
+    }
+
+    // Writes the family and moves a face it lacks onto its nearest one, as one step.
+    function setFamily(family) {
+        const values = root.nodes.map(n => {
+            const face = n && n.italic !== undefined ? families.nearestStyle(family, n.fontWeight, n.italic) : null
+            return face ? { [root.propKey]: family, fontWeight: face.weight, italic: face.italic } : { [root.propKey]: family }
+        })
+        if (root.manager) return root.manager.setEach(root.nodes, values, root.manager.changeText(root.sourceItem, root.propKey))
+        for (let i = 0; i < values.length; ++i)
+            for (const key in values[i]) if (root.nodes[i]) root.nodes[i][key] = values[i][key]
+    }
+
+    // A family missing here is still named, as the document asks for it.
+    ComboBox {
+        id: combo
+        objectName: "fontFamilyField"
+        Layout.fillWidth: true
+        Accessible.name: root.visibleName
+        implicitHeight: Studio.SettingStyle.fieldHeight
+        // The field is shorter than Breeze's own, so its text keeps to the middle.
+        topPadding: 0
+        bottomPadding: 0
+        Binding { target: combo.contentItem; property: "topPadding"; value: 0 }
+        Binding { target: combo.contentItem; property: "bottomPadding"; value: 0 }
+        // One row, what the field shows: the families live in the popup's own model.
+        model: [root.sourceValue ?? ""]
+        currentIndex: 0
+        displayText: root.sourceValue ?? ""
+        // The family shown in its own face, at the size of the fields around it.
+        font.family: root.sourceValue ? Studio.SvgHelper.drawnFamily(root.sourceValue) : Qt.application.font.family
+        font.pointSize: Studio.SettingStyle.font.pointSize
+
+        popup: Popup {
+            id: popup
+            objectName: "fontPopup"
+            y: combo.height
+            width: Math.max(combo.width, Kirigami.Units.gridUnit * 16)
+            height: Kirigami.Units.gridUnit * 20
+            padding: Kirigami.Units.smallSpacing
+            // Kept inside the window, moved up when the field is near its bottom.
+            margins: Kirigami.Units.smallSpacing
+
+            onAboutToShow: {
+                search.text = ""
+                list.currentIndex = families.indexOf(root.sourceValue ?? "")
+                list.positionViewAtIndex(Math.max(0, list.currentIndex), ListView.Center)
+                search.forceActiveFocus()
+            }
+
+            contentItem: ColumnLayout {
+                spacing: Kirigami.Units.smallSpacing
+
+                Kirigami.SearchField {
+                    id: search
+                    objectName: "fontSearch"
+                    Layout.fillWidth: true
+                    placeholderText: i18nc("@info:placeholder", "Search fonts")
+                    onTextChanged: {
+                        families.filter = text
+                        list.currentIndex = text === "" ? families.indexOf(root.sourceValue ?? "") : 0
+                        list.positionViewAtIndex(Math.max(0, list.currentIndex), ListView.Center)
+                    }
+                    onAccepted: root.pick(list.currentIndex)
+                    Keys.onDownPressed: list.incrementCurrentIndex()
+                    Keys.onUpPressed: list.decrementCurrentIndex()
+                    Keys.onEscapePressed: popup.close()
+                }
+
+                ListView {
+                    id: list
+                    objectName: "fontList"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    highlightMoveDuration: 0
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: Studio.FontFamilies { id: families }
+                    ScrollBar.vertical: ScrollBar {}
+                    Kirigami.WheelHandler { target: list }
+
+                    delegate: ItemDelegate {
+                        required property string name
+                        required property int index
+                        width: ListView.view.width
+                        // Every row as tall as the interface font makes it, whatever the face's own metrics.
+                        implicitHeight: Kirigami.Units.gridUnit * 1.8
+                        text: name
+                        font.family: name
+                        highlighted: ListView.isCurrentItem
+                        onClicked: root.pick(index)
+                    }
+
+                    Kirigami.PlaceholderMessage {
+                        anchors.centerIn: parent
+                        width: parent.width - Kirigami.Units.gridUnit * 2
+                        visible: families.count === 0
+                        text: i18nc("@info", "No matching fonts")
+                    }
+                }
+            }
+        }
+    }
+}

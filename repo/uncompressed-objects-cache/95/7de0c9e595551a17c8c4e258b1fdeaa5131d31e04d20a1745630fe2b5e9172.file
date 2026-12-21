@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Where a deleted card was, fading and shrinking away so the removal is seen.
+Kirigami.ShadowedRectangle {
+    id: ghost
+
+    required property Studio.GraphLook look
+    required property real gx
+    required property real gy
+    required property real gw
+    required property real gh
+    required property string title
+    required property int index
+    signal finished(int index)
+
+    x: ghost.gx
+    y: ghost.gy
+    width: ghost.gw
+    height: ghost.gh
+    radius: 8
+    color: ghost.look.cardColor
+    border.width: 1
+    border.color: ghost.look.cardBorder
+    shadow.size: 14
+    shadow.color: Qt.rgba(0, 0, 0, 0.08)
+
+    Studio.GraphLabel {
+        x: 33
+        y: 7
+        width: parent.width - 60
+        text: ghost.title
+        font.weight: Font.DemiBold
+        elide: Text.ElideRight
+    }
+
+    ParallelAnimation {
+        running: true
+        NumberAnimation { target: ghost; property: "opacity"; from: 1; to: 0; duration: Kirigami.Units.longDuration; easing.type: Easing.InCubic }
+        NumberAnimation { target: ghost; property: "scale"; from: 1; to: 0.9; duration: Kirigami.Units.longDuration; easing.type: Easing.InCubic }
+        onFinished: ghost.finished(ghost.index)
+    }
+}

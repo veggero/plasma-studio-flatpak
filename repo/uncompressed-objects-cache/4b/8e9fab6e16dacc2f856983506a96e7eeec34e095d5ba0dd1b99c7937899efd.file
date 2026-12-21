@@ -1,0 +1,150 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting AutoSubtitles transcript
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What Auto Subtitles has written and the one action that fits: how many
+// captions with Re-transcribe, the listening under way with Stop, or Write
+// subtitles when there are none yet - and what went wrong, when something did.
+// While it listens it says how far through it is, and how long the rest should take; to a live
+// source, while it plays or for it to play, and how many captions it has written.
+SettingRow {
+    id: root
+    showLabel: false
+
+    readonly property var node: root.sourceItem
+    readonly property var whisper: Studio.WhisperHelper
+    readonly property bool rendering: !!root.node && root.node.rendering >= 0
+    readonly property bool live: !!root.node && root.node.live
+    readonly property bool listeningLive: !!root.node && (root.node.listening || root.node.livePending > 0)
+    readonly property bool running: !!root.node && (root.node.job >= 0 || root.rendering || root.listeningLive)
+    // A phrase of a live source's, or a draft of one, is Whisper's running job, or waits behind another node's.
+    readonly property bool phraseRunning: root.listeningLive && (root.whisper.runningJob in root.node.liveShifts
+                                                                 || root.node.draftJob >= 0 && root.whisper.runningJob === root.node.draftJob)
+    readonly property bool loading: root.running && !root.rendering && !root.node.waiting && root.whisper.jobPhase === "loading"
+                                    && (!root.listeningLive || root.phraseRunning)
+    function clock(ms) { return Studio.Timecode.format(ms).replace(/^00:/, "").replace(/\.\d+$/, "") }
+    readonly property string progressText: {
+        if (!root.running) return ""
+        if (root.listeningLive) {
+            const written = i18ncp("@info how many subtitles were written", "%1 caption", "%1 captions", root.count)
+            if (!root.node.listening) return i18nc("@info listening stopped, what was heard is still being written", "Writing the last captions…")
+            // What went wrong with a phrase stays said while it listens on.
+            if (root.node.status !== "") return root.node.status
+            if (root.node.livePending > 0 && !root.phraseRunning && root.whisper.runningJob >= 0)
+                return i18nc("@info another node's subtitles are being written first", "Waiting for another transcription…")
+            if (root.loading) return i18nc("@info a model being read from disk", "Loading %1 into memory…",
+                                           i18nc("@item a speech recognition model", "Whisper %1", root.whisper.jobModel))
+            return [root.node.hearing ? i18nc("@info subtitles written from a live source as it is heard", "Listening")
+                                      : i18nc("@info subtitles will be written from a live source once it plays", "Listening once it plays"),
+                    written].join(" · ")
+        }
+        if (root.rendering) return i18nc("@info the sound being prepared for speech recognition", "Reading the sound…")
+        if (root.node.waiting) return root.whisper.jobPhase === "stopping"
+            ? i18nc("@info a transcription just stopped is still winding down", "Waiting for the last transcription to stop…")
+            : i18nc("@info another node's subtitles are being written first", "Waiting for another transcription…")
+        const model = i18nc("@item a speech recognition model", "Whisper %1", root.whisper.jobModel)
+        if (root.loading) return i18nc("@info a model being read from disk", "Loading %1 into memory…", model)
+        const done = root.node.progress * root.node.listenMs
+        const left = root.node.secondsLeft < 0 ? "" : root.node.secondsLeft < 60 ? i18n("under a minute left")
+                   : i18np("about a minute left", "about %1 minutes left", Math.round(root.node.secondsLeft / 60))
+        return [i18nc("@info how far through the sound", "%1 of %2", root.clock(done), root.clock(root.node.listenMs)), left]
+            .filter(t => t !== "").join(" · ")
+    }
+    readonly property int count: root.node && root.node.cues ? root.node.cues.length : 0
+    readonly property bool ready: !!root.node && Studio.WhisperHelper.available && Studio.WhisperHelper.isInstalled(root.node.model)
+                                  && !!root.node.heard
+
+    function start() {
+        root.node.stopped = false
+        root.node.transcribe()
+    }
+    // From scratch: the cues cleared as one undo step, then heard again.
+    function retranscribe() {
+        // With those a trim kept aside: they would come back over the new ones.
+        if (root.manager) {
+            root.manager.journal.beginGesture(i18nc("@action an undo step", "Clear Captions"))
+            root.manager.setNodeProperty(root.node, "cueText", "")
+            root.manager.setNodeProperty(root.node, "heldCues", "")
+            root.manager.journal.endGesture()
+        } else {
+            root.node.cueText = ""
+            root.node.heldCues = ""
+        }
+        root.node.covered = []
+        root.start()
+    }
+
+    // Clear of the name column, so the row lines up with the controls above.
+    SettingLabel { id: labelColumn; visible: false }
+    Item { Layout.preferredWidth: labelColumn.columnWidth > 0 ? labelColumn.columnWidth : Studio.SettingStyle.labelWidth }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+
+            Studio.Pill {
+                objectName: "captionCount"
+                visible: !root.running && root.count > 0
+                tone: "positive"
+                text: i18ncp("@info how many subtitles were written", "%1 caption", "%1 captions", root.count)
+            }
+            ProgressBar {
+                visible: root.running
+                Layout.fillWidth: true
+                from: 0
+                to: 1
+                value: Math.max(0, root.node ? root.node.progress : 0)
+                indeterminate: root.loading || root.rendering || root.listeningLive || !root.node || root.node.waiting || root.node.progress < 0
+            }
+            Item { visible: !root.running; Layout.fillWidth: true }
+
+            Button {
+                objectName: "transcribeButton"
+                visible: !root.running
+                enabled: root.ready
+                // A live source is listened to on from the captions there are; it cannot be heard again.
+                icon.name: root.live ? "audio-input-microphone" : root.count > 0 ? "view-refresh" : "tools-wizard"
+                text: root.live ? i18nc("@action:button write subtitles from a live source as it is heard", "Listen")
+                    : root.count > 0 ? i18nc("@action:button write the subtitles again", "Re-transcribe") : i18n("Write subtitles")
+                onClicked: root.count > 0 && !root.live ? root.retranscribe() : root.start()
+                ToolTip.text: root.live ? i18n("Write subtitles from what is heard while it plays, shown as they are written")
+                            : root.count > 0 ? i18n("Transcribe again and replace these captions")
+                                             : i18n("Transcribe the source")
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            Button {
+                objectName: "transcriptStop"
+                visible: root.running
+                icon.name: "media-playback-stop"
+                text: i18n("Stop")
+                onClicked: root.node.stop()
+            }
+        }
+
+        Label {
+            objectName: "transcriptStatus"
+            Layout.fillWidth: true
+            visible: text !== ""
+            wrapMode: Text.WordWrap
+            font: Kirigami.Theme.smallFont
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+            text: root.running ? root.progressText : (root.node ? root.node.status : "")
+        }
+    }
+
+    Item { Layout.preferredWidth: Studio.SettingStyle.keyColumnWidth }
+}

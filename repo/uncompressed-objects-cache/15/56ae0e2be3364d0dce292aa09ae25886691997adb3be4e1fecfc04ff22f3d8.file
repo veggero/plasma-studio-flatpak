@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Over the page's top-left corner while it is being tried: says so, and that
+// nothing done to it is kept.
+CanvasChip {
+    id: chip
+
+    objectName: "tryChip"
+    leftPadding: Kirigami.Units.smallSpacing * 1.5
+    rightPadding: Kirigami.Units.smallSpacing * 2
+
+    contentItem: RowLayout {
+        spacing: Kirigami.Units.smallSpacing * 2
+        Studio.Pill {
+            text: i18nc("@info the page is being tried", "● Running")
+            tone: "positive"
+        }
+        Label {
+            text: i18n("Resets on Stop")
+            font: Kirigami.Theme.smallFont
+            color: Kirigami.Theme.disabledTextColor
+        }
+    }
+}

@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A sound's whole waveform with the picked stretch lit on it: pressing seeks,
+// the stretch's edges drag, and with none picked yet a drag across it picks one.
+Rectangle {
+    id: view
+
+    property string source
+    property real mediaDuration: 0
+    property real position: 0
+    property real inPoint: -1
+    property real outPoint: -1
+    readonly property bool trimmed: view.inPoint >= 0 || view.outPoint >= 0
+    readonly property real inTime: view.inPoint >= 0 ? view.inPoint : 0
+    readonly property real outTime: view.outPoint >= 0 ? view.outPoint : view.mediaDuration
+    // A stretch being swept out or an end dragged.
+    readonly property bool dragging: sweep.pressed || inEdge.pressed || outEdge.pressed
+
+    signal seekRequested(real time)
+    signal inRequested(real time)
+    signal outRequested(real time)
+
+    onSourceChanged: if (view.source !== "") Studio.AudioPeaks.request(view.source)
+
+    radius: 4
+    color: Kirigami.Theme.alternateBackgroundColor
+    clip: true
+
+    function xOf(t) { return view.mediaDuration > 0 ? t / view.mediaDuration * view.width : 0 }
+    function timeAt(px) {
+        if (view.mediaDuration <= 0 || view.width <= 0) return 0
+        return Math.max(0, Math.min(view.mediaDuration, px / view.width * view.mediaDuration))
+    }
+
+    Studio.AudioWaveform {
+        objectName: "previewWaveform"
+        anchors.fill: parent
+        source: view.source
+        windowStart: 0
+        windowDuration: view.mediaDuration
+        color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.6)
+        opacity: hasWaveform ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+    }
+
+    // Pressing seeks; dragging from there sweeps out a new stretch.
+    MouseArea {
+        id: sweep
+        anchors.fill: parent
+        property real pressedAt: 0
+        onPressed: (m) => { pressedAt = view.timeAt(m.x); view.seekRequested(pressedAt) }
+        onPositionChanged: (m) => {
+            if (!pressed || Math.abs(m.x - view.xOf(pressedAt)) < Kirigami.Units.smallSpacing) return
+            let t = view.timeAt(m.x)
+            view.inRequested(Math.min(t, pressedAt))
+            view.outRequested(Math.max(t, pressedAt))
+        }
+    }
+
+    Rectangle {
+        objectName: "trimSelection"
+        x: view.xOf(view.inTime)
+        width: Math.max(2, view.xOf(view.outTime) - x)
+        height: parent.height
+        color: Qt.alpha(Kirigami.Theme.highlightColor, 0.18)
+        opacity: view.trimmed ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        Rectangle { width: 1.5; height: parent.height; color: Kirigami.Theme.highlightColor }
+        Rectangle { anchors.right: parent.right; width: 1.5; height: parent.height; color: Kirigami.Theme.highlightColor }
+    }
+
+    Rectangle {
+        x: Math.round(view.xOf(view.position))
+        width: 1
+        height: parent.height
+        color: Kirigami.Theme.negativeTextColor
+        visible: view.mediaDuration > 0 && (view.position > 0 || view.trimmed)
+    }
+
+    component Edge: MouseArea {
+        id: edge
+        required property bool isIn
+        x: view.xOf(edge.isIn ? view.inTime : view.outTime) - width / 2
+        width: Kirigami.Units.smallSpacing * 3
+        height: view.height
+        enabled: view.trimmed
+        cursorShape: Qt.SizeHorCursor
+        preventStealing: true
+        onPositionChanged: (m) => {
+            if (!pressed) return
+            let t = view.timeAt(view.mapFromItem(edge, m.x, 0).x)
+            if (edge.isIn) view.inRequested(Math.max(0, Math.min(t, view.outTime)))
+            else view.outRequested(Math.min(view.mediaDuration, Math.max(t, view.inTime)))
+        }
+    }
+    Edge { id: inEdge; isIn: true }
+    Edge { id: outEdge; isIn: false }
+}

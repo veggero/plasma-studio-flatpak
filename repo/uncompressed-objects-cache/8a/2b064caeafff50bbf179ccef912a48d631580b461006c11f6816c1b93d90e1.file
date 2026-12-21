@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+
+// How animated keys repeat past the last one, and ahead of the first: the
+// Loop menu of a settings row and of a Keyframes row. Each pick is one undo step.
+Menu {
+    id: menu
+
+    required property var manager
+    // What a pick applies to: properties `keys` of every one of `nodes`.
+    property var nodes: []
+    property var keys: []
+    // The animation whose loop the menu shows.
+    property var animation: null
+
+    readonly property string mode: menu.animation ? menu.animation.loop : ""
+    readonly property bool ahead: !!menu.animation && menu.animation.loopBefore
+    readonly property int times: menu.animation ? menu.animation.loopCount : 0
+
+    function pick(mode, ahead, times) { menu.manager.setKeysLoop(menu.nodes, menu.keys, mode, ahead, times) }
+    function nameOf(mode) {
+        switch (mode) {
+        case "cycle": return i18nc("@item:inmenu loop mode", "Cycle")
+        case "pingpong": return i18nc("@item:inmenu loop mode", "Ping-Pong")
+        case "continue": return i18nc("@item:inmenu loop mode", "Continue")
+        default: return i18nc("@item:inmenu keyframes do not repeat", "Off")
+        }
+    }
+
+    title: i18nc("@title:menu how keyframes repeat", "Loop")
+    icon.name: "media-playlist-repeat"
+
+    // A click leaves the items as it set them; they show the animation again on every opening.
+    onAboutToShow: {
+        for (const item of [off, cycle, pingPong, carryOn]) item.checked = menu.mode === item.mode
+        aheadItem.checked = menu.ahead
+        repeats.value = menu.times
+    }
+
+    readonly property ButtonGroup modes: ButtonGroup {
+        onClicked: (button) => menu.pick((button as ModeItem).mode, menu.ahead, menu.times)
+    }
+
+    component ModeItem: MenuItem {
+        required property string mode
+        property string tip
+        checkable: true
+        ToolTip.text: tip
+        ToolTip.visible: hovered && tip !== ""
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    ModeItem { id: off; mode: ""; text: menu.nameOf(mode); ButtonGroup.group: menu.modes }
+    ModeItem {
+        id: cycle
+        mode: "cycle"
+        text: menu.nameOf(mode)
+        tip: i18n("Starts again from the first key")
+        ButtonGroup.group: menu.modes
+    }
+    ModeItem {
+        id: pingPong
+        mode: "pingpong"
+        text: menu.nameOf(mode)
+        tip: i18n("Plays forward, then backward")
+        ButtonGroup.group: menu.modes
+    }
+    ModeItem {
+        id: carryOn
+        mode: "continue"
+        text: menu.nameOf(mode)
+        tip: i18n("Starts again from where the last key left the value")
+        enabled: !menu.animation || menu.animation.kind === "number"
+        ButtonGroup.group: menu.modes
+    }
+    MenuSeparator {}
+    MenuItem {
+        id: aheadItem
+        objectName: "loopAhead"
+        text: i18nc("@item:inmenu repeat the keyframes before the first one too", "Before First Key")
+        checkable: true
+        enabled: menu.mode !== ""
+        onTriggered: menu.pick(menu.mode, checked, menu.times)
+    }
+    // How many times on each side, ∞ for no end.
+    Item {
+        implicitWidth: repeatsRow.implicitWidth + Kirigami.Units.largeSpacing * 2
+        implicitHeight: repeatsRow.implicitHeight + Kirigami.Units.smallSpacing * 2
+        enabled: menu.mode !== ""
+        RowLayout {
+            id: repeatsRow
+            anchors.fill: parent
+            anchors.leftMargin: Kirigami.Units.largeSpacing
+            anchors.rightMargin: Kirigami.Units.largeSpacing
+            spacing: Kirigami.Units.largeSpacing
+            Label {
+                text: i18nc("@label:spinbox how many times keyframes repeat", "Repeats")
+                Layout.fillWidth: true
+            }
+            SpinBox {
+                id: repeats
+                objectName: "loopRepeats"
+                from: 0
+                to: 99
+                textFromValue: (value, locale) => value === 0 ? "∞" : Number(value).toLocaleString(locale, "f", 0)
+                onValueModified: menu.pick(menu.mode, menu.ahead, value)
+            }
+        }
+    }
+}

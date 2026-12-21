@@ -1,0 +1,61 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * The matte comes from MODNet, a network made for portraits, downloaded once
+ * on request. Each frame gets its own matte: a paused frame and the same frame
+ * in an export look the same.
+ *
+ * @name Person Range
+ * @description A matte of the people in the picture, found by a neural network.
+ * @keywords subject portrait people human select segment segmentation background remove ai matting cutout
+ * @typedef {RangeBase} PersonRange
+ * @category Color Grading
+ * @icon user-symbolic
+ * @weight 4
+ * @param {widget} personModel - Matte
+ * @param {slider<0,1>} threshold - Threshold
+ * @param {slider<0,1>} softness - Softness
+ * @hide rangeLow
+ * @hide rangeHigh
+ * @hide rangeFeather
+ * @group Mask Ops
+ */
+import QtQuick
+import Studio
+
+RangeBase {
+    id: root
+
+    // How sure of a person a pixel must be to be kept, and how wide the
+    // ramp round that is: 1 keeps the network's own soft edge (hair).
+    property real threshold: 0.5
+    softness: 1
+
+    // How many pixels across the short side the matte is worked out at: an
+    // export takes the network's own size; playing on the CPU, the smallest,
+    // so the matte keeps up.
+    readonly property int matteSide: root.exactTextureSizing ? 512
+                                   : root.playing && PersonModels.gpuEngine === "" ? 256
+                                   : 384
+
+    DepthMap {
+        id: matteItem
+        network: DepthMap.Person
+        source: root.contentSource
+        // The part of the content its texture holds, as zoomed in: its own shape.
+        pictureSize: Qt.size(root.width * root.contentRect.z, root.height * root.contentRect.w)
+        shortSide: root.matteSide
+        exact: root.exactTextureSizing
+        playing: root.playing
+        active: !!root.content
+        time: root.timestamp
+    }
+    onTimestampChanged: matteItem.refresh()
+
+    // What the settings and the shader read.
+    readonly property DepthMap matte: matteItem
+    property variant personMap: matteItem
+
+    fragmentShader: "qrc:/shaders/personrange.frag.qsb"
+}

@@ -1,0 +1,61 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name 3D Material
+ * @description Sets what a 3D object is made of: metal, gloss, glow or glass.
+ * @keywords pbr shader metallic roughness glass
+ * @typedef {Object3D} Material3D
+ * @category 3D
+ * @icon draw-brush
+ * @weight 29
+ * @param {Object3D} target - Object
+ * @param {color} color - Color
+ * @param {slider<0,1>} metalness - Metalness
+ * @param {slider<0,1>} roughness - Roughness
+ * @param {color} emissive - Glow
+ * @param {slider<0,1>} alpha - Opacity
+ * @param {slider<0,1>} clearcoat - Clearcoat
+ * @param {slider<0,1>} transmission - Transmission
+ * @param {slider<1,3>} ior - Refraction
+ * @param {indexcombobox<@materialSlots>} slot - Applies to
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.Modifier3D {
+    id: root
+
+    property color color: "#c0c0c0"
+    property real metalness: 0
+    property real roughness: 0.4
+    property color emissive: "black"
+    // Not `opacity`: an Item's own is final, and this one is the surface's.
+    property real alpha: 1
+
+    // A thin glossy layer over the rest, like varnish.
+    property real clearcoat: 0
+
+    // How much light passes through, and how far it bends: 1.5 is glass, 1.33 water.
+    property real transmission: 0
+    property real ior: 1.5
+
+    // Which of a loaded model's own materials this replaces: 0 for all of them.
+    property int slot: 0
+    readonly property var materialSlots: Studio.ModelMaterials.slotsOf(root.target ? root.target.shapes : [])
+    readonly property var unusedSettings: root.materialSlots.length > 1 ? [] : ["slot"]
+
+    // The colour is left alone where a picture has already replaced it.
+    shapes: root.target ? Studio.Placement3D.repainted(root.target.shapes, {
+        metalness: root.metalness,
+        roughness: root.roughness,
+        emissive: Studio.ColorMath.linearRgb(root.emissive),
+        opacity: root.alpha,
+        clearcoat: root.clearcoat,
+        transmission: root.transmission,
+        // Quick3D blurs what glass shows by a roughness the refraction scales,
+        // to nothing at exactly 1, where its maths divides zero by zero and
+        // paints the glass black; a hair above it bends nothing visibly.
+        ior: Math.max(1.001, root.ior)
+    }, { color: root.color }, root.slot) : []
+}

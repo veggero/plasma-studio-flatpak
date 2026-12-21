@@ -1,0 +1,82 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Webcam
+ * @description A webcam's live picture and sound.
+ * @keywords camera live video input
+ * @typedef {LiveInput} CameraCapture
+ * @category Multimedia
+ * @icon camera-ready-symbolic
+ * @weight 75
+ * @group Capture
+ * @groupicon camera-web
+ * @param {combobox<@cameras>} camera - Camera
+ * @param {combobox<@resolutions>} resolution - Resolution
+ * @param {combobox<@frameRates>} fps - Frame rate
+ * @internal {string} cameraName - Camera name
+ * @param {bool} captureAudio - Capture audio
+ * @param {combobox<@availableDevices>} audioDevice - Microphone
+ * @param {widget} audioLevel - Input
+ * @param {slider<0, 500>} audioDelayMs - Audio delay
+ */
+import QtQuick
+import QtMultimedia
+import Studio
+
+LiveInput {
+    id: root
+
+    width: feed.frameSize.width
+    height: feed.frameSize.height
+
+    // The camera by its key, "" for the system's default, and its name when last seen.
+    property string camera: ""
+    property string cameraName: ""
+    // "1920x1080", or "" for the largest up to 1080p reaching 30 fps.
+    property string resolution: ""
+    // Frames a second, "30", or "" for 30 or the nearest above it.
+    property string fps: ""
+    property bool captureAudio: false
+    property string audioDevice: ""
+    property real audioDelayMs: 0
+
+    readonly property real frameRate: feed.frameRate
+    readonly property var deviceProblem: feed.problem
+    // The chosen camera's name while it is plugged in, kept in cameraName.
+    readonly property string seenName: feed.connected && root.camera !== "" ? feed.name : ""
+    onSeenNameChanged: if (root.seenName !== "") root.cameraName = root.seenName
+
+    function cameras() { return feed.devices() }
+    function resolutions() { return feed.resolutions() }
+    function frameRates() { return feed.frameRates() }
+    function availableDevices() { return micNode.captureDevices() }
+
+    CameraFeed {
+        id: feed
+        device: root.camera
+        deviceName: root.cameraName
+        resolution: root.resolution
+        fps: root.fps
+        active: root.active
+        videoSink: videoOutput.videoSink
+    }
+
+    VideoOutput {
+        id: videoOutput
+        anchors.fill: parent
+        fillMode: VideoOutput.PreserveAspectFit
+        visible: !root.sandboxed
+    }
+
+    TestSignal {
+        anchors.fill: parent
+        visible: root.sandboxed && root.active && feed.connected
+    }
+
+    audioPart: MiniAudioNode {
+        id: micNode
+        effectName: root.active && root.captureAudio ? "capture" : "audiomixer"
+        uri: root.audioDevice
+    }
+}

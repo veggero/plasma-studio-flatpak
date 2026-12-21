@@ -1,0 +1,239 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A group's own settings: settings of what is in it, picked to show here so
+// the group is edited without going in. Each is the node's own control, under
+// its name; the + or a setting's right-click menu inside adds one. On a
+// Linked Copy of the group, the same settings edit that copy alone: a value
+// set there is the copy's own, the rest follows the group.
+LogicSection {
+    id: section
+
+    required property var manager
+    // The group whose settings these are.
+    required property var group
+    // A Linked Copy of `group` whose own values these edit, or null for the group's.
+    property var copy: null
+    // Counts the copy's own values changing, for what reads them.
+    property int ownRevision: 0
+    Connections {
+        target: section.copy ? section.manager : null
+        function onOwnValuesChanged(c) { if (c === section.copy) ++section.ownRevision }
+    }
+
+    readonly property alias entries: settings.entries
+    // Counts names given to settings here, for what reads them.
+    property int namesRevision: 0
+    Connections {
+        target: section.manager
+        function onPublishedParamsChanged() { ++section.namesRevision }
+    }
+    // Counts edits, which may put an element in the group or take one out.
+    property int editRevision: 0
+    Connections {
+        target: section.manager
+        function onUndoStateChanged() { ++section.editRevision }
+    }
+
+    title: i18n("Group Settings")
+    icon: "object-group"
+    // What is drawn: a setting that does nothing as things stand is left out, as the node's own panel leaves it.
+    // On a copy, only what it plays.
+    count: settings.entries.reduce((n, e) => section.copy && !(section.copy.innerTarget, section.manager.twinOf(section.copy, e.node)) ? n
+                                   : n + e.keys.filter(k => !section.leftOut(e.node).includes(k)).length, 0)
+    switchable: false
+    titleTip: section.copy
+        ? i18n("Settings of %1 this copy can change for itself; the rest follows the group", section.group ? section.group.name : "")
+        : i18n("Settings of what is in %1, edited from here", section.group ? section.group.name : "")
+    addTip: i18n("Show a setting of something in the group")
+    onAddRequested: flyout.show()
+    onMenuRequested: (anchor) => menuLoader.load().popup(anchor ?? section, 0, anchor ? anchor.height : 0)
+
+    Studio.GroupSettings {
+        id: settings
+        manager: section.manager
+        node: section.group
+    }
+
+    // What `node`'s own panel leaves out: what does nothing as things stand, and what only a still uses in a project that plays.
+    function leftOut(node) {
+        return (node.unusedSettings ?? []).concat(section.manager && section.manager.documentFps > 0 ? node.stillSettings ?? [] : [])
+    }
+
+    // Everything the group holds, shown or not, named apart from each other.
+    readonly property var heldNodes: (settings.entries, section.editRevision, section.manager.heldSettings(section.group, true).map(h => h.node))
+    // Whose settings `node`'s are, among `nodes` listed beside it: its name, and
+    // where another is called the same - every placement is a Transform, every
+    // cut a Clip - the element it sits on too.
+    function whose(node, nodes) {
+        if (!node) return ""
+        if (!nodes.some(n => n !== node && n.name === node.name)) return node.name
+        const element = section.manager.elementBehind(node)
+        return element && element !== node
+            ? i18nc("@title %1 an element in the group, %2 a node on it, such as its Transform", "%1 · %2", element.name, node.name)
+            : node.name
+    }
+
+    // What `node` calls its settings here, where they differ from its @param names.
+    function namesOf(node) {
+        const names = Object.assign(Studio.JSDocParser.getNodeSettingNames(node), node.settingNames ?? {})
+        return section.manager && section.manager.documentFps > 0 ? Object.assign(names, node.timedNames ?? {}) : names
+    }
+
+    // The rows of `node` that can be shown: what its settings panel lists, values only.
+    function rowsOf(node) {
+        const names = section.namesOf(node)
+        const unused = section.leftOut(node)
+        const keys = Object.keys(names).filter(k => !unused.includes(k) && !Studio.JSDocParser.propertyType(node, k).isPort)
+        return Studio.SettingRows.rows(node, keys, names).filter(r => r.layout !== "buttons")
+    }
+
+    Studio.MenuLoader {
+        id: menuLoader
+        // Not laid out among the section's rows: the menu opens at the anchor it is given.
+        visible: false
+        sourceComponent: Menu {
+            id: menu
+            // The arrow keys go over entries on show only: the style's list would step onto hidden ones.
+            Component.onCompleted: contentItem.keyNavigationEnabled = false
+            onClosed: section.menuShown = false
+            onAboutToShow: section.menuShown = true
+            MenuItem {
+                text: i18n("Show a Setting…")
+                icon.name: "list-add"
+                onTriggered: section.addRequested()
+            }
+            MenuItem {
+                objectName: "useGroupValues"
+                visible: !!section.copy
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18n("Use the Group's Values")
+                icon.name: "edit-reset"
+                enabled: section.ownRevision >= 0 && section.manager.ownValuesCount(section.copy) > 0
+                onTriggered: section.manager.dropOwnValues(section.copy)
+            }
+            // What the group shows is the group's to change, not a copy's.
+            MenuItem {
+                visible: !section.copy
+                height: visible ? implicitHeight : 0
+                activeFocusOnTab: visible
+                text: i18n("Hide All")
+                icon.name: "edit-clear-all"
+                enabled: section.count > 0
+                onTriggered: {
+                    section.manager.journal.beginGesture(i18n("Hide from Group Settings"))
+                    // A copy: the list is read again as each one goes.
+                    for (const e of [...settings.entries]) section.manager.setParamsPublished(e.node, e.keys, false)
+                    section.manager.journal.endGesture()
+                }
+            }
+        }
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        Layout.leftMargin: Kirigami.Units.smallSpacing * 3
+        Layout.rightMargin: Kirigami.Units.smallSpacing * 2.5
+        Layout.topMargin: Kirigami.Units.smallSpacing * 1.5
+        Layout.bottomMargin: Kirigami.Units.smallSpacing * 2
+        spacing: Kirigami.Units.smallSpacing
+
+        Label {
+            objectName: "groupSettingsEmpty"
+            Layout.fillWidth: true
+            visible: settings.entries.length === 0
+            wrapMode: Text.Wrap
+            font: Studio.SettingStyle.font
+            color: Studio.SettingStyle.muted(Kirigami.Theme)
+            text: section.copy
+                ? i18n("Nothing yet. Settings shown in Group Settings of %1 show here, and what you set here is this copy's own. Press + to pick one.",
+                       section.group ? section.group.name : "")
+                : i18n("Nothing yet. Press + to pick a setting of something in the group, or right-click a setting inside it and choose “Show in Settings of %1”.",
+                       section.group ? section.group.name : "")
+        }
+
+        Repeater {
+            model: settings.entries
+            delegate: ColumnLayout {
+                id: entry
+                required property var modelData
+                // What the copy plays for the node, made anew as its group changes shape.
+                readonly property var edited: section.copy ? (section.copy.innerTarget, section.manager.twinOf(section.copy, entry.modelData.node)) : entry.modelData.node
+                visible: !!entry.edited
+                Layout.fillWidth: true
+                spacing: Math.round(Kirigami.Units.smallSpacing * 0.5)
+
+                // Whose settings follow; a click picks it.
+                Label {
+                    objectName: "groupSettingsNode"
+                    Layout.fillWidth: true
+                    text: section.whose(entry.modelData.node, section.heldNodes)
+                    elide: Text.ElideRight
+                    font.pointSize: Studio.SettingStyle.font.pointSize * 0.9
+                    font.weight: Font.DemiBold
+                    color: Studio.SettingStyle.muted(Kirigami.Theme)
+                    HoverHandler { id: nameHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: section.manager.clickSelect(entry.modelData.node, Qt.NoModifier) }
+                    ToolTip.text: i18n("Select %1", entry.modelData.node?.name ?? "")
+                    ToolTip.visible: nameHover.hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+                Studio.NodeSettings {
+                    Layout.fillWidth: true
+                    sourceItem: entry.edited
+                    manager: section.manager
+                    onlyKeys: entry.modelData.keys
+                    names: (section.namesRevision, entry.modelData.keys.reduce((m, k) => {
+                        const name = section.manager.publishedName(entry.modelData.node, k)
+                        if (name !== "") m[k] = name
+                        return m
+                    }, {}))
+                    showPorts: false
+                    // A copy's own value is a value: no keyframes or links of its own.
+                    showKeys: !section.copy
+                    linkPorts: !section.copy
+                    hostPadding: Kirigami.Units.smallSpacing * 3
+                }
+            }
+        }
+    }
+
+    // Every setting of what the group holds not shown yet, under the name of
+    // what it belongs to; opens to the left of the sidebar.
+    Studio.ChipPopup {
+        id: flyout
+        objectName: "groupSettingsFlyout"
+        parent: section.addButton
+        title: i18n("Show in Group Settings")
+        emptyText: i18n("Nothing in the group has settings to show")
+        listWidth: Kirigami.Units.gridUnit * 16
+        function show() {
+            let out = []
+            const held = section.manager.heldSettings(section.group, true)
+            const nodes = held.map(h => h.node)
+            for (const h of held) {
+                const shown = h.keys
+                const names = section.namesOf(h.node)
+                const group = section.whose(h.node, nodes)
+                for (const row of section.rowsOf(h.node)) {
+                    if (row.keys.every(k => shown.includes(k))) continue
+                    out.push({ name: row.label || row.keys.map(k => names[k] || k).join(" · "), hint: "", icon: "", group: group,
+                               node: h.node, keys: row.keys })
+                }
+            }
+            entries = out
+            x = -section.addButton.mapToItem(section, 0, 0).x - width - Kirigami.Units.smallSpacing * 2
+            y = Math.round((section.addButton.height - height) / 2)
+            open()
+        }
+        onChosen: (entry) => { section.open(); section.manager.setParamsPublished(entry.node, entry.keys, true) }
+    }
+}

@@ -1,0 +1,110 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @setting ObjectRange objectPoints
+ */
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// An Object Range's points: how many are on the object and off it, the
+// button that has the preview's clicks put them down (ObjectRangeEditTool),
+// and Clear; in footage, how far they are followed through it.
+SettingRow {
+    id: root
+    labelLayoutAlignment: Qt.AlignTop
+    labelVerticalAlignment: Text.AlignVCenter
+
+    readonly property var node: root.sourceItem
+    readonly property bool picking: !!root.node && Studio.ObjectPicking.node === root.node
+    readonly property var written: root.node ? root.node.written : []
+    readonly property int kept: root.written.filter((v, i) => i % 4 === 2 && v === 1).length
+    readonly property int leftOut: root.written.length / 4 - root.kept
+    readonly property var tracker: root.node ? root.node.tracker : null
+    // Points lost on the frame on show.
+    readonly property int lost: root.node ? root.node.placed.filter((v, i) => i % 4 === 3 && v === 0).length : 0
+
+    readonly property string summary: root.written.length === 0 ? i18nc("@info object range points", "None yet")
+        : root.leftOut === 0 ? i18ncp("@info object range points", "%1 on the object", "%1 on the object", root.kept)
+        : i18nc("@info object range points: on it, off it", "%1, %2",
+                i18ncp("@info object range points", "%1 on the object", "%1 on the object", root.kept),
+                i18ncp("@info object range points", "%1 left out", "%1 left out", root.leftOut))
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        Button {
+            objectName: "pickObjectButton"
+            Layout.fillWidth: true
+            icon.name: "edit-select-lasso-symbolic"
+            text: root.picking ? i18nc("@action:button stop clicking points", "Done")
+                               : i18nc("@action:button object range", "Click the Object")
+            checkable: true
+            checked: root.picking
+            onClicked: {
+                root.picking ? Studio.ObjectPicking.cancel() : Studio.ObjectPicking.begin(root.node)
+                checked = Qt.binding(() => root.picking)
+            }
+            ToolTip.text: i18nc("@info:tooltip", "Click the object in the preview. Shift+click a part of it to leave out. Click a point again to take it away.")
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+            Label {
+                objectName: "objectPointsSummary"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font: Kirigami.Theme.smallFont
+                color: Studio.SettingStyle.muted(Kirigami.Theme)
+                text: root.summary
+            }
+            ToolButton {
+                objectName: "clearObjectPoints"
+                visible: root.written.length > 0
+                icon.name: "edit-clear-all-symbolic"
+                display: AbstractButton.IconOnly
+                text: i18nc("@action:button take every point away", "Clear Points")
+                ToolTip.text: text
+                ToolTip.visible: hovered
+                ToolTip.delay: Kirigami.Units.toolTipDelay
+                onClicked: {
+                    if (root.manager) root.manager.setEach([root.node], [{ points: "" }], i18nc("@action:undo", "Clear Points"))
+                    else root.node.points = ""
+                }
+            }
+        }
+        // In footage: how far the points are followed, and which are lost on this frame.
+        Label {
+            objectName: "objectPointsFollowing"
+            Layout.fillWidth: true
+            visible: text !== ""
+            wrapMode: Text.WordWrap
+            font: Kirigami.Theme.smallFont
+            color: root.tracker && root.tracker.status === Studio.PointTracker.Failed ? Kirigami.Theme.negativeTextColor
+                                                                                     : Studio.SettingStyle.muted(Kirigami.Theme)
+            text: {
+                if (!root.tracker) return ""
+                switch (root.tracker.status) {
+                case Studio.PointTracker.Following:
+                    return i18nc("@info:status %1 is a percentage", "Following the points through the clip: %1%",
+                                 Math.floor(root.tracker.progress * 100))
+                case Studio.PointTracker.Failed:
+                    return i18nc("@info:status %1 is why", "The points cannot be followed: %1", root.tracker.error)
+                case Studio.PointTracker.Ready:
+                    return root.lost === 0 ? "" : i18ncp("@info:status", "%1 point is lost on this frame: drag it onto what it was on",
+                                                         "%1 points are lost on this frame: drag them onto what they were on", root.lost)
+                }
+                return ""
+            }
+        }
+    }
+
+    Item { Layout.preferredWidth: Studio.SettingStyle.keyColumnWidth }
+}

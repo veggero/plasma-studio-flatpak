@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Audio Fade In
+ * @description Ramps the sound up from silence at the start.
+ * @keywords crossfade ramp volume
+ * @typedef {AudioEffect} AudioFadeIn
+ * @category Audio Effects
+ * @icon media-playback-start
+ * @weight 90
+ * @param {number} fadeDuration - Duration
+ * @param {slider<0, 1>} fadeFrom - From
+ */
+import Studio
+
+AudioEffect {
+    effectName: "fadein"
+
+    property real fadeDuration: 1000
+    // Where it starts, as the rest of a fade a split left on the piece before.
+    property real fadeFrom: 0
+}

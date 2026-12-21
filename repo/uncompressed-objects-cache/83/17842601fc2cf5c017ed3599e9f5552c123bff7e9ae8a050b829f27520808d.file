@@ -1,0 +1,205 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The drag-time half of snapping: the candidate set for the drag in flight,
+// the screen threshold in canvas units, and what SnapResolver last matched,
+// drawn as a magenta line across the page with a label naming the target.
+Item {
+    id: overlay
+
+    property var space: null
+    property var group: null
+    // How `group`'s coordinates sit in the picture `space` shows, as
+    // EditorTool.scopeXform: the targets, the dragged box and what they
+    // matched are all in the group's coordinates.
+    property matrix4x4 xform: Qt.matrix4x4()
+    property real thresholdPx: resolver.thresholdPx
+    // Snapping's master switch (not `enabled`, which every Item has).
+    property bool snapping: true
+    // Which kinds of target count, as SnapPreferences.targets; null for all.
+    property var targets: null
+    // The document's guides as { orientation, pos }.
+    property var guideLines: []
+    property var candidates: null
+    property var guides: []
+    // Points the drag has landed on, both axes at once.
+    property var marks: []
+
+    // Snapping's own colour, apart from the selection's blue and the guides'.
+    readonly property color snapColor: "#e93a9a"
+
+    anchors.fill: parent
+    z: 4
+    visible: guides.length > 0 || marks.length > 0
+
+    readonly property Studio.SnapResolver resolver: Studio.SnapResolver {}
+    readonly property var threshold: snapping
+        ? ({ x: space && space.scaleX ? thresholdPx / space.scaleX : thresholdPx, y: space && space.scaleY ? thresholdPx / space.scaleY : thresholdPx })
+        : ({ x: 0, y: 0 })
+
+    // A point of the group's on screen, and back.
+    function toScreen(px, py) {
+        let s = xform.times(Qt.vector4d(px, py, 0, 1))
+        return space.toScreen(s.x / s.w, s.y / s.w)
+    }
+    function toGroup(sx, sy) {
+        let e = space.toElement(sx, sy)
+        let l = xform.inverted().times(Qt.vector4d(e.x, e.y, 0, 1))
+        return Qt.point(l.x / l.w, l.y / l.w)
+    }
+
+    // The page on screen, or the group when there is none: what a line spans.
+    readonly property rect frame: {
+        let n = resolver.pageNodeOf(group) || group
+        if (!space || !n) return Qt.rect(0, 0, width, height)
+        let a = toScreen(n.x, n.y), b = toScreen(n.x + n.width, n.y + n.height)
+        return Qt.rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y))
+    }
+
+    // The document's guides, drawn on the page, in the group's coordinates.
+    function guidesInGroup() {
+        if (!space) return guideLines
+        let inv = xform.inverted()
+        return guideLines.map(g => {
+            let p = inv.times(Qt.vector4d(g.pos, g.pos, 0, 1))
+            return Object.assign({}, g, { pos: g.orientation === "vertical" ? p.x / p.w : p.y / p.w })
+        })
+    }
+
+    // Snapshots the targets once per drag: the dragged node moves while it runs.
+    function begin(exclude) {
+        candidates = snapping ? resolver.collect({ group: group, exclude: exclude, guides: guidesInGroup(), visibleRect: visibleElementRect(), targets: targets })
+                             : null
+        guides = []
+        marks = []
+    }
+
+    // What the preview shows, grown by the pull distance, to drop unreachable point candidates.
+    function visibleElementRect() {
+        if (!space || width <= 0 || height <= 0) return null
+        let tl = toGroup(0, 0), br = toGroup(width, height)
+        let mx = threshold.x, my = threshold.y
+        return Qt.rect(Math.min(tl.x, br.x) - mx, Math.min(tl.y, br.y) - my, Math.abs(br.x - tl.x) + 2 * mx, Math.abs(br.y - tl.y) + 2 * my)
+    }
+
+    function end() {
+        candidates = null
+        guides = []
+        marks = []
+    }
+
+    function record(r) {
+        guides = r.guides
+        marks = r.marks
+        return r
+    }
+
+    // A whole-rect move: the corrected delta for `rect` (bounds at drag start) moved by (dx, dy).
+    function snapMove(rect, dx, dy, ownPoint) {
+        let r = record(resolver.resolveAgainst(Qt.rect(rect.x + dx, rect.y + dy, rect.width, rect.height), candidates, threshold, undefined, ownPoint))
+        return Qt.point(dx + r.dx, dy + r.dy)
+    }
+
+    // A single dragged point in element coordinates; only it is offered, never the fixed anchor.
+    function snapPoint(ex, ey, useX, useY) {
+        let edges = []
+        if (useX !== false) edges.push("left")
+        if (useY !== false) edges.push("top")
+        let r = record(resolver.resolveAgainst(Qt.rect(ex, ey, 0, 0), candidates, threshold, edges))
+        return Qt.point(r.x, r.y)
+    }
+
+    function snapScreenPoint(pt, useX, useY) {
+        if (!space) return pt
+        let e = toGroup(pt.x, pt.y)
+        let s = snapPoint(e.x, e.y, useX, useY)
+        return toScreen(s.x, s.y)
+    }
+
+    // One line per axis: across the frame and a little past it, the label at its far end.
+    Repeater {
+        model: overlay.guides
+        delegate: Item {
+            id: guideLine
+            required property var modelData
+            readonly property bool vertical: modelData.orientation === "vertical"
+            readonly property real at: overlay.space ? Math.round(vertical ? overlay.toScreen(modelData.pos, 0).x : overlay.toScreen(0, modelData.pos).y) : 0
+            readonly property string label: overlay.resolver.describe(modelData)
+            // The same point won both axes: one label says it.
+            readonly property bool labelled: label !== "" && !(vertical && overlay.marks.length > 0)
+            readonly property real reach: 60
+            // Past the far edge when there is room for the label, before the near one otherwise.
+            readonly property bool after: vertical ? overlay.frame.y + overlay.frame.height + reach + tag.height + 8 <= overlay.height
+                                                   : overlay.frame.x + overlay.frame.width + reach + tag.width + 8 <= overlay.width
+            readonly property real from: vertical ? (after ? overlay.frame.y : overlay.frame.y - reach) : (after ? overlay.frame.x : overlay.frame.x - reach)
+            readonly property real to: vertical ? (after ? overlay.frame.y + overlay.frame.height + reach : overlay.frame.y + overlay.frame.height)
+                                                : (after ? overlay.frame.x + overlay.frame.width + reach : overlay.frame.x + overlay.frame.width)
+
+            Shape {
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    strokeColor: overlay.snapColor
+                    strokeWidth: 1
+                    strokeStyle: ShapePath.DashLine
+                    dashPattern: [4, 3]
+                    capStyle: ShapePath.FlatCap
+                    fillColor: "transparent"
+                    startX: guideLine.vertical ? guideLine.at + 0.5 : guideLine.from
+                    startY: guideLine.vertical ? guideLine.from : guideLine.at + 0.5
+                    PathLine {
+                        x: guideLine.vertical ? guideLine.at + 0.5 : guideLine.to
+                        y: guideLine.vertical ? guideLine.to : guideLine.at + 0.5
+                    }
+                }
+            }
+
+            Rectangle {
+                id: tag
+                visible: guideLine.labelled
+                width: tagText.implicitWidth + 14
+                height: 20
+                radius: 4
+                color: overlay.snapColor
+                x: guideLine.vertical ? Math.round(guideLine.at - width / 2)
+                                      : guideLine.after ? guideLine.to + 4 : guideLine.from - width - 4
+                y: guideLine.vertical ? (guideLine.after ? guideLine.to + 4 : guideLine.from - height - 4)
+                                      : Math.round(guideLine.at - height / 2)
+                Label {
+                    id: tagText
+                    anchors.centerIn: parent
+                    color: "white"
+                    font: Kirigami.Theme.smallFont
+                    text: i18nc("@info what a drag lined up with", "snap · %1", guideLine.label)
+                }
+            }
+        }
+    }
+
+    // A small X, Inkscape's marker for "the pointer is on this point".
+    Repeater {
+        model: overlay.marks
+        delegate: Item {
+            required property var modelData
+            readonly property point p: overlay.space ? overlay.toScreen(modelData.x, modelData.y) : Qt.point(-1000, -1000)
+            x: Math.round(p.x)
+            y: Math.round(p.y)
+
+            Repeater {
+                model: [45, -45]
+                delegate: Item {
+                    required property int modelData
+                    rotation: modelData
+                    Rectangle { width: 17; height: 5; radius: 2.5; x: -width / 2; y: -height / 2; color: "white"; opacity: 0.85; antialiasing: true }
+                    Rectangle { width: 15; height: 2; radius: 1; x: -width / 2; y: -height / 2; color: overlay.snapColor; antialiasing: true }
+                }
+            }
+        }
+    }
+}

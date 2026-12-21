@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+
+// The colour you had against the colour you are making, edge to edge.
+Item {
+    id: preview
+
+    required property color before
+    required property color after
+    signal revertRequested()
+
+    objectName: "colorPreview"
+
+    AlphaChecker { anchors.fill: parent; cell: 5 }
+
+    Row {
+        anchors.fill: parent
+        Rectangle {
+            objectName: "previewOld"
+            width: parent.width / 2
+            height: parent.height
+            color: preview.before
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: preview.revertRequested()
+            }
+            HoverHandler { id: revertHover }
+            ToolTip.visible: revertHover.hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: i18n("Original color. Click to restore it.")
+        }
+        Rectangle {
+            objectName: "previewNew"
+            width: parent.width / 2
+            height: parent.height
+            color: preview.after
+        }
+    }
+
+    // The seam, so two nearly equal halves still read as two.
+    Rectangle { x: Math.round(parent.width / 2); width: 1; height: parent.height; color: Qt.rgba(0, 0, 0, 0.35) }
+    Rectangle { anchors.fill: parent; color: "transparent"; border.width: 1; border.color: Qt.rgba(0, 0, 0, 0.25) }
+}

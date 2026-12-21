@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// Over the page while it is being tried: the pointer and the keys on the
+// preview go to the Try session, in the page's own pixels, and to nothing else.
+MouseArea {
+    id: input
+
+    required property var interaction
+    required property PreviewCamera camera
+    required property CanvasSpace space
+
+    // The page's pixel under a point of this item.
+    function pageX(x) { return input.camera.panX + x / input.space.scaleX }
+    function pageY(y) { return input.camera.panY + y / input.space.scaleY }
+
+    hoverEnabled: true
+    acceptedButtons: Qt.AllButtons
+    preventStealing: true
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Pane
+    Accessible.name: i18n("The page being tried")
+
+    // Tab into the page puts the keyboard on its first control (not Try starting, which only takes the focus); out of it, on none.
+    onActiveFocusChanged: input.interaction.focusPage(input.activeFocus && input.interaction.elapsed > 0)
+
+    Studio.ControlMirror {
+        interaction: input.interaction
+        originX: input.camera.panX
+        originY: input.camera.panY
+        scaleX: input.space.scaleX
+        scaleY: input.space.scaleY
+    }
+
+    onPositionChanged: (mouse) => input.interaction.pointerMove(input.pageX(mouse.x), input.pageY(mouse.y))
+    onPressed: (mouse) => {
+        input.forceActiveFocus()
+        if (mouse.button === Qt.LeftButton) input.interaction.pointerPress(input.pageX(mouse.x), input.pageY(mouse.y))
+    }
+    onReleased: (mouse) => {
+        if (mouse.button === Qt.LeftButton) input.interaction.pointerRelease(input.pageX(mouse.x), input.pageY(mouse.y))
+    }
+    // Off the page, so nothing stays hovered.
+    onExited: input.interaction.pointerMove(-1e6, -1e6)
+
+    // Plain keys are the page's, so the window's own (Space plays, S splits) stay out of it;
+    // chords, Tab and Escape stay the window's, and Escape stops. A text control in focus
+    // keeps the chords of editing (Ctrl+A, Ctrl+C, Ctrl+Z).
+    Keys.onShortcutOverride: (event) => event.accepted = input.interaction.takesKey(event.key, event.modifiers)
+        || (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) && event.key !== Qt.Key_Escape)
+    Keys.onPressed: (event) => event.accepted = input.interaction.keyPress(event.key, event.text, event.isAutoRepeat)
+    Keys.onReleased: (event) => event.accepted = input.interaction.keyRelease(event.key, event.isAutoRepeat)
+}

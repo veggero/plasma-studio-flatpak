@@ -1,0 +1,372 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A node as the graph draws it: its kind and name, a still when one helps,
+// and its sockets - never its settings, which live in the sidebar, unless the
+// card is asked to show its values.
+Item {
+    id: card
+
+    required property var node
+    required property Studio.NodeManager manager
+    required property Studio.GraphCardIndex cards
+    required property Studio.WireDrag wireDrag
+    required property Studio.CardShows shows
+    required property Studio.GraphLook look
+    required property Studio.GraphWireEdits edits
+    // The scale the card's icons and still are rasterized for.
+    property real rasterZoom: 1
+    // The canvas worked from the keyboard: a focus outline while selected.
+    property bool showsFocus: false
+    property bool selected: false
+    property bool dragging: false
+    property bool collapsed: false
+    property bool showValues: false
+    property bool showPreview: false
+    // Number or Color params a hovering wire could land on, shown while it hovers.
+    property bool revealLinkable: false
+    // Dimmed by a search it does not match, or ringed by one it does.
+    property bool dimmed: false
+    property bool found: false
+    // Feeding nothing that is seen: no page, export or scope, nor the node on show.
+    readonly property bool unseen: !!card.shows.unseenIds[card.manager.nodeIdOf(card.node)]
+    // Turned off: drawn faded and struck through, as the sidebar draws it.
+    readonly property bool bypassed: !!card.node && card.node.bypassable === true && card.node.bypassed === true
+
+    readonly property alias ports: ports
+    readonly property alias problem: cardProblem
+    readonly property bool hasProblem: cardProblem.hasProblem
+    readonly property alias title: title
+    readonly property real headerHeight: 30
+
+    // Wider while it shows its values, which need a settings panel's room.
+    width: card.showValues ? card.look.valuesCardWidth : card.look.cardWidth
+    height: body.implicitHeight
+    Behavior on width { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+    opacity: card.dimmed ? 0.35 : 1
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+    Studio.NodePorts {
+        id: ports
+        manager: card.manager
+        node: card.node
+    }
+
+    Studio.NodeProblem {
+        id: cardProblem
+        manager: card.manager
+        node: card.node
+        wiring: ports.problem
+    }
+
+    // Under the pointer, outlined as a Breeze frame is.
+    HoverHandler { id: cardHover }
+
+    Kirigami.ShadowedRectangle {
+        anchors.fill: parent
+        radius: 8
+        color: card.look.cardColor
+        border.width: card.selected || card.hasProblem || card.found ? 2 : 1
+        border.color: card.hasProblem ? Kirigami.Theme.negativeTextColor
+                    : card.selected || card.found ? Kirigami.Theme.highlightColor
+                    : cardHover.hovered ? Kirigami.Theme.hoverColor : card.look.cardBorder
+        shadow.size: card.dragging ? 28 : card.selected ? 20 : 14
+        shadow.yOffset: card.dragging ? 10 : card.selected ? 6 : 4
+        shadow.color: card.selected && !card.dragging ? Qt.alpha(Kirigami.Theme.highlightColor, 0.25)
+                                                      : Qt.rgba(0, 0, 0, card.look.darkCanvas ? 0.4 : card.dragging ? 0.18 : 0.08)
+        Behavior on shadow.size { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+        Behavior on shadow.yOffset { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+    }
+
+    // The canvas worked from the keyboard: a focus outline around the selected card.
+    Studio.FocusFrame {
+        inset: 4
+        radius: 12
+        shown: card.selected && card.showsFocus
+    }
+
+    Column {
+        id: body
+        width: parent.width
+
+        Item {
+            width: parent.width
+            height: card.headerHeight
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 8
+                anchors.rightMargin: 3
+                spacing: 5
+
+                Studio.KindBadge {
+                    node: card.node
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                    iconScale: 0.67
+                    rasterZoom: card.rasterZoom
+                    opacity: card.bypassed ? 0.45 : 1
+                }
+
+                Studio.EditableName {
+                    id: title
+                    objectName: "cardTitle"
+                    manager: card.manager
+                    node: card.node
+                    Layout.fillWidth: true
+                    renderType: Text.QtRendering
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize
+                    font.weight: Font.DemiBold
+                    font.strikeout: card.bypassed
+                    opacity: card.bypassed ? 0.6 : 1
+                    // A long name ("Chromatic Aberration") steps down a size before it is cut.
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPointSize: Kirigami.Theme.smallFont.pointSize
+                    detail: title.truncated && title.hovered ? Studio.NodeStyle.fileOf(card.node) : ""
+                }
+
+                // The lightning bolt of an element with rules or behaviors: how many, and each in words on hover.
+                Studio.RuleBadge {
+                    id: rulesBadge
+                    objectName: "cardRules"
+                    readonly property var interaction: card.manager.interaction
+                    readonly property int rules: interaction.logicRevision >= 0 ? card.manager.logic.ruleCount(card.node) : 0
+                    readonly property int behaviors: interaction.logicRevision >= 0 ? card.manager.logic.behaviors(card.node).length : 0
+                    visible: rules > 0 || behaviors > 0
+                    count: rules > 0 ? rules : behaviors
+                    Layout.alignment: Qt.AlignVCenter
+                    HoverHandler { id: rulesHover }
+                    Controls.ToolTip.visible: rulesHover.hovered
+                    Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    Controls.ToolTip.text: rulesHover.hovered ? interaction.ruleSentences(card.node).concat(interaction.behaviorSentences(card.node)).join("\n") : ""
+                }
+
+                // The marks below are made only on a card that wears them.
+                Loader {
+                    objectName: "cardUnseen"
+                    active: card.unseen && !card.bypassed
+                    visible: active
+                    Layout.preferredWidth: 14
+                    Layout.preferredHeight: 14
+                    sourceComponent: Studio.ZoomIcon {
+                        source: "remove-link"
+                        color: Kirigami.Theme.disabledTextColor
+                        opacity: 0.8
+                        zoom: card.rasterZoom
+                        HoverHandler { id: unseenHover }
+                        Controls.ToolTip.visible: unseenHover.hovered
+                        Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        Controls.ToolTip.text: i18n("Not connected to a page or an export")
+                    }
+                }
+                Loader {
+                    objectName: "cardBypassed"
+                    active: card.bypassed
+                    visible: active
+                    Layout.preferredWidth: 14
+                    Layout.preferredHeight: 14
+                    sourceComponent: Studio.ZoomIcon {
+                        source: "view-hidden"
+                        color: Kirigami.Theme.disabledTextColor
+                        zoom: card.rasterZoom
+                        HoverHandler { id: bypassHover }
+                        Controls.ToolTip.visible: bypassHover.hovered
+                        Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        Controls.ToolTip.text: Studio.Keymap.tip(i18n("Bypassed"), "graph.bypass")
+                    }
+                }
+
+                // Drawn here rather than by the style, which paints a button into a
+                // bitmap at its own size that a zoomed graph would stretch.
+                Controls.ToolButton {
+                    id: chevron
+                    objectName: "cardCollapseButton"
+                    Accessible.name: Controls.ToolTip.text
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                    padding: 3
+                    rotation: card.collapsed ? -90 : 0
+                    background: Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        radius: 4
+                        color: chevron.down ? Qt.alpha(Kirigami.Theme.hoverColor, 0.2) : "transparent"
+                        border.width: chevron.hovered || chevron.down || chevron.visualFocus ? 1 : 0
+                        border.color: chevron.visualFocus ? Kirigami.Theme.highlightColor : Kirigami.Theme.hoverColor
+                    }
+                    contentItem: Studio.ZoomIcon {
+                        source: "arrow-down"
+                        color: Kirigami.Theme.textColor
+                        zoom: card.rasterZoom
+                    }
+                    opacity: hovered ? 1 : 0.7
+                    Behavior on rotation { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+                    Controls.ToolTip.text: card.collapsed ? i18n("Expand") : i18n("Collapse")
+                    Controls.ToolTip.visible: hovered
+                    Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    onClicked: card.shows.setCollapsed(card.node, !card.collapsed)
+                }
+            }
+        }
+
+        // Folds away with the card: height, not visibility, so the sockets
+        // inside keep a place for the wires to meet at the header.
+        Item {
+            id: fold
+            width: parent.width
+            height: card.collapsed ? 0 : content.implicitHeight
+            clip: height < content.implicitHeight
+            opacity: card.collapsed ? 0 : 1
+            Behavior on height { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+            Column {
+                id: content
+                width: parent.width
+                opacity: card.bypassed ? 0.55 : 1
+
+                Studio.CardPreview {
+                    width: parent.width
+                    node: card.node
+                    manager: card.manager
+                    wanted: card.showPreview && !card.collapsed
+                    rasterZoom: card.rasterZoom
+                }
+
+                Column {
+                    width: parent.width
+                    topPadding: 2
+                    bottomPadding: 7
+                    spacing: 2
+
+                    Repeater {
+                        model: ports.inputs
+                        delegate: Studio.SocketRow {
+                            required property var modelData
+                            manager: card.manager
+                            cards: card.cards
+                            wireDrag: card.wireDrag
+                            edits: card.edits
+                            look: card.look
+                            node: card.node
+                            port: modelData
+                            side: "in"
+                            visible: !modelData.spare || card.wireDrag.showsSpare(card.node, modelData)
+                        }
+                    }
+
+                    Repeater {
+                        model: card.revealLinkable ? ports.linkable.filter(p => p.flow === card.wireDrag.flow) : []
+                        delegate: Studio.SocketRow {
+                            required property var modelData
+                            manager: card.manager
+                            cards: card.cards
+                            wireDrag: card.wireDrag
+                            edits: card.edits
+                            look: card.look
+                            node: card.node
+                            port: ({ key: modelData.key, index: 0, label: modelData.label, flow: modelData.flow, param: true })
+                            side: "in"
+                        }
+                    }
+
+                    Repeater {
+                        model: ports.outputs
+                        delegate: Studio.SocketRow {
+                            required property var modelData
+                            manager: card.manager
+                            cards: card.cards
+                            wireDrag: card.wireDrag
+                            edits: card.edits
+                            look: card.look
+                            node: card.node
+                            port: modelData
+                            side: "out"
+                            paired: (modelData.key === "" || modelData.key === "audio") && ports.outputs.some(o => o.key === "audio")
+                        }
+                    }
+                }
+
+                Loader {
+                    width: parent.width
+                    active: card.showValues
+                    visible: active
+                    asynchronous: true
+                    sourceComponent: Item {
+                        implicitHeight: settings.implicitHeight + Kirigami.Units.largeSpacing
+                        Rectangle {
+                            width: parent.width
+                            height: 1
+                            color: card.look.separatorColor
+                        }
+                        Studio.NodeSettings {
+                            id: settings
+                            x: Kirigami.Units.largeSpacing
+                            y: Kirigami.Units.smallSpacing * 2
+                            width: parent.width - Kirigami.Units.largeSpacing * 2
+                            sourceItem: card.node
+                            manager: card.manager
+                            showPorts: false
+                        }
+                        Studio.DistanceFieldText { target: settings }
+                    }
+                }
+
+                Item {
+                    width: parent.width
+                    height: ports.footer !== "" ? footerRow.implicitHeight + 12 : 0
+                    visible: ports.footer !== ""
+
+                    Rectangle {
+                        width: parent.width
+                        height: 1
+                        color: card.look.separatorColor
+                    }
+                    RowLayout {
+                        id: footerRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 6
+                        Studio.ZoomIcon {
+                            source: "media-playback-start"
+                            Layout.preferredWidth: 12
+                            Layout.preferredHeight: 12
+                            color: Kirigami.Theme.disabledTextColor
+                            zoom: card.rasterZoom
+                        }
+                        Studio.GraphLabel {
+                            Layout.fillWidth: true
+                            text: ports.footer
+                            elide: Text.ElideMiddle
+                            font: Kirigami.Theme.smallFont
+                            color: Kirigami.Theme.disabledTextColor
+                            // The file's whole path, which the name stands for.
+                            HoverHandler { id: footerHover }
+                            Controls.ToolTip.text: String(card.node?.exportPath ?? "").replace(/^file:\/\//, "")
+                            Controls.ToolTip.visible: footerHover.hovered && Controls.ToolTip.text !== ""
+                            Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Studio.ProblemBubble {
+        x: -10
+        y: card.height - 2
+        problem: cardProblem
+        rasterZoom: card.rasterZoom
+        expanded: card.selected || cardHover.hovered || bubbleHover.hovered
+        visible: card.hasProblem && !card.dragging
+        HoverHandler { id: bubbleHover }
+    }
+}

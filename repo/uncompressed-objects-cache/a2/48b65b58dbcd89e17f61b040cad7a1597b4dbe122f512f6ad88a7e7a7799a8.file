@@ -1,0 +1,175 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+import QtQuick.Shapes
+
+// The layer the pen tools share: the path outline, the anchor markers and the
+// selected node's bezier handles. Display-only while creating, so clicks fall
+// through to the tool.
+Item {
+    id: handles
+
+    required property var editor
+    property bool interactive: false
+
+    anchors.fill: parent
+
+    function screenPathData() {
+        let nodes = editor.nodes
+        if (nodes.length === 0) return ""
+        let s = nodes.map(nd => {
+            let a = editor.workToScreen(nd.ax, nd.ay)
+            let o = Studio.PathTools.makeNode(a.x, a.y)
+            if (nd.hasIn) { let h = editor.workToScreen(nd.ax + nd.inDx, nd.ay + nd.inDy); o.hasIn = true; o.inDx = h.x - a.x; o.inDy = h.y - a.y }
+            if (nd.hasOut) { let h = editor.workToScreen(nd.ax + nd.outDx, nd.ay + nd.outDy); o.hasOut = true; o.outDx = h.x - a.x; o.outDy = h.y - a.y }
+            return o
+        })
+        return Studio.PathTools.serialize(s, editor.closed)
+    }
+
+    function isSelected(i) {
+        return editor.selectedIndices !== undefined ? editor.selectedIndices.includes(i) : i === editor.selectedIndex
+    }
+
+    // A thin line along the path, for a path with no outline of its own.
+    Studio.OverlayShape {
+        opacity: 0.6
+        ShapePath {
+            strokeColor: palette.highlight
+            strokeWidth: 1
+            fillColor: "transparent"
+            PathSvg { path: handles.screenPathData() }
+        }
+    }
+
+    Repeater {
+        model: handles.editor.selectedIndex >= 0 ? 2 : 0
+        delegate: Item {
+            id: ctrl
+            required property int index   // 0 = in, 1 = out
+            readonly property var nd: handles.editor.nodes[handles.editor.selectedIndex]
+            readonly property bool present: nd !== undefined && (index === 0 ? nd.hasIn : nd.hasOut)
+            visible: present
+            readonly property point anchorScreen: nd ? handles.editor.workToScreen(nd.ax, nd.ay) : Qt.point(0, 0)
+            readonly property point tip: nd && present
+                ? handles.editor.workToScreen(nd.ax + (index === 0 ? nd.inDx : nd.outDx), nd.ay + (index === 0 ? nd.inDy : nd.outDy)) : anchorScreen
+
+            Shape {
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    strokeColor: palette.highlight
+                    strokeWidth: 1.2
+                    fillColor: "transparent"
+                    startX: ctrl.anchorScreen.x; startY: ctrl.anchorScreen.y
+                    PathLine { x: ctrl.tip.x; y: ctrl.tip.y }
+                }
+            }
+
+            // The control point: a filled dot, with a wider grip than it shows.
+            Item {
+                width: 16; height: 16
+                x: ctrl.tip.x - width / 2
+                y: ctrl.tip.y - height / 2
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 7; height: 7; radius: 3.5
+                    color: palette.highlight
+                    scale: tipArea.containsMouse || tipArea.pressed ? 1.35 : 1
+                    Behavior on scale { NumberAnimation { duration: 120 } }
+                }
+
+                MouseArea {
+                    id: tipArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    preventStealing: true
+                    enabled: handles.interactive
+                    onPressed: handles.editor.beginEdit(i18n("Move Handle"))
+                    onPositionChanged: (mouse) => {
+                        if (!pressed) return
+                        let p = mapToItem(handles, mouse.x, mouse.y)
+                        let i = handles.editor.selectedIndex
+                        handles.editor.scheduleDrag(() => handles.editor.moveHandle(i, ctrl.index, p.x, p.y))
+                    }
+                    onReleased: handles.editor.endEdit()
+                    onCanceled: handles.editor.cancelEdit()
+                }
+            }
+        }
+    }
+
+    // Square = corner, circle = smooth, diamond = cusp; filled when selected.
+    Repeater {
+        model: handles.editor.nodes.length
+        delegate: Item {
+            id: anchor
+            required property int index
+            readonly property var nd: handles.editor.nodes[index]
+            readonly property point p: nd ? handles.editor.workToScreen(nd.ax, nd.ay) : Qt.point(0, 0)
+            readonly property bool curved: nd !== undefined && (nd.hasIn || nd.hasOut)
+            readonly property bool smooth: curved && Studio.PathTools.nodeType(nd) !== "cusp"
+            readonly property bool selected: handles.isSelected(index)
+            property bool dragging: false
+            width: 18; height: 18
+            x: p.x - width / 2
+            y: p.y - height / 2
+
+            Rectangle {
+                anchors.centerIn: parent
+                readonly property bool lit: area.containsMouse || area.pressed
+                width: anchor.selected ? 10 : 8
+                height: width
+                color: anchor.selected ? palette.highlight : lit ? Qt.tint("white", Qt.alpha(palette.highlight, 0.3)) : "white"
+                border.color: palette.highlight
+                border.width: 1.5
+                radius: anchor.smooth ? width / 2 : 0
+                rotation: anchor.curved && !anchor.smooth ? 45 : 0
+                antialiasing: true
+                scale: lit && !anchor.selected ? 1.2 : 1
+                Behavior on width { NumberAnimation { duration: 120 } }
+                Behavior on scale { NumberAnimation { duration: 120 } }
+            }
+
+            MouseArea {
+                id: area
+                anchors.fill: parent
+                preventStealing: true
+                hoverEnabled: true
+                enabled: handles.interactive
+                acceptedButtons: Qt.LeftButton
+                cursorShape: Qt.SizeAllCursor
+                onPressed: (mouse) => {
+                    let additive = (mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) !== 0
+                    anchor.dragging = handles.editor.selectNode(anchor.index, additive)
+                    if (!anchor.dragging) return
+                    handles.editor.beginEdit(i18n("Move Anchor"))
+                    if (handles.editor.beginNodeDrag) handles.editor.beginNodeDrag(anchor.index)
+                }
+                onPositionChanged: (mouse) => {
+                    if (!anchor.dragging) return
+                    let pt = mapToItem(handles, mouse.x, mouse.y)
+                    handles.editor.scheduleDrag(() => handles.editor.moveAnchor(anchor.index, pt.x, pt.y))
+                }
+                // Flushed before the snap session closes.
+                onReleased: {
+                    if (!anchor.dragging) return
+                    anchor.dragging = false
+                    handles.editor.flushDrag()
+                    if (handles.editor.endNodeDrag) handles.editor.endNodeDrag()
+                    handles.editor.endEdit()
+                }
+                onCanceled: {
+                    if (!anchor.dragging) return
+                    anchor.dragging = false
+                    if (handles.editor.endNodeDrag) handles.editor.endNodeDrag()
+                    handles.editor.cancelEdit()
+                }
+                onDoubleClicked: handles.editor.cycleNodeType(anchor.index)
+            }
+        }
+    }
+}

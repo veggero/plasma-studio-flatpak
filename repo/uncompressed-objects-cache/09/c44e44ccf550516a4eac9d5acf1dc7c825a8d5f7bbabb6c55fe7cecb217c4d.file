@@ -1,0 +1,630 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The node canvas: the document's nodes as compact cards at their own
+// coordinates, wired by what flows between them, grouped by frames, with
+// find, previews, clean up, a legend and a minimap floating over it. The
+// parts are wired together here; each does its own work.
+Item {
+    id: graph
+    required property Studio.NodeManager manager
+    // Gates the edit shortcuts: exactly one view's set may be live at a time.
+    property bool active: true
+    // Set when the timeline offers Duplicate and Delete for the same selection.
+    property bool editSuppressed: false
+    focus: true
+    activeFocusOnTab: true
+    clip: true
+
+    // A wire let go over empty canvas, or a double-click there: the Add node
+    // palette should offer what could take `request`, as GraphWireEdits says,
+    // and hand what gets made to acceptComponent().
+    signal nodeRequested(var request)
+    function acceptComponent(component) { edits.acceptComponent(component) }
+    function reveal(node) { commands.reveal(node) }
+    // `node` brought into view once the graph has made room for it; one that
+    // rides its wire as a chip is shown by the card the wire comes from.
+    function revealPlaced(node) {
+        Qt.callLater(() => {
+            let card = node
+            while (card && graph.manager.layout.foldsIntoWire(card) && card.target) card = card.target
+            graph.reveal(card)
+        })
+    }
+
+    // `node` picked and in view, leaving a group it is not in.
+    function showNode(node) {
+        if (!scope.inScope(node)) scope.enter(null)
+        graph.manager.selectedNode = node
+        graph.revealPlaced(node)
+    }
+
+    // For the status bar: the cards on show, and how many inputs are fed wrongly.
+    readonly property int nodeCount: graph.manager.nodes.count - chips.count
+    readonly property var problems: problemWatch.list
+    readonly property int problemCount: problemWatch.count
+    // The problem the footer's link goes to next, and the one it went to.
+    property int problemShown: -1
+    readonly property var nextProblem: graph.problems.length ? graph.problems[(graph.problemShown + 1) % graph.problems.length] : null
+    // Picks the next problem's card and glides to it, close enough to read.
+    function showNextProblem() {
+        if (!graph.problems.length) return
+        graph.problemShown = (graph.problemShown + 1) % graph.problems.length
+        const node = graph.problems[graph.problemShown].node
+        graph.manager.selectedNode = node
+        const p = graph.manager.layout.nodePosition(node)
+        const z = Math.max(camera.zoom, 0.8)
+        camera.centreClear(p.x + look.cardWidth / 2, p.y + 60, z, true)
+    }
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    readonly property alias camera: camera
+    property alias zoom: camera.zoom
+    property alias viewX: camera.viewX
+    property alias viewY: camera.viewY
+    readonly property alias cards: cardIndex
+    readonly property alias look: look
+    readonly property alias scope: scope
+    readonly property alias chips: chips
+    readonly property alias shows: shows
+    readonly property alias selection: selection
+    readonly property alias wireDrag: wireDrag
+    readonly property alias wires: links
+    readonly property alias edits: edits
+    readonly property alias commands: commands
+    readonly property alias find: find
+    readonly property alias editActions: editActions
+    readonly property alias menu: nodeMenu
+    readonly property bool gliding: glide.running
+    // Whether the first cards have been placed, after which new ones grow in.
+    property bool populated: false
+
+    Studio.GraphLook { id: look }
+    Studio.GraphCardIndex {
+        id: cardIndex
+        manager: graph.manager
+        world: world
+        scoped: scope.group !== null
+    }
+    Studio.GraphCamera {
+        id: camera
+        view: graph
+        cards: cardIndex
+        // From when the chrome is shown, not from `visible`: a view on another page is hidden
+        // with all it holds, and a graph framed there is framed for when it is shown.
+        topInset: graph.chromeShown ? Math.max(find.y + find.height, graphToolbar.y + graphToolbar.height) : 0
+        bottomInset: Math.max(graph.legendShown ? graph.height - legend.y : 0, graph.minimapShown ? graph.height - minimap.y : 0)
+    }
+    Studio.GraphScope {
+        id: scope
+        manager: graph.manager
+        camera: camera
+        populated: graph.populated
+    }
+    Studio.GraphProblems {
+        id: problemWatch
+        manager: graph.manager
+    }
+    Studio.GraphChips {
+        id: chips
+        manager: graph.manager
+        cards: cardIndex
+        look: look
+    }
+    Studio.CardShows {
+        id: shows
+        manager: graph.manager
+    }
+    Studio.NodeGraphGlide {
+        id: glide
+        manager: graph.manager
+        cards: cardIndex
+        onFinished: {
+            links.requestPaint()
+            minimap.requestPaint()
+        }
+    }
+    Studio.GraphWireEdits {
+        id: edits
+        manager: graph.manager
+        cards: cardIndex
+        camera: camera
+        links: links
+        look: look
+        onNodeRequested: (request) => graph.nodeRequested(request)
+    }
+    Studio.GraphSelection {
+        id: selection
+        manager: graph.manager
+        cards: cardIndex
+        look: look
+        links: links
+        edits: edits
+        glide: glide
+        keysTo: graph
+    }
+    Studio.WireDrag {
+        id: wireDrag
+        manager: graph.manager
+        cards: cardIndex
+        camera: camera
+        edits: edits
+    }
+    Studio.GraphCommands {
+        id: commands
+        manager: graph.manager
+        cards: cardIndex
+        camera: camera
+        scope: scope
+        selection: selection
+        glide: glide
+        look: look
+    }
+
+    Connections {
+        target: graph.manager.nodes
+        function onCountChanged() {
+            chips.refreshSoon()
+            if (!graph.populated && graph.manager.nodes.count > 0) firstLayout.restart()
+            if (graph.manager.nodes.count === 0) graph.populated = false
+        }
+    }
+    // Once the first cards exist, frame them: from the top-left at 1:1 when they fit.
+    Timer {
+        id: firstLayout
+        interval: 50
+        onTriggered: {
+            graph.manager.layout.arrange()
+            chips.refresh()
+            graph.frameAsPlaced()
+            graph.populated = true
+        }
+    }
+    Component.onCompleted: if (graph.manager.nodes.count > 0) firstLayout.start()
+    // Cards out of view are built once in it, at heights of their own (their
+    // values load asynchronously), and the arrangement may glide them: framed
+    // again until the box holds still, as long as the camera is where it was put.
+    function frameAsPlaced() {
+        graph.placeCamera()
+        settleFrame.left = 20
+        settleFrame.still = 0
+        settleFrame.restart()
+    }
+    function stillPlaced() {
+        const p = graph.placed
+        return !!p && !camera.glideEase.running && !camera.zoomEase.running && p.x === camera.viewX && p.y === camera.viewY && p.zoom === camera.zoom
+    }
+    Timer {
+        id: settleFrame
+        property int left: 0
+        property int still: 0
+        property rect box
+        interval: 100
+        repeat: true
+        onTriggered: {
+            if (--settleFrame.left <= 0 || !graph.visible || !graph.stillPlaced()) { settleFrame.stop(); return }
+            if (glide.running) return
+            const box = cardIndex.contentBox()
+            const last = settleFrame.box
+            if (box.x === last.x && box.y === last.y && box.width === last.width && box.height === last.height) { if (++settleFrame.still >= 2) settleFrame.stop(); return }
+            settleFrame.still = 0
+            settleFrame.box = box
+            graph.placeCamera()
+        }
+    }
+    function placeCamera() {
+        let box = cardIndex.contentBox()
+        if (box.width > graph.width - 40 || box.height > camera.clearHeight - 44) camera.fitAll(false)
+        else camera.glide(box.x - 20, box.y - camera.clearTop - 22, 1, false)
+        graph.placed = { x: camera.viewX, y: camera.viewY, zoom: camera.zoom }
+    }
+    // Where placeCamera left the camera. While it is still there nobody has
+    // looked around, so the graph, grown while hidden (cards are placed when
+    // the first media comes in, usually before the canvas is ever opened), is
+    // framed again as it is now each time it is shown.
+    property var placed: null
+
+    // A graph nobody arranged keeps itself arranged while shown: at once as
+    // it comes up, and gliding after each edit to its wiring; not under a
+    // band being drawn, whose cards would move under it.
+    onVisibleChanged: {
+        if (!graph.visible) return
+        graph.manager.layout.arrange()
+        if (graph.populated && graph.stillPlaced()) graph.frameAsPlaced()
+    }
+    function arrangeGliding() { if (graph.visible && !input.banding) glide.run(() => graph.manager.layout.arrange()) }
+    Connections {
+        target: graph.manager.layout
+        function onArrangementStale() { Qt.callLater(graph.arrangeGliding) }
+    }
+
+    Studio.MenuLoader {
+        id: nodeMenu
+        // Named through the view: inside the menu, `selection` would be its own.
+        sourceComponent: Studio.NodeGraphMenu {
+            manager: graph.manager
+            selection: graph.selection
+            shows: graph.shows
+            chips: graph.chips
+            commands: graph.commands
+            scope: graph.scope
+            camera: graph.camera
+            actions: editActions
+            onSavePresetRequested: savePresetDialog.load().askNodes()
+        }
+    }
+    Studio.DialogLoader {
+        id: savePresetDialog
+        host: graph
+        sourceComponent: Studio.SavePresetDialog {
+            objectName: "graphSavePresetDialog"
+            manager: graph.manager
+        }
+    }
+    Studio.MenuLoader {
+        id: wireMenu
+        sourceComponent: Studio.WireMenu {
+            edits: graph.edits
+            selection: graph.selection
+        }
+    }
+
+    // Here Del means the cards clicked, not the element behind them.
+    Studio.EditActions {
+        id: editActions
+        manager: graph.manager
+        viewActive: graph.active
+        window: graph.Window.window
+        deletesElementBehindSelection: false
+        yieldsDuplicateAndDelete: graph.editSuppressed
+        onPasteRequested: {
+            let at = camera.worldFromView(graph.width / 2 - look.cardWidth / 2, graph.height / 3)
+            graph.manager.clipboard.pasteAt(at.x, at.y)
+        }
+        onDuplicated: copy => graph.revealPlaced(copy)
+    }
+
+    Studio.GraphShortcuts {
+        manager: graph.manager
+        cards: cardIndex
+        camera: camera
+        selection: selection
+        links: links
+        edits: edits
+        commands: commands
+        shows: shows
+        find: find
+        live: graph.active
+    }
+
+    // A rung of the window's Escape: a wire in hand is dropped, then the
+    // find is cleared, then the selection, then the group entered is left.
+    readonly property bool gestureActive: wireDrag.active
+    readonly property bool canUnwind: graph.active && (wireDrag.active || find.text !== "" || selection.picked || scope.group !== null)
+    function unwind() {
+        if (wireDrag.active) wireDrag.cancel()
+        else if (find.text !== "") find.clear()
+        else if (selection.picked) selection.clear()
+        else scope.leave()
+    }
+
+    // Space held down turns a left drag into a pan; while the canvas has the
+    // focus it is that, not the window's play key. The arrows walk from card
+    // to card, and the menu key opens the selected one's menu.
+    property bool spaceHeld: false
+    // What a key does while the canvas has the focus, or null when it is not the canvas's.
+    function keyAction(event) {
+        if (!graph.active || Studio.ModifierWatcher.editingText) return null
+        if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier)
+            return () => { if (!event.isAutoRepeat) graph.spaceHeld = true }
+        if (Studio.Keymap.matches(event, "menu")) {
+            let slot = cardIndex.cardOf(graph.manager.selectedNode)
+            return () => slot ? nodeMenu.load().openFor(slot.sourceItem) : nodeMenu.load().openAt(null)
+        }
+        if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return null
+        let way = ({ [Qt.Key_Left]: [-1, 0], [Qt.Key_Right]: [1, 0], [Qt.Key_Up]: [0, -1], [Qt.Key_Down]: [0, 1] })[event.key]
+        return way ? () => commands.walk(way[0], way[1]) : null
+    }
+    readonly property bool showsFocus: graph.activeFocus && Studio.ModifierWatcher.keyboardNavigating
+    Accessible.role: Accessible.Pane
+    Accessible.name: i18n("Node canvas")
+    Accessible.description: graph.manager.selectedNode ? i18n("%1 selected", graph.manager.selectedNode.name ?? "") : ""
+    Keys.onShortcutOverride: (event) => event.accepted = graph.keyAction(event) !== null
+    Keys.onPressed: (event) => {
+        let action = graph.keyAction(event)
+        if (!action) return
+        action()
+        event.accepted = true
+    }
+    Keys.onReleased: (event) => {
+        if (event.key === Qt.Key_Space && !event.isAutoRepeat) { graph.spaceHeld = false; event.accepted = true }
+    }
+
+    // ---- the canvas, bottom to top: dots, frames, wires, chips, cards, chrome
+    Rectangle {
+        anchors.fill: parent
+        color: look.canvasColor
+    }
+
+    Studio.GraphDots {
+        anchors.fill: parent
+        zoom: camera.zoom
+        gridStep: look.gridStep
+        viewX: camera.viewX
+        viewY: camera.viewY
+        color: look.dotColor
+    }
+
+    Kirigami.PlaceholderMessage {
+        anchors.centerIn: parent
+        width: parent.width - Kirigami.Units.largeSpacing * 4
+        visible: graph.manager.nodes.count === 0
+        icon.name: "distribute-graph-directed"
+        text: i18n("No nodes")
+        helpfulAction: Kirigami.Action {
+            icon.name: "list-add"
+            text: i18n("Add node")
+            onTriggered: edits.requestNodeFor({ node: null, x: camera.viewX + camera.viewWidth / 2 - look.cardWidth / 2,
+                                                y: camera.viewY + camera.viewHeight / 2 })
+        }
+    }
+
+    Studio.GraphInput {
+        id: input
+        anchors.fill: parent
+        manager: graph.manager
+        cards: cardIndex
+        camera: camera
+        selection: selection
+        links: links
+        edits: edits
+        wireDrag: wireDrag
+        keysTo: graph
+        spaceHeld: graph.spaceHeld
+        onBandingChanged: if (!input.banding) Qt.callLater(graph.arrangeGliding)
+        onWireMenuRequested: (wire, at) => wireMenu.load().openFor(wire, at)
+        onCanvasMenuRequested: (at) => nodeMenu.load().openAt(at)
+    }
+
+    // The canvas's own coordinates, drawn at the view's zoom.
+    Item {
+        id: world
+        x: -camera.viewX * camera.zoom
+        y: -camera.viewY * camera.zoom
+        transformOrigin: Item.TopLeft
+        scale: camera.zoom
+
+        Studio.NodeDropArea {
+            x: camera.viewX
+            y: camera.viewY
+            width: camera.viewWidth
+            height: camera.viewHeight
+            manager: graph.manager
+            useDropCoordinates: true
+            keysTo: graph
+            // A .srt or a .cube becomes its effect, onto the card it is let go on or by itself.
+            takesEffectFiles: true
+            // The card's header lands where the chip was let go, and is the
+            // selection; the rest of a drop of several cascade down from it.
+            // A drawing made by the drop brings its parts along.
+            onNodeReady: (node, x, y, index, made) => {
+                let at = Qt.point(camera.viewX + x + index * 30, camera.viewY + y + index * 30)
+                if (made) graph.manager.layout.placeWithInputs(node, at.x - look.cardWidth / 2, at.y - look.headerMiddle)
+                else graph.manager.layout.placeNode(node, at.x - look.cardWidth / 2, at.y - look.headerMiddle)
+                // Let go on a card, an effect goes onto what it shows, as on a clip or in the preview;
+                // on a wire, it goes into it. The chip rides a little above the pointer.
+                let point = Qt.point(at.x, at.y + 12 / camera.zoom)
+                let card = made && index === 0 ? cardIndex.cardAt(point.x, point.y) : null
+                let onto = card ? card.sourceItem : null
+                if (onto && onto !== node && node.target === null
+                        && Studio.GraphTypes.accepts(graph.manager, onto, "", node, "target")) {
+                    graph.manager.placeOrAppend(node, onto)
+                    // Beside what it reads, not over its card.
+                    graph.manager.layout.placeAfter(node, onto)
+                } else {
+                    let wire = edits.insertableWire(node, point)
+                    if (wire) edits.insertIntoWire(node, wire)
+                }
+                graph.manager.selectedNode = node
+                // A graph that arranges itself puts the card in its place, not
+                // under the pointer, maybe out of view: the view follows it.
+                if (index === 0) graph.revealPlaced(node)
+            }
+        }
+
+        Repeater {
+            model: graph.manager.frames
+            // Inside a delegate its own properties come before the view's ids: hence `graph.`.
+            delegate: Studio.GraphFrame {
+                manager: graph.manager
+                cards: cardIndex
+                selection: graph.selection
+                camera: graph.camera
+                commands: graph.commands
+                look: graph.look
+                keysTo: graph
+                gliding: graph.gliding
+            }
+        }
+    }
+
+    // The wires and the chips riding them, in canvas units like the cards.
+    Item {
+        x: world.x
+        y: world.y
+        transformOrigin: Item.TopLeft
+        scale: camera.zoom
+
+        Studio.NodeGraphLinks {
+            id: links
+            manager: graph.manager
+            cards: cardIndex
+            camera: camera
+            chips: chips
+            scope: scope
+            held: wireDrag.active
+            heldFrom: wireDrag.outEnd
+            heldTo: wireDrag.inEnd
+            heldFlow: wireDrag.flow
+            heldDashed: wireDrag.linksProperty
+            detached: wireDrag.detached
+        }
+
+        // Over the wires and under the cards: a card in front hides a chip.
+        Repeater {
+            model: links.chipRows
+            delegate: Studio.WireChip {
+                manager: graph.manager
+                chips: graph.chips
+                camera: graph.camera
+                look: graph.look
+                keysTo: graph
+            }
+        }
+    }
+
+    Item {
+        id: cardLayer
+        x: world.x
+        y: world.y
+        transformOrigin: Item.TopLeft
+        scale: camera.zoom
+
+        Repeater {
+            model: graph.manager.nodes
+            delegate: Studio.GraphSlot {
+                id: slot
+                manager: graph.manager
+                cards: cardIndex
+                camera: graph.camera
+                selection: graph.selection
+                chips: graph.chips
+                scope: graph.scope
+                find: graph.find
+                wireDrag: graph.wireDrag
+                shows: graph.shows
+                look: graph.look
+                edits: graph.edits
+                shown: graph.visible
+                populated: graph.populated
+                gliding: graph.gliding
+                showsFocus: graph.showsFocus
+                onMenuRequested: nodeMenu.load().openFor(slot.sourceItem)
+                onLeaving: ghosts.leave(slot)
+                // A card whose problem comes or goes, as when a source's sound is found.
+                onProblemChanged: problemWatch.recount()
+            }
+        }
+
+        Studio.GraphGhosts {
+            id: ghosts
+            manager: graph.manager
+            look: look
+            populated: graph.populated
+        }
+    }
+
+    // Why the socket under a wire in hand will not take it, beside the pointer.
+    Rectangle {
+        objectName: "wireRefusal"
+        visible: wireDrag.refusal !== ""
+        x: (wireDrag.end.x - camera.viewX) * camera.zoom + 16
+        y: (wireDrag.end.y - camera.viewY) * camera.zoom + 12
+        width: refusalText.implicitWidth + 14
+        height: refusalText.implicitHeight + 8
+        radius: 5
+        color: Kirigami.Theme.negativeTextColor
+        z: 95
+        Studio.GraphLabel {
+            id: refusalText
+            anchors.centerIn: parent
+            text: wireDrag.refusal
+            color: "white"
+            font: Kirigami.Theme.smallFont
+        }
+    }
+
+    // A band being drawn to select.
+    Rectangle {
+        visible: input.banding
+        x: Math.min(input.bandFrom.x, input.bandTo.x)
+        y: Math.min(input.bandFrom.y, input.bandTo.y)
+        width: Math.abs(input.bandTo.x - input.bandFrom.x)
+        height: Math.abs(input.bandTo.y - input.bandFrom.y)
+        color: Qt.alpha(Kirigami.Theme.highlightColor, 0.12)
+        border.color: Kirigami.Theme.highlightColor
+        border.width: 1
+        radius: 2
+    }
+
+    Studio.GraphFind {
+        id: find
+        manager: graph.manager
+        cards: cardIndex
+        scope: scope
+        chips: chips
+        camera: camera
+        keysTo: graph
+        x: 12
+        y: 12
+        visible: graph.manager.nodes.count > 0
+    }
+
+    Studio.GraphTrail {
+        objectName: "graphTrail"
+        manager: graph.manager
+        scope: scope
+        x: find.x + find.width + 8
+        y: 12
+    }
+
+    // Where the floating chips along the top end, for overlays that go under them.
+    readonly property real chipRowBottom: graphToolbar.visible ? graphToolbar.y + graphToolbar.height : 0
+
+    Studio.GraphToolbar {
+        id: graphToolbar
+        objectName: "graphToolbar"
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 12
+        manager: graph.manager
+        shows: shows
+        camera: camera
+        commands: commands
+        visible: graph.manager.nodes.count > 0
+    }
+
+    // What floats over the cards once there are any. The legend and the minimap step aside on
+    // a canvas too small to show cards between them and the chrome along the top, as in a small window.
+    readonly property bool chromeShown: graph.manager.nodes.count > 0
+    readonly property bool legendShown: graph.chromeShown && graph.height >= 260
+    readonly property bool minimapShown: graph.chromeShown && graph.height >= 400 && graph.width >= legend.implicitWidth + minimap.width + 64
+    Studio.GraphLegend {
+        id: legend
+        objectName: "graphLegend"
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        anchors.margins: 12
+        visible: graph.legendShown
+        onEmphasisChanged: { links.emphasis = emphasis; links.requestPaint() }
+    }
+
+    Studio.GraphMinimap {
+        id: minimap
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        objectName: "graphMinimap"
+        anchors.margins: 14
+        manager: graph.manager
+        cards: cardIndex
+        camera: camera
+        visible: graph.minimapShown
+    }
+}

@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Stream
+ * @description Sends its target live to a streaming service.
+ * @keywords live broadcast rtmp twitch youtube
+ * @typedef {ExportSink} Stream
+ * @category Multimedia
+ * @icon network-connect
+ * @weight 6
+ * @pinned
+ * @param {widget} status - Live
+ * @param {widget} serviceChoice - Service
+ * @param {widget} key - Stream key
+ * @param {widget} encoder - Encoder
+ * @param {widget} rate - Bit rate · GOP
+ * @param {widget} format - FPS · Audio
+ * @param {widget} scaling - Output size
+ * @internal {string} service - Service
+ * @internal {string} server - Server
+ * @internal {number} bitrate - Bit rate
+ * @internal {number} keyframeInterval - Keyframe interval
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.ExportSink {
+    id: root
+
+    liveMode: true
+    activity: "stream"
+    videoCodec: "h264"
+    fps: 60
+    audioCodec: "aac"
+    audioBitrate: 160
+    bitrate: 6000
+    keyframeInterval: 2
+
+    // A key of ExportFormats.services, and for a self-hosted one its address.
+    property string service: "owncast"
+    property string server: ""
+    // Read from the keyring for this service and server; never saved with the document.
+    property string streamKey: ""
+    property alias live: root.running
+
+    // For the node's subtitle: where it goes.
+    readonly property string summary: Studio.ExportFormats.services.find(s => s.key === root.service)?.label ?? ""
+
+    readonly property string destination: Studio.StreamKeys.streamUrl(root.service, root.server, root.streamKey)
+    // RTMP carries FLV; SRT carries MPEG-TS.
+    fileFormat: root.destination.startsWith("srt://") ? "mpegts" : "flv"
+
+    function destinationProblem() {
+        if (Studio.StreamKeys.ingestUrl(root.service, root.server) === "")
+            return "No server is set. Enter the address of the server this stream goes to, then go live again."
+        // A dry run is written into a file, which needs no key.
+        if (root.streamKey === "" && Studio.LiveInputs.dryRunFolder === "" && !root.destination.startsWith("srt://") && !root.destination.startsWith("/"))
+            return "No stream key is set. Paste the key your service gave you, then go live again."
+        return ""
+    }
+    function resolveDestination() { return root.destination }
+
+    // The key for the service and server now chosen, whenever they change.
+    function refreshKey() {
+        root.streamKey = ""
+        Studio.StreamKeys.lookup(root.service, root.server)
+    }
+    onServiceChanged: refreshKey()
+    onServerChanged: refreshKey()
+    Component.onCompleted: refreshKey()
+    Connections {
+        target: Studio.StreamKeys
+        function onKeyFound(service, server, key) {
+            if (service === root.service && server === root.server) root.streamKey = key
+        }
+    }
+
+    // How the stream is doing, read once a second off the encoder.
+    readonly property real sentBitRate: root.helper.measuredBitRate
+    readonly property real sentFrameRate: root.helper.measuredFrameRate
+    readonly property var bitRateHistory: root.helper.bitRateHistory
+    // Share of frames that never left, since going live.
+    readonly property real lossPercent: {
+        const dropped = root.helper.framesDropped, total = dropped + root.helper.framesEncoded
+        return total > 0 ? dropped / total * 100 : 0
+    }
+    // Frames dropped over the last ten seconds, sampled once a second.
+    property var recentDrops: []
+    Connections {
+        target: root.helper
+        function onStatsChanged() {
+            root.recentDrops = [...root.recentDrops, root.helper.framesDropped].slice(-11)
+        }
+        function onRecordingChanged() { if (root.helper.recording) root.recentDrops = [] }
+    }
+    // Written into a file on this machine rather than sent to a server: a
+    // harness's dry run, or a file given as the server.
+    readonly property bool dryRun: root.helper.recording
+        && (!root.helper.exportPath.includes("://") || root.helper.exportPath.startsWith("file:"))
+    // "offline", "reconnecting", "dryRun", "unstable" or "healthy": not
+    // sending; trying a dropped connection again; writing a file, as fast as
+    // it goes, which says nothing of a connection; losing frames, falling
+    // behind or well under the bit rate asked for; or none of those.
+    readonly property string health: {
+        if (root.running && root.helper.reconnectAttempt > 0) return "reconnecting"
+        if (!root.running || !root.helper.connected) return "offline"
+        if (root.dryRun) return "dryRun"
+        const drops = root.recentDrops.length > 1 ? root.recentDrops[root.recentDrops.length - 1] - root.recentDrops[0] : 0
+        const behind = root.helper.backlogBytes > root.bitrate * 1000 / 8
+        const starved = root.elapsed > 5000 && root.sentBitRate < root.bitrate * 1000 * 0.6
+        return drops > root.fps * (root.recentDrops.length - 1) * 0.01 || behind || starved ? "unstable" : "healthy"
+    }
+}

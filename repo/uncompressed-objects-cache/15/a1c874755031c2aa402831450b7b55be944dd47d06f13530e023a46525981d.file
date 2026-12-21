@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
+
+// Where a platform's own interface will sit over a vertical video - the
+// profile row at the top, the caption and buttons along the bottom and the
+// side - shaded on the page, with its name beside it.
+Item {
+    id: overlay
+
+    // The page on screen.
+    property rect page
+    // The Safe Area node reading the page, or null.
+    property var node: null
+    property bool shown: true
+
+    readonly property string platform: overlay.node ? overlay.node.platform : ""
+    readonly property var zones: overlay.node ? overlay.node.zones : []
+
+    readonly property color tone: Kirigami.Theme.negativeTextColor
+
+    anchors.fill: parent
+    opacity: shown && zones.length > 0 ? 1 : 0
+    visible: opacity > 0
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+
+    Repeater {
+        model: overlay.zones
+        delegate: Item {
+            id: zone
+            required property var modelData
+            readonly property bool across: modelData.edge === "top" || modelData.edge === "bottom"
+            readonly property real at: modelData.edge === "bottom" ? Math.round(height) - 0.5
+                                     : modelData.edge === "right" ? Math.round(width) - 0.5 : 0.5
+            x: Math.round(overlay.page.x + overlay.page.width * modelData.x)
+            y: Math.round(overlay.page.y + overlay.page.height * modelData.y)
+            width: Math.round(overlay.page.width * modelData.w)
+            height: Math.round(overlay.page.height * modelData.h)
+
+            Rectangle {
+                anchors.fill: parent
+                color: Qt.alpha(overlay.tone, 0.10)
+            }
+
+            Shape {
+                anchors.fill: parent
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    strokeColor: Qt.alpha(overlay.tone, 0.7)
+                    strokeWidth: 1
+                    strokeStyle: ShapePath.DashLine
+                    dashPattern: [3, 3]
+                    fillColor: "transparent"
+                    startX: zone.across ? 0 : zone.at
+                    startY: zone.across ? zone.at : 0
+                    PathLine { x: zone.across ? zone.width : zone.at; y: zone.across ? zone.at : zone.height }
+                }
+            }
+        }
+    }
+
+    // Beside the page when there is room, tucked inside its corner when not.
+    Column {
+        readonly property bool outside: overlay.page.x + overlay.page.width + 10 + width <= overlay.width - 8
+        x: outside ? overlay.page.x + overlay.page.width + 10 : overlay.page.x + overlay.page.width - width - 8
+        y: overlay.page.y + (outside ? 6 : overlay.page.height * 0.11 + 6)
+        width: Math.max(zoneLabel.implicitWidth, platformLabel.implicitWidth)
+        spacing: 0
+
+        Label {
+            id: zoneLabel
+            text: i18nc("@info the part of a video a platform covers", "Safe zone")
+            color: overlay.tone
+            opacity: 0.85
+            font: Kirigami.Theme.smallFont
+        }
+        Label {
+            id: platformLabel
+            text: overlay.platform
+            color: Kirigami.Theme.disabledTextColor
+            font: Kirigami.Theme.smallFont
+        }
+    }
+}

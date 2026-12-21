@@ -1,0 +1,88 @@
+/**
+ * @edit Rotate
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// A Rotate on the picture: the origin it turns about, and a lever from it
+// along the turned picture's x axis that sets the angle. Ctrl turns in steps.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var rotateNode: editTarget
+    readonly property var picture: rotateNode ? rotateNode.target : null
+    readonly property real rotationStep: 15
+    // How far out the lever reaches, in screen pixels.
+    readonly property real leverLength: 64
+
+    // The origin in the Rotate's own frame, which the turn leaves where it is.
+    readonly property point origin: picture ? Qt.point(picture.x + rotateNode.originX, picture.y + rotateNode.originY) : Qt.point(0, 0)
+    readonly property point originScreen: picture ? editToScreen(origin.x, origin.y) : Qt.point(0, 0)
+    readonly property point leverScreen: {
+        if (!picture) return Qt.point(0, 0)
+        let a = rotateNode.angle * Math.PI / 180
+        let p = editToScreen(origin.x + 100 * Math.cos(a), origin.y + 100 * Math.sin(a))
+        let d = Math.max(1e-9, Math.hypot(p.x - originScreen.x, p.y - originScreen.y))
+        return Qt.point(originScreen.x + (p.x - originScreen.x) / d * leverLength, originScreen.y + (p.y - originScreen.y) / d * leverLength)
+    }
+
+    function originAt(sx, sy) {
+        let p = editToLocal(sx, sy)
+        return Qt.point(p.x - picture.x, p.y - picture.y)
+    }
+
+    // The angle the pointer asks for, kept within half a turn of the current one so the lever never jumps.
+    function angleAt(sx, sy, mods) {
+        let p = editToLocal(sx, sy)
+        let a = Math.atan2(p.y - origin.y, p.x - origin.x) * 180 / Math.PI
+        if (Studio.DragConstraints.hasCtrl(mods)) a = Math.round(a / rotationStep) * rotationStep
+        return a + 360 * Math.round((rotateNode.angle - a) / 360)
+    }
+
+    Studio.OverlayShape {
+        visible: tool.picture !== null
+        z: 4
+        ShapePath {
+            strokeColor: palette.highlight
+            strokeWidth: 1.5
+            fillColor: "transparent"
+            startX: tool.originScreen.x
+            startY: tool.originScreen.y
+            PathLine { x: tool.leverScreen.x; y: tool.leverScreen.y }
+        }
+    }
+
+    DragHandle {
+        tool: tool
+        visible: tool.picture !== null
+        pos: tool.leverScreen
+        editText: i18n("Rotate")
+        dragged: (p, mods) => tool.setProp(tool.rotateNode, "angle", tool.angleAt(p.x, p.y, mods))
+
+        HoverHandler { cursorShape: Qt.CrossCursor }
+        Rectangle { anchors.centerIn: parent; width: 12; height: 12; radius: width / 2; color: palette.highlight; border.color: palette.base; border.width: 2 }
+    }
+
+    DragHandle {
+        tool: tool
+        visible: tool.picture !== null
+        pos: tool.originScreen
+        editText: i18n("Move Rotation Origin")
+        dragged: p => {
+            let o = tool.originAt(p.x, p.y)
+            tool.setProp(tool.rotateNode, "originX", o.x)
+            tool.setProp(tool.rotateNode, "originY", o.y)
+        }
+
+        HoverHandler { cursorShape: Qt.SizeAllCursor }
+        Rectangle { anchors.centerIn: parent; width: 18; height: 18; radius: width / 2; color: "transparent"; border.color: palette.highlight; border.width: 2 }
+        Rectangle { anchors.centerIn: parent; width: 26; height: 1.5; color: palette.highlight }
+        Rectangle { anchors.centerIn: parent; width: 1.5; height: 26; color: palette.highlight }
+    }
+}

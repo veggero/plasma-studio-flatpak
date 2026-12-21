@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// What a card shows: its node's `shows` note, saved with the document - folded,
+// its values, its still - and whether it is bypassed.
+QtObject {
+    id: shows
+
+    required property Studio.NodeManager manager
+    // Stills on the cards at all, as the toolbar sets.
+    property bool previews: true
+    // The node ids whose cards feed no page, export or scope, nor the node on show.
+    readonly property var unseenIds: shows.manager.unseen
+
+    // `word` on or off in `node`'s note, as one edit.
+    function setShows(node, word, on) {
+        shows.manager.setNodeProperty(node, "shows", shows.manager.editorNotes(node).showsWith(word, on))
+    }
+    function isCollapsed(node) { return !!node && shows.manager.editorNotes(node).collapsed }
+    function setCollapsed(node, on) { shows.setShows(node, "collapsed", on) }
+    function showsValues(node) { return !!node && shows.manager.editorNotes(node).valuesShown }
+    function setShowsValues(node, on) { shows.setShows(node, "values", on) }
+    function setPreview(node, on) { shows.setShows(node, on ? "preview" : "nopreview", true) }
+    // A still where it tells something, as GraphTypes.showsStill says.
+    function wantsPreview(node) {
+        if (!shows.previews || !node) return false
+        return Studio.GraphTypes.showsStill(shows.manager, node, shows.manager.editorNotes(node).preview, node.width > 0 || node.height > 0)
+    }
+    // Bypass on or off for `node`, or for the whole selection it is part of, as one step.
+    function setBypassed(node, on) {
+        const nodes = (shows.manager.isSelected(node) ? shows.manager.selectedNodes : [node]).filter(n => n && n.bypassable === true)
+        shows.manager.setNodesProperty(nodes, "bypassed", on, on ? i18n("Bypass") : i18n("Turn Back On"))
+    }
+    // The key's toggle: bypasses the selection unless all of it already is.
+    function toggleBypass() {
+        let nodes = shows.manager.selectedNodes.filter(n => n && n.bypassable === true)
+        if (nodes.length) shows.setBypassed(nodes[0], nodes.some(n => n.bypassed !== true))
+    }
+}

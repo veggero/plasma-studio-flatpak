@@ -1,0 +1,33 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Microphone
+ * @description Live sound from a microphone, another input or the desktop.
+ * @keywords mic voiceover record input live desktop audio system sound loopback
+ * @typedef {LiveInput} AudioCapture
+ * @category Multimedia
+ * @icon audio-input-microphone
+ * @weight 73
+ * @group Capture
+ * @param {combobox<@availableDevices>} device - Device
+ * @param {widget} inputLevel - Input
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.LiveInput {
+    id: root
+
+    property string device: ""
+
+    function availableDevices() {
+        return capture.captureChoices()
+    }
+
+    audioPart: Studio.MiniAudioNode {
+        id: capture
+        effectName: root.active ? "capture" : "audiomixer"
+        uri: root.device
+    }
+}

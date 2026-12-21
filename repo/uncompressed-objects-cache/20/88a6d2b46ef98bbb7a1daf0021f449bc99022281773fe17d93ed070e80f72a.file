@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.components
+import Studio as Studio
+import StudioEditor as Studio
+
+// What the socket colours mean. Pointing at one steps every other kind of
+// wire back, so its own stand out.
+FloatingToolBar {
+    id: root
+
+    // The flow pointed at, or "".
+    property string emphasis: ""
+
+    z: 90
+    padding: 3
+
+    contentItem: RowLayout {
+        spacing: 12
+
+        Repeater {
+            model: Studio.NodeStyle.flows
+            delegate: RowLayout {
+                id: entry
+                required property var modelData
+                required property int index
+                spacing: 5
+                opacity: root.emphasis === "" || root.emphasis === entry.modelData.key ? 1 : 0.45
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+                Rectangle {
+                    Layout.preferredWidth: 9
+                    Layout.preferredHeight: 9
+                    Layout.leftMargin: entry.index === 0 ? Kirigami.Units.smallSpacing : 0
+                    radius: 4.5
+                    color: Studio.NodeStyle.wireColor(entry.modelData.key)
+                    border.width: 1
+                    border.color: Qt.rgba(0, 0, 0, 0.2)
+                }
+                Controls.Label {
+                    text: entry.modelData.name
+                    font: Kirigami.Theme.smallFont
+                    Layout.rightMargin: entry.index === Studio.NodeStyle.flows.length - 1 ? Kirigami.Units.smallSpacing : 0
+                }
+                HoverHandler {
+                    onHoveredChanged: {
+                        if (hovered) root.emphasis = entry.modelData.key
+                        else if (root.emphasis === entry.modelData.key) root.emphasis = ""
+                    }
+                }
+            }
+        }
+    }
+}

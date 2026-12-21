@@ -1,0 +1,29 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Compressor
+ * @description Evens out the loud and quiet passages of a performance.
+ * @keywords dynamics compression leveler
+ * @typedef {AudioEffect} AudioCompressor
+ * @category Audio Effects
+ * @icon audio-volume-medium
+ * @weight 50
+ * @group Dynamics
+ * @param {dynamics} threshold - Threshold
+ * @internal {slider<1, 20>} ratio
+ * @internal {slider<0.1, 200>} attack
+ * @internal {slider<10, 1000>} release
+ * @param {slider<0, 24>} makeup - Makeup
+ */
+import Studio
+
+AudioEffect {
+    effectName: "compressor"
+
+    property real threshold: -12
+    property real ratio: 4
+    property real attack: 10
+    property real release: 100
+    property real makeup: 0
+}

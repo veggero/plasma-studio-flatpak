@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// One file in the browser's list: a small still, the name, its stars, a dot
+// when the project already uses it, and its length.
+Item {
+    id: row
+
+    required property var panel
+    required property int index
+    required property string name
+    required property string kind
+    required property string duration
+    required property string thumbnail
+    required property bool used
+    // One of several files picked together.
+    property bool picked: false
+    // 1 to 5 stars, 0 for none, -1 for rejected.
+    property int rating: 0
+    // Its colour label and pick flag (see PhotoRatings).
+    property string label: ""
+    property bool flagged: false
+    // Why the file gives nothing to show or hear, once read; "" for one that opens.
+    property string readError: ""
+
+    readonly property bool selected: row.picked || row.panel.currentIndex === row.index
+
+    implicitHeight: 30
+
+    Studio.ListHighlight {
+        id: plate
+        tinted: true
+        selected: row.selected
+        hovered: area.containsMouse
+        focused: row.panel.currentIndex === row.index && row.panel.showsFocus
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: plate.contentInset
+        anchors.rightMargin: plate.contentInset
+        spacing: 6
+
+        Studio.MediaThumb {
+            visible: row.kind !== "audio" || row.readError !== ""
+            Layout.preferredWidth: 28
+            Layout.preferredHeight: 18
+            radius: 2
+            source: row.thumbnail
+            readonly property var fileTurn: row.panel.turnOf(row.index)
+            turn: fileTurn.turn
+            mirror: fileTurn.mirror
+            unreadable: row.readError !== ""
+            kind: row.kind
+        }
+        Kirigami.Icon {
+            visible: row.kind === "audio" && row.readError === ""
+            source: "audio-x-generic"
+            Layout.preferredWidth: 16
+            Layout.preferredHeight: 16
+            Layout.leftMargin: 6
+            Layout.rightMargin: 6
+            color: Kirigami.Theme.disabledTextColor
+            isMask: true
+        }
+        Label {
+            objectName: "fileName"
+            text: row.name
+            elide: Text.ElideRight
+            color: row.rating < 0 ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.textColor
+            Layout.fillWidth: true
+        }
+        Studio.FileMarks {
+            label: row.label
+            flagged: row.flagged
+        }
+        Studio.RatingStars {
+            visible: row.rating !== 0
+            rating: row.rating
+            size: 10
+        }
+        Rectangle {
+            visible: row.used
+            Layout.preferredWidth: 7
+            Layout.preferredHeight: 7
+            radius: 3.5
+            color: Kirigami.Theme.positiveTextColor
+        }
+        Label {
+            text: row.readError !== "" ? i18nc("@info a file the list cannot read", "Cannot read") : row.duration
+            font.family: Studio.SettingStyle.monoFamily
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+            color: Kirigami.Theme.disabledTextColor
+        }
+    }
+
+    Studio.FileDragArea {
+        id: area
+        anchors.fill: parent
+        panel: row.panel
+        index: row.index
+        delegateItem: row
+        title: row.name
+        detail: row.duration
+        thumbnail: row.thumbnail
+        kind: row.kind
+        picked: row.picked
+        carried: row.picked ? row.panel.pickedCount : 1
+        ToolTip.text: row.readError
+        ToolTip.visible: containsMouse && !drag.active && row.readError !== ""
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+}

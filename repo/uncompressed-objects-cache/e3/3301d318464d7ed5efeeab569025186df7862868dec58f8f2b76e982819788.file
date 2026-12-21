@@ -1,0 +1,108 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// The flat a 3D scene is read against: lines across a circle of it, with the
+// two through the origin coloured by their axis. Drawn over the picture, not into it.
+Item {
+    id: grid
+
+    required property var tool
+
+    anchors.fill: parent
+    z: 9
+
+    // The ground, or the flat facing an elevation view that leaves the ground edge-on.
+    readonly property var plane: {
+        let facing = tool.viewDirection
+        if (facing === "front" || facing === "back")
+            return { u: Qt.vector3d(1, 0, 0), v: Qt.vector3d(0, 1, 0), uTint: "#e05a5a", vTint: "#54c66a" }
+        if (facing === "left" || facing === "right")
+            return { u: Qt.vector3d(0, 0, 1), v: Qt.vector3d(0, 1, 0), uTint: "#4d8ce8", vTint: "#54c66a" }
+        return { u: Qt.vector3d(1, 0, 0), v: Qt.vector3d(0, 0, 1), uTint: "#e05a5a", vTint: "#4d8ce8" }
+    }
+
+    // Light lines over a dark backdrop and dark ones over a light one: the
+    // grid lies on the scene's picture, whatever the application's colours.
+    readonly property color ink: {
+        let cam = tool.cameraNode
+        let back = cam ? (cam.world ? cam.world.color : cam.background) : "transparent"
+        if (!back || back.a === 0) return palette.text
+        return 0.299 * back.r + 0.587 * back.g + 0.114 * back.b < 0.5 ? "white" : "black"
+    }
+
+    readonly property real step: tool.gridStep
+    readonly property real radius: step * 24
+
+    // Where the view looks at the flat, rounded onto the pattern so the lines stay put in the scene.
+    readonly property vector3d origin: {
+        let cam = tool.cameraNode
+        if (tool.framingNow.length < 0 || !cam) return Qt.vector3d(0, 0, 0)
+        let at = Qt.vector3d(cam.centreX, cam.centreY, cam.centreZ)
+        return plane.u.times(rounded(at.dotProduct(plane.u))).plus(plane.v.times(rounded(at.dotProduct(plane.v))))
+    }
+
+    function rounded(v) { return Math.round(v / step) * step }
+    function point(a, b) { return origin.plus(plane.u.times(a)).plus(plane.v.times(b)) }
+
+    function segment(a1, b1, a2, b2) {
+        let s = tool.segmentOnScreen(point(a1, b1), point(a2, b2))
+        return s ? "M " + s[0].x + " " + s[0].y + " L " + s[1].x + " " + s[1].y + " " : ""
+    }
+
+    // Each line stops where it leaves the circle, so the grid runs out rather than ends.
+    readonly property string linesPath: {
+        if (tool.framingNow.length < 0) return ""
+        let out = ""
+        let n = Math.floor(radius / step)
+        for (let i = -n; i <= n; ++i) {
+            if (i === 0) continue
+            let d = i * step
+            let half = Math.sqrt(Math.max(0, radius * radius - d * d))
+            if (half < step / 4) continue
+            out += segment(-half, d, half, d) + segment(d, -half, d, half)
+        }
+        return out
+    }
+
+    function axisPath(along) {
+        if (tool.framingNow.length < 0) return ""
+        let off = -(along ? origin.dotProduct(plane.v) : origin.dotProduct(plane.u))
+        if (Math.abs(off) >= radius) return ""
+        let half = Math.sqrt(radius * radius - off * off)
+        let base = -(along ? origin.dotProduct(plane.u) : origin.dotProduct(plane.v))
+        return along ? segment(base - half, off, base + half, off) : segment(off, base - half, off, base + half)
+    }
+
+    // Clipped to the camera's picture: the horizon is outside it.
+    Item {
+        id: framed
+        clip: true
+        x: tool.pictureRect.x
+        y: tool.pictureRect.y
+        width: tool.pictureRect.width
+        height: tool.pictureRect.height
+
+        Item {
+            x: -framed.x
+            y: -framed.y
+            width: grid.width
+            height: grid.height
+
+            Studio.OverlayShape {
+                opacity: 0.14
+                ShapePath { strokeColor: grid.ink; strokeWidth: 1; fillColor: "transparent"; PathSvg { path: grid.linesPath } }
+            }
+
+            Studio.OverlayShape {
+                opacity: 0.5
+                ShapePath { strokeColor: grid.plane.uTint; strokeWidth: 1.5; fillColor: "transparent"; PathSvg { path: grid.axisPath(true) } }
+                ShapePath { strokeColor: grid.plane.vTint; strokeWidth: 1.5; fillColor: "transparent"; PathSvg { path: grid.axisPath(false) } }
+            }
+        }
+    }
+}

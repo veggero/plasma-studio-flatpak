@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Cone
+ * @description A cone standing point up in a 3D scene.
+ * @keywords pyramid primitive
+ * @typedef {Shape3D} Cone3D
+ * @category 3D
+ * @icon draw-triangle
+ * @group Shape
+ * @weight 67
+ */
+import Studio as Studio
+
+Studio.Shape3D {
+    geometry: Studio.RoundGeometry { kind: "Cone" }
+}

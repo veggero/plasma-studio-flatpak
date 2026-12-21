@@ -1,0 +1,25 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Color Range
+ * @description A matte of the pixels near a color in hue, saturation and lightness.
+ * @keywords qualifier hsl key secondary isolate select
+ * @typedef {RangeBase} ColorRange
+ * @category Color Grading
+ * @icon color-picker
+ * @weight 3
+ * @param {color} rangeColor - Color
+ * @param {slider<0,180>} hueRange - Hue range
+ * @param {slider<0,1>} saturationRange - Saturation range
+ * @param {slider<0,1>} lightnessRange - Lightness range
+ * @param {slider<0,1>} softness - Softness
+ * @hide rangeLow
+ * @hide rangeHigh
+ * @hide rangeFeather
+ * @group Mask Ops
+ */
+import QtQuick
+import Studio
+
+RangeBase { rangeMode: 2 }

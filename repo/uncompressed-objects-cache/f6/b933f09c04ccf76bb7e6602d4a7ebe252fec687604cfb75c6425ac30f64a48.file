@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What the selected mask leaves out, tinted red over the picture it is cut
+// from, fading through its feather. `selection` is the chain top the mask is
+// placed through and `editTarget` the mask.
+Studio.EditorTool {
+    id: overlay
+
+    property bool shown: true
+    readonly property var mask: editTarget
+    // The picture the mask is cut from: its content, or the whole group when it has none.
+    readonly property var picture: mask && mask.content ? mask.content : node
+
+    function screenRectOf(x0, y0, x1, y1, through) {
+        let a = through ? editToScreen(x0, y0) : scopedToScreen(x0, y0)
+        let b = through ? editToScreen(x1, y1) : scopedToScreen(x1, y1)
+        return Qt.rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y))
+    }
+    readonly property rect matteRect: mask ? screenRectOf(mask.x, mask.y, mask.x + mask.width, mask.y + mask.height, true) : Qt.rect(0, 0, 0, 0)
+    readonly property rect pictureRect: picture ? screenRectOf(picture.x, picture.y, picture.x + picture.width, picture.y + picture.height, false) : Qt.rect(0, 0, 0, 0)
+
+    opacity: shown && mask ? 1 : 0
+    visible: opacity > 0
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+
+    ShaderEffectSource {
+        id: matte
+        visible: false
+        sourceItem: overlay.mask
+        hideSource: false
+        textureSize: Qt.size(Math.min(4096, Math.max(1, Math.ceil(overlay.matteRect.width))), Math.min(4096, Math.max(1, Math.ceil(overlay.matteRect.height))))
+    }
+
+    ShaderEffect {
+        x: overlay.pictureRect.x
+        y: overlay.pictureRect.y
+        width: overlay.pictureRect.width
+        height: overlay.pictureRect.height
+        property var source: matte
+        property vector4d matteRect: width > 0 && height > 0
+            ? Qt.vector4d((overlay.matteRect.x - x) / width, (overlay.matteRect.y - y) / height, overlay.matteRect.width / width, overlay.matteRect.height / height)
+            : Qt.vector4d(0, 0, 1, 1)
+        // The negative colour at 13%, premultiplied.
+        readonly property color tone: Kirigami.Theme.negativeTextColor
+        property vector4d tint: Qt.vector4d(tone.r * 0.13, tone.g * 0.13, tone.b * 0.13, 0.13)
+        fragmentShader: "qrc:/shaders/maskoutside.frag.qsb"
+    }
+}

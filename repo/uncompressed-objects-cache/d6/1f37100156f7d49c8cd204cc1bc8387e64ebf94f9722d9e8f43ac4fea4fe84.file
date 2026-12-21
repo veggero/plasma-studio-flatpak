@@ -1,0 +1,71 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import Studio as Studio
+import StudioEditor as Studio
+
+// What a right-click in the preview opens: the edit menu, or for the stand-in
+// a missing file draws, a relink menu.
+Item {
+    id: menus
+
+    required property var manager
+    // The timeline's edits while it shows: clips pasted here land at its playhead.
+    property var timeline: null
+    property bool viewActive: true
+    property bool yieldsDuplicateAndDelete: false
+    readonly property alias actions: editActions
+    readonly property alias editMenu: editMenu
+    // The node the missing-media menu was opened on.
+    property var relinkTarget: null
+
+    Studio.EditActions {
+        id: editActions
+        manager: menus.manager
+        viewActive: menus.viewActive
+        window: menus.Window.window
+        yieldsDuplicateAndDelete: menus.yieldsDuplicateAndDelete
+        // What is pasted joins the element being edited, placed in the graph on its own -
+        // on the timeline at its playhead, while it shows; effects copied from the
+        // sidebar go onto the selected elements instead.
+        onPasteRequested: {
+            let picked = menus.manager.selectedNodes
+            if (!menus.manager.clipboard.clipboardHoldsEffects() || !picked.length) {
+                if (menus.timeline && menus.timeline.takesFiles) return menus.timeline.paste(menus.timeline.playheadTime())
+                return menus.manager.clipboard.paste()
+            }
+            menus.manager.journal.beginGesture(i18n("Paste Effects"))
+            for (const node of picked) menus.manager.clipboard.pasteEffectsOnto(node)
+            menus.manager.journal.endGesture()
+        }
+    }
+
+    Studio.MenuLoader {
+        id: editMenu
+        sourceComponent: Studio.EditMenu {
+            actions: editActions
+        }
+    }
+
+    Studio.MenuLoader {
+        id: missingMenu
+        sourceComponent: Menu {
+            objectName: "missingMediaMenu"
+            MenuItem {
+                objectName: "relinkMenuItem"
+                text: i18n("Relink Media…")
+                icon.name: "edit-link"
+                onTriggered: if (menus.relinkTarget) Studio.MediaResolver.requestRelink(String(menus.relinkTarget.source), menus.relinkTarget)
+            }
+        }
+    }
+
+    function openFor(target) {
+        if (target) menus.manager.contextSelect(target)
+        menus.relinkTarget = target && target.sourceMissing === true ? target : null
+        if (menus.relinkTarget) missingMenu.load().popup()
+        else editMenu.load().popup()
+    }
+}

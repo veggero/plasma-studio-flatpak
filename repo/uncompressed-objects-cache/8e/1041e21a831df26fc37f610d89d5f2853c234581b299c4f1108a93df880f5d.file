@@ -1,0 +1,16 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Picture Only
+ * @description Keeps the picture and drops the sound.
+ * @keywords video silent picture
+ * @typedef {InheritElement} PictureOnly
+ */
+import QtQuick
+import Studio
+
+// A wire out of a node's picture socket: the graph folds it into the wire.
+PassThrough {
+    audioPart: null
+}

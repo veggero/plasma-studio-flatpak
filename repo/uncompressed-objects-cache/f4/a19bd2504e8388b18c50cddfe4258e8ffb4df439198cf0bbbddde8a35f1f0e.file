@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The app's render queue as a list: a job slides in when queued, moves down
+// when it finishes, and folds away when cancelled.
+ListView {
+    id: list
+    implicitHeight: contentHeight
+    interactive: false
+    model: Studio.RenderQueue
+    spacing: 0
+
+    delegate: Studio.RenderJobRow {
+        width: ListView.view.width
+        onHeightChanged: settle.restart()
+    }
+
+    // A job whose height changes while jobs slide - one failing says why over
+    // two lines as it sinks - leaves those below where the slide put them,
+    // over it: once all have settled, the list is laid out again.
+    Timer {
+        id: settle
+        interval: Kirigami.Units.longDuration * 2
+        onTriggered: {
+            list.spacing = 1
+            list.spacing = 0
+        }
+    }
+
+    add: Transition {
+        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.longDuration }
+        NumberAnimation { property: "x"; from: -Kirigami.Units.gridUnit; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+    }
+    remove: Transition {
+        NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration }
+    }
+    // A job moved or pushed aside while it still slides in would stay where
+    // its add transition was cut off, faded and to the left: these end it.
+    displaced: Transition {
+        NumberAnimation { properties: "y"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+        NumberAnimation { property: "opacity"; to: 1; duration: Kirigami.Units.shortDuration }
+        NumberAnimation { property: "x"; to: 0; duration: Kirigami.Units.shortDuration }
+    }
+    move: Transition {
+        NumberAnimation { properties: "y"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+        NumberAnimation { property: "opacity"; to: 1; duration: Kirigami.Units.shortDuration }
+        NumberAnimation { property: "x"; to: 0; duration: Kirigami.Units.shortDuration }
+    }
+}

@@ -1,0 +1,56 @@
+/**
+ * @edit UIControl
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+import StudioEditor as Studio
+
+// Editor for an interface control: a Placeable's size handles on its box, and
+// typing in place over the text it draws: a button's or toggle's label, a
+// field's own text. Enter ends the typing as one step, Escape takes it back.
+Studio.PlaceableEditTool {
+    id: tool
+
+    // What typing edits; a slider or a list has nothing to type.
+    readonly property string textKey: !placeNode ? "" : placeNode.label !== undefined ? "label" : placeNode.text !== undefined ? "text" : ""
+    // The Text that draws those words, found among the control's parts; the control itself where it draws its own (a field).
+    function drawnText(item, words) {
+        if (item instanceof Text && item.text === words) return item
+        for (let part of item.children) { let found = drawnText(part, words); if (found) return found }
+        return null
+    }
+    readonly property var textItem: placeNode?.control ? drawnText(placeNode.control, String(placeNode[textKey])) ?? placeNode.control : null
+    // Where it draws them, in the control's own coordinates, followed as the control resizes.
+    readonly property rect textBox: {
+        let n = placeNode, t = textItem
+        if (!n || !t) return Qt.rect(0, 0, n ? n.width : 0, n ? n.height : 0)
+        let x = 0, y = 0
+        for (let i = t; i && i !== n; i = i.parent) { x += i.x; y += i.y }
+        return Qt.rect(x + t.leftPadding, y + t.topPadding, t.width - t.leftPadding - t.rightPadding, t.height - t.topPadding - t.bottomPadding)
+    }
+
+    InPlaceText {
+        id: field
+        tool: tool
+        target: tool.textKey !== "" ? tool.placeNode : null
+        key: tool.textKey
+        visible: tool.textKey !== ""
+        undoText: tool.textKey === "label" ? i18n("Edit Label") : i18n("Edit Text")
+        accepting: (tool.textItem?.wrapMode ?? TextEdit.NoWrap) === TextEdit.NoWrap ? "enter" : "ctrlEnter"
+        boxX: tool.textBox.x
+        boxY: tool.textBox.y
+        boxWidth: tool.textBox.width
+        boxHeight: tool.textBox.height
+        font: tool.textItem?.font ?? Qt.font({ pixelSize: 18 })
+        wrapMode: tool.textItem?.wrapMode ?? TextEdit.NoWrap
+        horizontalAlignment: tool.textItem?.horizontalAlignment ?? TextEdit.AlignLeft
+        verticalAlignment: tool.textItem?.verticalAlignment ?? TextEdit.AlignVCenter
+        selectedTextColor: tool.placeNode?.textColor ?? palette.text
+        onAccepted: { commit(); tool.closeRequested() }
+        onCancelled: { cancel(); tool.closeRequested() }
+    }
+}

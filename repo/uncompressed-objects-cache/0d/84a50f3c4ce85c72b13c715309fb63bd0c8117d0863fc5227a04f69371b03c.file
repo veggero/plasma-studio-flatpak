@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Audio Levels
+ * @description Loudness meters, with peaks and EBU R128 readings.
+ * @keywords loudness meter lufs peak vu
+ * @typedef {Scope} AudioLevels
+ * @category Scopes
+ * @icon audio-volume-high
+ * @weight 50
+ * @param {slider<-96,-20>} floorDb - Floor
+ * @output {number} rms - RMS
+ * @output {number} peak - Peak
+ * @output {number} rmsDb - RMS dB
+ * @output {number} peakDb - Peak dB
+ * @output {number} level - Level
+ * @output {number} shortTerm - Short-term LUFS
+ * @output {number} integrated - Integrated LUFS
+ */
+import QtQuick
+import Studio
+
+Scope {
+    id: root
+
+    measuresPicture: false
+    width: 320
+    height: 82
+
+    property real floorDb: -60
+    readonly property alias meter: meter
+    readonly property alias loudness: analysis
+    // The level of the last 60 ms, unheld: as it is mixed while it plays, and
+    // away from playback (an export, a still playhead), where the meter hears
+    // nothing, the sound itself rendered up to the target's playhead.
+    readonly property var reading: meter.receiving ? meter.recent : rendered.levels
+    // The louder channel as linear amplitude, 0 to 1, for properties linked to it.
+    readonly property real rms: root.reading.length === 4 ? Math.max(root.reading[0], root.reading[1]) : 0
+    readonly property real peak: root.reading.length === 4 ? Math.max(root.reading[2], root.reading[3]) : 0
+    // The same in dBFS, silence reading the floor; and the peak where the bars put it, 0 to 1.
+    readonly property real rmsDb: root.rms > 0 ? Math.max(root.floorDb, 20 * Math.log10(root.rms)) : root.floorDb
+    readonly property real peakDb: root.peak > 0 ? Math.max(root.floorDb, 20 * Math.log10(root.peak)) : root.floorDb
+    readonly property real level: Math.min(1, (root.peakDb - root.floorDb) / -root.floorDb)
+    // The readouts in LUFS, silence reading the absolute gate.
+    readonly property real shortTerm: Math.max(-70, meter.shortTerm)
+    readonly property real integrated: Math.max(-70, meter.integrated)
+    // Whether anything under the target makes sound - a file that is there
+    // and reads, a device that captures - as it is wired now: a page of
+    // shapes, or an empty one, has nothing to meter. A part reached twice
+    // (linked copies, a shared target) is walked once.
+    readonly property bool hearsSound: root.soundUnder(root.target ? root.target.audioPart : null, new Set())
+    function soundUnder(part, seen) {
+        if (!part || seen.has(part)) return false
+        seen.add(part)
+        if (part.effectName === "source") return part.uri !== "" && part.readError === ""
+        // A live input that is off is still its device, as ExportSink.sourcesHeard counts it: a take turns it on.
+        const liveInput = typeof part.element?.active === "boolean" && part.element.audioPart === part
+                          && part.element.captureAudio !== false
+        if (part.effectName === "capture" || liveInput) return true
+        return Array.from(part.targets).some(t => root.soundUnder(t, seen))
+    }
+
+    // The whole program measured offline, for the readouts while nothing plays.
+    LoudnessAnalysis {
+        id: analysis
+        audioPart: root.target ? root.target.audioPart : null
+        duration: root.target ? root.target.t + root.target.duration : 0
+        focusTime: root.target ? root.target.timestamp : 0
+        mayRender: !meter.receiving && !(root.target && root.target.playing)
+        exact: root.exactTextureSizing || !!(root.target && root.target.exactTextureSizing)
+    }
+
+    LevelReading {
+        id: rendered
+        audioPart: root.target ? root.target.audioPart : null
+        time: root.target ? root.target.timestamp : 0
+        windowMs: meter.recentMs
+        prerollMs: 250
+        active: !meter.receiving
+        exact: root.exactTextureSizing || !!(root.target && root.target.exactTextureSizing)
+        holdsExport: !(root.target && root.target.playing)
+    }
+
+    AudioLevelMeter {
+        id: meter
+        objectName: "meter"
+        anchors.fill: parent
+        floorDb: root.floorDb
+        analysis: analysis
+        playhead: root.target ? root.target.timestamp : 0
+        // A scope's own dark face, the same in the app and in what it exports.
+        backgroundColor: "#08080a"
+        boxColor: "#16171b"
+        textColor: "#eef0f2"
+        mutedColor: Qt.rgba(1, 1, 1, 0.55)
+        lineColor: Qt.rgba(1, 1, 1, 0.11)
+        trackColor: Qt.rgba(1, 1, 1, 0.12)
+    }
+}

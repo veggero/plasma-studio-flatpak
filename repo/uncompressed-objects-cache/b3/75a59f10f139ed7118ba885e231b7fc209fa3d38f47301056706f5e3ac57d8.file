@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Audio Effect
+ * @description Base for the audio effects: one MiniAudioNode over the target's sound, and no picture.
+ * @typedef {InheritElement} AudioEffect
+ * @icon labplot-xy-fourier-filter-curve
+ */
+import QtQuick
+import Studio
+
+// Sound only: where its target's picture is wanted too, a Join takes it from
+// beside the effect.
+InheritElement {
+    id: root
+
+    property string effectName
+    bypassable: true
+    renderSource: null
+    // Bypassed as well: what it passes on is the sound.
+    outputSource: null
+    // No picture to wait for either: the footage under it is never drawn,
+    // and a page waiting on it would wait for good.
+    pictureReady: true
+
+    // Nothing is drawn, so nothing is there to click.
+    function getTargetFromPoint(x, y) { return null }
+
+    // Bypassed, the plain mixer passes the target's sound through untouched.
+    audioPart: MiniAudioNode {
+        effectName: root.bypassed ? "audiomixer" : root.effectName
+        targets: root.target && root.target.audioPart ? [root.target.audioPart] : []
+    }
+}

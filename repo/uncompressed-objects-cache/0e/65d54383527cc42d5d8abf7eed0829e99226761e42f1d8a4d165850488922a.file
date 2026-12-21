@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// Clip thumbnails, grabbed one at a time and cached as files keyed on the
+// source and in-point, so cuts share them and a relaunch finds them on disk.
+Item {
+    id: root
+
+    // Grabs force a chain to render, which drops frames mid-playback.
+    property bool paused: false
+    onPausedChanged: { if (!paused && root.thumbQueue.length > 0 && !factory.busy) worker.start() }
+
+    property var thumbCache: ({})
+    property var thumbQueue: []
+
+    // Stills cleared or moved are grabbed again.
+    Connections {
+        target: Studio.FileSaver
+        function onCacheChanged() { root.thumbCache = ({}) }
+    }
+
+    // A file its node turns is grabbed turned: kept apart from the file as it is.
+    function thumbKeyFor(targetRef) {
+        let src = Studio.SourceChain.mediaSource(targetRef), start = 0, turn = ""
+        for (let n = targetRef; n; n = n.target || null) {
+            if (n.start) start = n.start
+            if (n.turn || n.mirror) turn = "@turn" + (n.turn || 0) + (n.mirror ? "m" : "")
+        }
+        return src ? src + "@" + Math.round(start) + turn : "node:" + targetRef
+    }
+
+    function diskUrl(key) {
+        let url = "file://" + Studio.FileSaver.thumbnailDir() + "/" + Qt.md5(key) + ".png"
+        return Studio.FileSaver.exists(url) ? url : ""
+    }
+
+    // What the cache or the disk already holds for `key`, or "". Read from
+    // bindings, so it writes nothing.
+    function stocked(key) { return thumbCache[key] || diskUrl(key) }
+
+    function thumbFor(targetRef) { return root.stocked(thumbKeyFor(targetRef)) }
+
+    function requestThumb(targetRef) {
+        if (!targetRef) return
+        let key = thumbKeyFor(targetRef)
+        let have = root.stocked(key)
+        if (have !== "") {
+            if (!thumbCache[key]) { thumbCache[key] = have; root.thumbCacheChanged() }
+            return
+        }
+        if (thumbQueue.some(q => q.key === key)) return
+        thumbQueue.push({ key: key, ref: targetRef })
+        if (!worker.running && !factory.busy) worker.start()
+    }
+
+    ShaderEffectSource {
+        id: factory
+        width: 96
+        height: 54
+        // Never empty, which would size the grab to the clip itself.
+        textureSize: Qt.size(192, 108)
+        opacity: 0.01
+        live: false
+        property bool busy: false
+        property string grabKey: ""
+
+        function frameFor(ref) {
+            return ref && ref.width > 0 && ref.height > 0 ? Qt.rect(0, 0, ref.width, ref.height) : Qt.rect(0, 0, 0, 0)
+        }
+
+        // Entries whose clip died while queued fall out.
+        function beginNext() {
+            if (root.paused) { busy = false; return }
+            let item = null
+            while (root.thumbQueue.length > 0 && !item) {
+                let cand = root.thumbQueue.shift()
+                if (cand.ref && !root.thumbCache[cand.key]) item = cand
+            }
+            if (!item) { busy = false; return }
+            busy = true
+            grabKey = item.key
+            sourceItem = item.ref
+            sourceRect = frameFor(item.ref)
+            scheduleUpdate()
+            settle.start()
+        }
+
+        function finish() {
+            factory.sourceItem = null
+            factory.busy = false
+            worker.start()
+        }
+
+        // A video's first frame takes a moment to land in the texture. The grab
+        // result dies with the callback, so the still is copied out to a file.
+        Timer {
+            id: settle
+            interval: 150
+            onTriggered: {
+                let key = factory.grabKey
+                if (!factory.sourceItem) { factory.finish(); return }
+                let ok = factory.grabToImage(function(result) {
+                    if (result) {
+                        let path = Studio.FileSaver.thumbnailDir() + "/" + Qt.md5(key) + ".png"
+                        if (result.saveToFile(path)) {
+                            root.thumbCache[key] = "file://" + path
+                            root.thumbCacheChanged()
+                        }
+                    }
+                    factory.finish()
+                })
+                if (!ok) factory.finish()
+            }
+        }
+    }
+
+    Timer {
+        id: worker
+        interval: 100
+        onTriggered: factory.beginNext()
+    }
+}

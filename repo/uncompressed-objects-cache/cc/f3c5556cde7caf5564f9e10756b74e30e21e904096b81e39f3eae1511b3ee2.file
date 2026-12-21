@@ -1,0 +1,555 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtCore
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The Code view: the document as QML beside a live preview of it. The text
+// is a third view of the same nodes - the caret selects what it is in, a
+// selection made elsewhere moves the caret, a sidebar edit rewrites its
+// value, and every keystroke that compiles is applied.
+Item {
+    id: root
+    objectName: "codeView"
+    required property var manager
+    property bool active: true
+    // The document is in the window: one put aside keeps its code as typed, asking nothing.
+    property bool documentShown: true
+    // The file's name, for the head of the breadcrumb.
+    property string documentName: i18n("Untitled")
+    // Set while a panel below shows the time, so the preview does not.
+    property bool panelShowsTime: false
+
+    // Where the window puts the focus when it switches to this view.
+    function focusEditor() { editor.focusText() }
+
+    readonly property alias text: editor.text
+    readonly property alias cursorPosition: editor.cursorPosition
+
+    // The compiler's complaint about the buffer, and where.
+    property string lastError: ""
+    property var errors: []
+    // Typed and not applied yet.
+    property bool pendingEdit: false
+    // The document changed elsewhere while the buffer was pending: applying
+    // the buffer whole would write over that, so it asks first.
+    property bool sceneMoved: false
+    // Set while this view itself writes the text, or writes to the nodes,
+    // so neither echoes back.
+    property bool _writing: false
+    property bool _applying: false
+    property bool _fromCaret: false
+    // The text as last seen, so a relayout that touches no character is no edit.
+    property string _seen: ""
+
+    // A full load after a structural edit waits for typing to pause this long.
+    property int applyDelay: 300
+
+    readonly property var disabledBlocks: model.scriptBlocks
+    // What the status bar reports: the compiler's complaint, else the first script's syntax error.
+    readonly property var shownError: root.errors.length > 0 ? root.errors[0]
+        : model.warnings.filter(w => w.severity === "error")[0] || null
+    readonly property bool safeMode: !!root.manager && root.manager.safeMode
+    // Where each node is written, for the sidebar to say.
+    readonly property alias codeModel: model
+
+    // Told of every change as it happens, not through a binding: a keystroke's
+    // handler must see the text that keystroke made.
+    Studio.CodeModel {
+        id: model
+        manager: root.manager
+    }
+
+    // The scene as text, keeping the caret on the node it was in.
+    function refreshFromScene() {
+        if (root.pendingEdit) return
+        let keep = root.manager.selectedNode || model.nodeAt(editor.cursorPosition)
+        let generated = root.manager.generateCodeMapped()
+        root._undoneTyping = ""
+        root.setCode(generated.text)
+        model.adopt(generated.objects)
+        root.lastError = ""
+        root.errors = []
+        if (keep && model.nodeAt(editor.cursorPosition) !== keep) root.showNode(keep, false)
+        else root.selectFromCaret()
+    }
+
+    function setCode(code) {
+        if (editor.text === code) return
+        root._writing = true
+        editor.replaceText(code)
+        model.text = editor.text
+        root._seen = editor.text
+        root._writing = false
+    }
+
+    // The script `kind` `index` `action` of `node` shown with the caret at its end, for the sidebar's Edit script.
+    function showScript(node, kind, index, action) {
+        if (root.pendingEdit && !root.applyCode()) return
+        root.refreshFromScene()
+        let script = model.scriptFor(node, kind, index, action)
+        if (script.start !== undefined) editor.flashBlock(script, script.end)
+    }
+
+    function showNode(node, animated) {
+        let pos = model.positionOf(node)
+        if (pos < 0) return
+        root._fromCaret = true
+        editor.cursorPosition = pos
+        root._fromCaret = false
+        editor.revealCaret(animated)
+    }
+
+    // Applies the buffer if it compiles, and says why if it does not. Over
+    // edits made elsewhere since it was typed only with `overwrite`, asking
+    // unless `quiet`.
+    function applyCode(overwrite, quiet) {
+        applyTimer.stop()
+        if (model.applyLiterals()) {
+            root.settleLiterals()
+            return true
+        }
+        let err = root.manager.validateCode(editor.text)
+        if (err !== "") {
+            root.errors = model.errorsFrom(err)
+            root.lastError = err
+            return false
+        }
+        if (root.sceneMoved && !overwrite) {
+            if (!quiet) conflictPrompt.load().open()
+            return false
+        }
+        let active = root.manager.activeNode
+        let time = active ? active.timestamp : 0
+        root._applying = true
+        err = root.manager.loadFromCode(editor.text)
+        root._applying = false
+        if (err !== "") {
+            root.errors = model.errorsFrom(err)
+            root.lastError = err
+            return false
+        }
+        model.adopt(root.manager.loadedCodeObjects())
+        if (root.manager.activeNode) root.manager.activeNode.timestamp = time
+        root.settle()
+        root.selectFromCaret()
+        return true
+    }
+
+    function settle() {
+        root.pendingEdit = root.sceneMoved = root.conflictAsked = false
+        root.lastError = ""
+        root.errors = []
+    }
+
+    // Values typed went in beside any edits made elsewhere, which the text then shows too.
+    function settleLiterals() {
+        let moved = root.sceneMoved
+        root.settle()
+        if (moved) regenerate.restart()
+    }
+
+    // The buffer given up for the document as it stands.
+    function discardEdit() {
+        applyTimer.stop()
+        root.settle()
+        root.refreshFromScene()
+    }
+
+    // Whether the document may be saved as it stands: a pending buffer is
+    // applied first, and one that cannot be asks, running `then` once answered.
+    // `otherwise` is called when the question is left with the code kept, and what asked does not go on.
+    function settleBeforeSave(then, otherwise) {
+        if (!root.pendingEdit || root.applyCode()) return true
+        const conflict = conflictPrompt.item
+        if (conflict?.visible) {
+            conflict.then = then
+            conflict.otherwise = otherwise ?? null
+        } else uncompiledPrompt.load().ask(then, otherwise)
+        return false
+    }
+
+    function selectFromCaret() {
+        if (!root.active || !model.mapped) return
+        let node = model.nodeAt(editor.cursorPosition)
+        if (node === root.manager.selectedNode) return
+        root._fromCaret = true
+        root.manager.selectedNode = node
+        root._fromCaret = false
+    }
+
+    // A value edited elsewhere is rewritten where it stands; anything bigger
+    // regenerates the text.
+    function followNode(node) {
+        if (root.pendingEdit && !root._applying) root.sceneMoved = true
+        if (!root.active || root._applying || root.pendingEdit) return
+        if (!model.mapped || model.animationsMoved(node)) { regenerate.restart(); return }
+        let patches = model.patchesFor(node)
+        if (patches.length === 0) return
+        root._writing = true
+        for (let p of patches) editor.replaceRange(p.start, p.end, p.text)
+        root._undoneTyping = ""
+        model.text = editor.text
+        root._seen = editor.text
+        root._writing = false
+        model.markApplied()
+    }
+
+    // Undo and Redo typed here step through the project's history, as anywhere
+    // else, and the text is made again from what they give back. The typing
+    // pending first becomes a step of its own; typing that cannot be applied
+    // is taken back whole, as a step would be, and Redo types it in again.
+    property string _undoneTyping: ""
+    // Whether it was typed over edits made elsewhere, which it then still asks about.
+    property bool _undoneMoved: false
+    function stepHistory(redo) {
+        let applied = !root.pendingEdit || root.applyCode(false, true)
+        if (typingRun.running) { typingRun.stop(); root.endTypingRun() }
+        if (!applied) {
+            if (redo) return
+            let typed = editor.text, moved = root.sceneMoved
+            root.discardEdit()
+            root._undoneTyping = typed
+            root._undoneMoved = moved
+            return
+        }
+        if (redo && root._undoneTyping !== "") {
+            let typed = root._undoneTyping
+            root._undoneTyping = ""
+            editor.replaceText(typed)
+            root.sceneMoved = root._undoneMoved
+            return
+        }
+        if (redo) root.manager.redo()
+        else root.manager.undo()
+    }
+
+    // Typing that pauses this long, or leaves the view, ends its undo step.
+    Timer {
+        id: typingRun
+        interval: 1000
+        onTriggered: root.endTypingRun()
+    }
+    function endTypingRun() {
+        root.manager.journal.holdMerge(false)
+        root.manager.journal.endTypingRun()
+    }
+    onActiveChanged: {
+        if (root.active) return
+        if (typingRun.running) { typingRun.stop(); root.endTypingRun() }
+        // Leaving with code that cannot be applied asks what becomes of it.
+        if (root.documentShown && root.pendingEdit && !root.applyCode() && !conflictPrompt.item?.visible) uncompiledPrompt.load().ask(null)
+    }
+
+    // Typing asks about edits made elsewhere once; Ctrl+Return, a save or leaving asks again.
+    Timer {
+        id: applyTimer
+        interval: root.applyDelay
+        onTriggered: root.applyCode(false, root.conflictAsked)
+    }
+
+    // Nodes, wiring or logic changed elsewhere: the text is made again, or
+    // under a pending buffer the change is noted.
+    function sceneChanged() {
+        if (root._applying) return
+        if (root.pendingEdit) root.sceneMoved = true
+        else regenerate.restart()
+    }
+
+    // Wiring changes arrive as bursts; one regeneration answers the burst.
+    Timer {
+        id: regenerate
+        interval: 0
+        onTriggered: if (root.active && !root._applying) root.refreshFromScene()
+    }
+
+    Connections {
+        target: root.manager
+        function onNodeParamsChanged(node) { root.followNode(node) }
+        function onSelectedNodeChanged() {
+            if (root._fromCaret || root._applying || !root.active) return
+            let node = root.manager.selectedNode
+            if (node && model.nodeAt(editor.cursorPosition) !== node) root.showNode(node, true)
+        }
+        function onActiveNodeChanged() { if (!root._applying) regenerate.restart() }
+    }
+    // Rules, behaviors and variables edited elsewhere are not a value to patch: the text is made again.
+    Connections {
+        target: root.manager ? root.manager.interaction : null
+        function onLogicRevisionChanged() { root.sceneChanged() }
+    }
+    Connections {
+        target: root.manager ? root.manager.connections : null
+        function onRowsInserted() { root.sceneChanged() }
+        function onRowsRemoved() { root.sceneChanged() }
+        function onModelReset() { root.sceneChanged() }
+    }
+    Connections {
+        target: root.manager ? root.manager.nodes : null
+        function onRowsInserted() { root.sceneChanged() }
+        function onRowsRemoved() { root.sceneChanged() }
+    }
+
+    // What trusting a project means, the first time anyone asks to.
+    Studio.DialogLoader {
+        id: trustDialog
+        host: root
+        sourceComponent: Studio.TrustDialog {
+            objectName: "trustDialog"
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            onTrusted: root.trustProject()
+        }
+    }
+
+    readonly property alias trustPrompt: trustDialog
+
+    // Code that does not compile, on leaving the view or saving: kept to go
+    // on with, or given up for the document as it stands.
+    signal returnRequested()
+    readonly property alias uncompiledPrompt: uncompiledPrompt
+    Studio.DialogLoader {
+        id: uncompiledPrompt
+        host: root
+        sourceComponent: Kirigami.PromptDialog {
+            id: prompt
+            objectName: "uncompiledPrompt"
+            parent: Overlay.overlay
+            property var then: null
+            property var otherwise: null
+            function ask(then, otherwise) {
+                prompt.then = then
+                prompt.otherwise = otherwise ?? null
+                prompt.open()
+            }
+            // Closed with the code kept, however: what asked is told.
+            onClosed: {
+                const otherwise = prompt.otherwise
+                prompt.otherwise = null
+                if (otherwise) otherwise()
+            }
+            title: i18n("The code does not compile")
+            subtitle: root.shownError ? i18n("Line %1: %2", String(root.shownError.line), root.shownError.message || root.lastError) : ""
+            dialogType: Kirigami.PromptDialog.Warning
+            preferredWidth: Kirigami.Units.gridUnit * 26
+            maximumWidth: preferredWidth
+            standardButtons: Kirigami.Dialog.NoButton
+            customFooterActions: [
+                Kirigami.Action {
+                    id: keepEditing
+                    text: i18n("Keep Editing")
+                    icon.name: "document-edit"
+                    onTriggered: { prompt.close(); if (!root.active) root.returnRequested() }
+                },
+                Kirigami.Action {
+                    text: i18n("Discard Changes")
+                    icon.name: "edit-delete-remove"
+                    onTriggered: {
+                        let then = prompt.then
+                        prompt.otherwise = null
+                        prompt.close()
+                        root.discardEdit()
+                        if (then) then()
+                    }
+                }
+            ]
+            onAboutToShow: { let button = prompt.customFooterButton(keepEditing); if (button) button.highlighted = true }
+        }
+    }
+
+    // Code that compiles, over a document edited elsewhere since it was typed.
+    readonly property alias conflictPrompt: conflictPrompt
+    // Whether it was asked since the code last settled: typing then asks no more.
+    property bool conflictAsked: false
+    Studio.DialogLoader {
+        id: conflictPrompt
+        host: root
+        sourceComponent: Kirigami.PromptDialog {
+            id: prompt
+            objectName: "conflictPrompt"
+            parent: Overlay.overlay
+            // What the save or close that asked goes on with, once answered.
+            property var then: null
+            property var otherwise: null
+            onOpened: root.conflictAsked = true
+            onClosed: {
+                const otherwise = prompt.otherwise
+                prompt.then = prompt.otherwise = null
+                if (otherwise) otherwise()
+            }
+            function answer(apply) {
+                let then = prompt.then
+                prompt.otherwise = null
+                prompt.close()
+                if (apply) root.applyCode(true)
+                else root.discardEdit()
+                if (then && !root.pendingEdit) then()
+            }
+            title: i18n("Apply the code over newer changes?")
+            subtitle: i18n("The project was edited elsewhere while the code did not compile.")
+            dialogType: Kirigami.PromptDialog.Warning
+            preferredWidth: Kirigami.Units.gridUnit * 26
+            maximumWidth: preferredWidth
+            standardButtons: Kirigami.Dialog.NoButton
+            customFooterActions: [
+                Kirigami.Action {
+                    text: i18n("Apply Code")
+                    icon.name: "dialog-ok-apply"
+                    onTriggered: prompt.answer(true)
+                },
+                Kirigami.Action {
+                    id: keepDocument
+                    text: i18n("Keep Project")
+                    icon.name: "document-revert"
+                    onTriggered: prompt.answer(false)
+                }
+            ]
+            onAboutToShow: { let button = prompt.customFooterButton(keepDocument); if (button) button.highlighted = true }
+        }
+    }
+    function trustProject() {
+        if (!Studio.ProjectTrust.explained) { trustDialog.load().open(); return }
+        if (root.pendingEdit && !root.applyCode()) return
+        let caret = editor.cursorPosition
+        root._applying = true
+        root.manager.trustDocument()
+        root._applying = false
+        let generated = root.manager.generateCodeMapped()
+        root.setCode(generated.text)
+        model.adopt(generated.objects)
+        editor.cursorPosition = Math.min(caret, editor.text.length)
+        root.selectFromCaret()
+    }
+
+    // The preview's width, kept with the window's panel sizes.
+    Settings {
+        id: panes
+        category: "Panels"
+        property real previewWidth: 340
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
+            CodeBreadcrumb {
+                Layout.fillWidth: true
+                fileName: root.documentName
+                crumbs: model.text.length >= 0 && model.mapped !== null ? model.crumbsAt(editor.cursorPosition) : null
+                onJumpRequested: (pos) => { editor.cursorPosition = pos; editor.revealCaret(true); editor.focusText() }
+                onFormatRequested: {
+                    if (root.pendingEdit && !root.applyCode()) return
+                    root.refreshFromScene()
+                }
+            }
+
+            SafeModeMessage {
+                id: safeMessage
+                Layout.fillWidth: true
+                blocks: root.disabledBlocks
+                shown: root.safeMode && root.disabledBlocks.length > 0
+                origin: root.safeMode ? Studio.ProjectTrust.origin(root.manager.documentFile()) : ""
+                onReviewRequested: editor.reviewNextBlock()
+                onTrustRequested: root.trustProject()
+            }
+
+            CodeEditor {
+                id: editor
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                model: model
+                errors: root.errors
+                warnings: model.warnings
+                disabledBlocks: root.safeMode ? root.disabledBlocks : []
+
+                onEdited: {
+                    model.text = editor.text
+                    if (root._writing || editor.text === root._seen) { root._seen = editor.text; return }
+                    root._seen = editor.text
+                    root._undoneTyping = ""
+                    root.pendingEdit = true
+                    root._applying = true
+                    // A run of typing is one undo step, not one per keystroke.
+                    root.manager.journal.holdMerge(true)
+                    typingRun.restart()
+                    let quick = model.applyLiterals()
+                    root._applying = false
+                    if (quick) { root.settleLiterals(); return }
+                    applyTimer.restart()
+                }
+                onCursorPositionChanged: if (!root._writing && !root._fromCaret) Qt.callLater(root.selectFromCaret)
+                onApplyRequested: root.applyCode()
+                onHistoryRequested: (redo) => root.stepHistory(redo)
+            }
+
+            CodeStatusBar {
+                Layout.fillWidth: true
+                conflicted: root.sceneMoved && root.pendingEdit && root.errors.length === 0 && root.conflictAsked
+                error: root.shownError
+                errorText: root.lastError !== "" ? Studio.CodeEditing.formatError(root.lastError) : ""
+                pending: root.pendingEdit
+                disabledCount: root.safeMode ? root.disabledBlocks.filter(b => b.kind !== "setting").length : 0
+                safeMode: root.safeMode
+                line: editor.currentLine
+                column: editor.cursorPosition - editor.text.lastIndexOf("\n", editor.cursorPosition - 1)
+                onErrorClicked: {
+                    if (conflicted) conflictPrompt.load().open()
+                    else if (root.shownError) { editor.cursorPosition = root.shownError.start; editor.revealCaret(true) }
+                }
+            }
+        }
+
+        // Dragged to give the preview beside it more or less room.
+        Kirigami.Separator {
+            Layout.fillHeight: true
+
+            MouseArea {
+                anchors.fill: parent
+                anchors.leftMargin: -4
+                anchors.rightMargin: -4
+                cursorShape: Qt.SplitHCursor
+                preventStealing: true
+                property real grabbedAt: 0
+                onPressed: (mouse) => grabbedAt = mapToItem(root, mouse.x, 0).x + preview.width
+                onPositionChanged: (mouse) => panes.previewWidth = Math.max(Kirigami.Units.gridUnit * 10,
+                    Math.min(root.width - Kirigami.Units.gridUnit * 15, grabbedAt - mapToItem(root, mouse.x, 0).x))
+            }
+        }
+
+        CodePreview {
+            id: preview
+            Layout.preferredWidth: panes.previewWidth
+            // A narrow window takes the room from the preview first, as dragging does.
+            Layout.maximumWidth: Math.max(Kirigami.Units.gridUnit * 10, root.width - Kirigami.Units.gridUnit * 15)
+            Layout.fillHeight: true
+            manager: root.manager
+            active: root.active
+            panelShowsTime: root.panelShowsTime
+            outlined: root.manager ? root.manager.selectedNode : null
+            label: outlined ? model.idOf(outlined) : ""
+            // Re-read as the text, the page or the playhead moves things.
+            box: model.text.length >= 0 && (root.manager && root.manager.activeNode ? root.manager.activeNode.timestamp : 0) !== null
+                 && outlined ? model.outlineBox(outlined) : Qt.rect(0, 0, 0, 0)
+        }
+    }
+
+    // Ctrl+S applies what is typed, then saves it; the window's own Save
+    // stands down on this view. Ctrl+Return, only applying, is handled in the
+    // editor's key handler, as a Shortcut would not fire while it has focus.
+    signal saveRequested()
+    Shortcut {
+        sequences: Studio.Keymap.keys("code.save")
+        enabled: root.active
+        onActivated: if (root.settleBeforeSave(() => root.saveRequested())) root.saveRequested()
+    }
+}

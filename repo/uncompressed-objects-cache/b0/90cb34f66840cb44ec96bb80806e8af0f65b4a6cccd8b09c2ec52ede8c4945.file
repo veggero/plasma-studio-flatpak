@@ -1,0 +1,153 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Export
+ * @description Renders its target to a file or an interactive app.
+ * @keywords render encode output mp4 save video
+ * @typedef {ExportSink} Render
+ * @category Multimedia
+ * @icon document-export
+ * @weight 4
+ * @pinned
+ * @param {widget} preset - Preset
+ * @param {widget} format - Format
+ * @param {widget} encoder - Encoder
+ * @param {widget} qualityLevel - Quality
+ * @param {widget} rate - Bit rate
+ * @param {widget} size - Size
+ * @param {widget} color - Color
+ * @param {widget} motionBlur - Motion blur
+ * @param {widget} audio - Audio
+ * @param {bool} separateTracks - Separate tracks
+ * @param {widget} subtitles - Subtitles
+ * @param {widget} range - Range
+ * @param {widget} file - File
+ * @param {widget} bundle - Bundle
+ * @param {widget} actions - Render
+ * @param {widget} queue - Render queue
+ * @internal {string} renderRange - Range
+ * @internal {number} rangeIn - Range start
+ * @internal {number} rangeOut - Range end
+ * @internal {number} bitrate - Bit rate
+ * @internal {bool} variableBitrate - Variable bit rate
+ * @internal {number} keyframeInterval - Keyframe interval
+ * @internal {string} subtitleFile - Subtitles file
+ * @internal {bool} subtitleTrack - Subtitle track
+ * @internal {number} shutterAngle - Shutter angle
+ * @internal {number} shutterSamples - Motion blur samples
+ */
+import QtQuick
+import Studio as Studio
+
+Studio.ExportSink {
+    id: root
+
+    liveMode: false
+    activity: "render"
+    positionItem: root.target
+    stopCancels: true
+
+    exportPath: Studio.ExportFormats.videosFolder("Exports") + "/{project}_{date}.mp4"
+
+    // An interactive app: a folder the render queue writes, with no encoder, size, colour, sound or range.
+    readonly property bool interactiveApp: root.fileFormat === "app"
+    readonly property string family: Studio.ExportFormats.codecFamily(root.videoCodec, root.outputDepth)
+    // A bit rate leaves the quality level nothing to do; ProRes, PNG, GIF and sound alone have no rate to set.
+    // A sound-only file has no picture for any of the picture's settings to change.
+    readonly property var unusedSettings: root.interactiveApp ? ["encoder", "qualityLevel", "rate", "size", "color", "motionBlur", "audio", "separateTracks", "subtitles", "range"]
+        : root.audioOnly ? ["bundle", "encoder", "qualityLevel", "rate", "size", "color", "motionBlur"]
+        : ["bundle"].concat(root.bitrate > 0 ? ["qualityLevel"] : []).concat(Studio.ExportFormats.fixedRate(root.family) ? ["rate"] : [])
+
+    function destinationProblem() {
+        if (root.interactiveApp) return "An interactive app is a folder of files, not a render: it is written by the Export app action of this node."
+        if (root.exportPath === "") return "No file is set. Choose where to write in this node's settings, then start again."
+        // Sound alone has no picture: waiting for one would hold the render at its first frame.
+        if (!root.audioOnly && Studio.SceneSources.soundOnly(root.target)) {
+            const who = root.target.name ? "“" + root.target.name + "”" : "Its target"
+            return who + " is sound only: it has no picture to put in a video file. Choose Audio only, or another sound-only format, then start again."
+        }
+        return ""
+    }
+
+    // "Whole", "In → Out" or "Markers": all of the target, or the stretch
+    // between rangeIn and rangeOut, taken from in and out marks or from two
+    // markers. "Each clip": every clip of its timeline in a file of its own,
+    // each alone over its own stretch, named after it.
+    property string renderRange: "Whole"
+    // That stretch, in ms of the target's time; an out below 0 is its end.
+    property real rangeIn: 0
+    property real rangeOut: -1
+    readonly property bool ranged: root.renderRange === "In → Out" || root.renderRange === "Markers"
+    readonly property bool eachClip: root.renderRange === "Each clip" && !root.interactiveApp
+    rangeStart: root.ranged ? root.rangeIn : 0
+    rangeEnd: root.ranged ? root.rangeOut : -1
+    // How long the render comes out, in ms: up to where the target ends, its
+    // start (a Delay's) and length, as the render runs its clock from 0.
+    readonly property real targetEnd: (root.target?.t ?? 0) + (root.target?.duration ?? 0)
+    // The clips a render of each clip writes, as the timeline stands.
+    readonly property alias clips: eachClips.clips
+    // And the sounds on their own it leaves out, in a format with a picture.
+    readonly property alias soundsLeftOut: eachClips.soundsLeftOut
+    Studio.EachClip {
+        id: eachClips
+        node: root.eachClip ? root : null
+    }
+    readonly property real renderDuration: root.eachClip ? root.clips.reduce((sum, c) => sum + c.to - c.from, 0)
+        : Math.max(0, (root.rangeEnd >= 0 ? Math.min(root.rangeEnd, root.targetEnd) : root.targetEnd) - root.rangeStart)
+    // Why a render would come out a single black frame: "range", In → Out
+    // around none of the target; "empty", a page with nothing on it; else "".
+    // A page of shapes alone has no length either, and renders as one frame.
+    readonly property string nothingToRender: root.eachClip || root.interactiveApp || root.renderDuration > 0 ? ""
+        : root.ranged && root.targetEnd > 0 ? "range"
+        : root.target?.targets !== undefined && root.target.targets.length === 0 ? "empty" : ""
+
+    // Each source - a file, a recording - on an audio track of its own after
+    // the mix, as it came in; beside it, in a file of its own, for a sound-only format.
+    property bool separateTracks: false
+    Binding {
+        target: root.helper
+        property: "separateTracks"
+        value: root.separateTracks
+    }
+
+    // The subtitles the picture shows as text too: "srt" or "vtt" for a file
+    // beside the render, "" for none; and a track of the file's own.
+    property string subtitleFile: ""
+    property bool subtitleTrack: false
+    Binding {
+        target: root.helper
+        property: "subtitleFile"
+        value: root.subtitleFile
+    }
+    Binding {
+        target: root.helper
+        property: "subtitleTrack"
+        value: root.subtitleTrack
+    }
+
+    // Motion blur: how much of each frame's time its picture gathers motion
+    // over, in degrees of a rotary shutter (0 for none, 180 a film camera's),
+    // and how many pictures across it are drawn and averaged.
+    property real shutterAngle: 0
+    property int shutterSamples: 16
+    Binding {
+        target: root.helper
+        property: "shutterAngle"
+        value: root.shutterAngle
+    }
+    Binding {
+        target: root.helper
+        property: "shutterSamples"
+        value: root.shutterSamples
+    }
+
+    readonly property real progress: root.helper.progress
+    // Which preset it follows, or its format once edited: what the node's subtitle shows.
+    readonly property string summary: root.settingsSummary.presetKey !== "" ? root.settingsSummary.presetLabel : root.settingsSummary.formatLabel
+
+    // Renders straight away: a document's own node through the render queue,
+    // a copy drawn off screen, as the settings offer it; any other on its own
+    // window, holding the playhead.
+    property alias rendering: root.running
+}

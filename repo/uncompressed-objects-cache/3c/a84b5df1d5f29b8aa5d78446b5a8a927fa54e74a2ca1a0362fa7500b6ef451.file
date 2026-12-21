@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Mask Union
+ * @description Keeps where either matte covers.
+ * @keywords add combine matte
+ * @typedef {MaskOp} MaskUnion
+ * @category Color Grading
+ * @icon path-union
+ * @weight 2
+ * @group Mask Ops
+ */
+import QtQuick
+import Studio
+
+MaskOp { op: 0 }

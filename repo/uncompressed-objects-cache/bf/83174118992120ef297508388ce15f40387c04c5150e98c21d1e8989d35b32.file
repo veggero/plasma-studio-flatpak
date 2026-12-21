@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name LUT
+ * @description Applies a .cube or .3dl lookup table, such as a film look.
+ * @keywords look cube 3dl film emulation grade preset
+ * @typedef {Effect} LUT
+ * @category Color Grading
+ * @icon color-management
+ * @weight -25
+ * @param {path} cubePath - File
+ * @param {slider<0,1>} intensity - Intensity
+ * @param {combobox<sRGB,Rec.709 · Gamma 2.4,Linear>} inputSpace - Input space
+ */
+import QtQuick
+import Studio
+
+Effect {
+    id: root
+    perPixel: true
+
+    property var cubePath
+    // How much of the look is laid over the picture.
+    property real intensity: 1
+    // The encoding the table expects its input in; the picture is re-encoded to it first.
+    property string inputSpace: "sRGB"
+    readonly property real inputCurve: ["sRGB", "Rec.709 · Gamma 2.4", "Linear"].indexOf(root.inputSpace)
+
+    readonly property string resolvedSource: MediaResolver.generation >= 0 ? MediaResolver.uriFor(root.cubePath ? String(root.cubePath) : "", root) : ""
+    readonly property bool sourceMissing: !!root.cubePath && root.resolvedSource === ""
+
+    // The tables as float textures, sampled straight from the helper: the
+    // cube, and a 1D table on its own or shaping the cube's input.
+    property var lutTexture: cubeLut
+    property var shaperTexture: cubeLut.shaper
+
+    CubeLutHelper {
+        id: cubeLut
+        source: root.resolvedSource
+    }
+
+    property real lutSize: cubeLut.lutSize
+    property real shaperSize: cubeLut.shaperSize
+    property real shaperWidth: cubeLut.shaperWidth
+    property vector3d shaperMin: cubeLut.shaperMin
+    property vector3d shaperMax: cubeLut.shaperMax
+    property vector3d cubeMin: cubeLut.cubeMin
+    property vector3d cubeMax: cubeLut.cubeMax
+    // Why the file gave no table; empty when it did.
+    readonly property string loadError: cubeLut.error
+
+    // With no table loaded there is nothing to apply: the picture passes as it is.
+    readonly property bool loaded: root.lutSize > 0 || root.shaperSize > 0
+    outputSource: (root.bypassed && root.bypassable || !root.loaded) && root.target ? root.target.outputSource : root.renderSource
+
+    fragmentShader: "qrc:/shaders/lut.frag.qsb"
+}

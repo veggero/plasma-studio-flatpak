@@ -1,0 +1,25 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/**
+ * @name Reverb
+ * @description Puts a room around the sound.
+ * @keywords room hall space ambience
+ * @typedef {AudioEffect} AudioReverb
+ * @category Audio Effects
+ * @icon waveform
+ * @weight 15
+ * @group Space
+ * @param {slider<0, 1>} roomSize - Room size
+ * @param {slider<0, 1>} damping - Damping
+ * @param {slider<0, 1>} wet - Mix
+ */
+import Studio
+
+AudioEffect {
+    effectName: "reverb"
+
+    property real roomSize: 0.5
+    property real damping: 0.5
+    property real wet: 0.3
+}

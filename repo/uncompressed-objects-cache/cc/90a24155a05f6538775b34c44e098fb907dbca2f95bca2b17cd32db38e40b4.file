@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import Studio as Studio
+import StudioEditor as Studio
+
+// Which files a FolderMediaModel lists by their marks: a rating, the picks
+// only, some colour labels; any of them together.
+Menu {
+    id: root
+
+    required property var model
+    readonly property var choices: [
+        { key: "", text: i18n("Any Rating") },
+        { key: "kept", text: i18n("All but Rejected") },
+        { key: "1", text: i18n("1 Star or More") },
+        { key: "2", text: i18n("2 Stars or More") },
+        { key: "3", text: i18n("3 Stars or More") },
+        { key: "4", text: i18n("4 Stars or More") },
+        { key: "5", text: i18n("5 Stars") },
+        { key: "rejected", text: i18n("Rejected Only") }
+    ]
+    // What the list is narrowed to, in a few words: "3 Stars or More, Picks, Red".
+    readonly property string summary: {
+        const parts = []
+        if (root.model.ratingFilter !== "") parts.push(root.choices.find(c => c.key === root.model.ratingFilter)?.text ?? "")
+        if (root.model.flaggedOnly) parts.push(i18n("Picks Only"))
+        for (const label of root.model.labelFilter) parts.push(Studio.MarkLabels.textOf(label === "none" ? "" : label))
+        return parts.join(", ")
+    }
+
+    function toggleLabel(key) {
+        const labels = root.model.labelFilter.slice()
+        const at = labels.indexOf(key)
+        if (at >= 0) labels.splice(at, 1)
+        else labels.push(key)
+        root.model.labelFilter = labels
+    }
+
+    title: i18n("Show by Mark")
+    readonly property ButtonGroup group: ButtonGroup {}
+
+    Repeater {
+        model: root.choices
+        delegate: MenuItem {
+            required property var modelData
+            text: modelData.text
+            checkable: true
+            ButtonGroup.group: root.group
+            checked: root.model.ratingFilter === modelData.key
+            onTriggered: root.model.ratingFilter = modelData.key
+        }
+    }
+    MenuSeparator {}
+    MenuItem {
+        objectName: "picksOnly"
+        text: i18n("Picks Only")
+        icon.name: "flag"
+        checkable: true
+        checked: root.model.flaggedOnly
+        onTriggered: root.model.flaggedOnly = checked
+    }
+    MenuSeparator {}
+    Repeater {
+        model: Studio.MarkLabels.all.concat([{ key: "none", text: i18n("No Label"), color: "transparent" }])
+        delegate: MenuItem {
+            required property var modelData
+            text: modelData.text
+            checkable: true
+            checked: root.model.labelFilter.includes(modelData.key)
+            onTriggered: root.toggleLabel(modelData.key)
+            icon.name: modelData.key === "none" ? "tag-delete" : "tag"
+            icon.color: modelData.color
+        }
+    }
+    MenuSeparator {}
+    MenuItem {
+        text: i18n("Show All Files")
+        icon.name: "view-visible"
+        enabled: root.model.markFiltered
+        onTriggered: root.model.clearMarkFilters()
+    }
+}

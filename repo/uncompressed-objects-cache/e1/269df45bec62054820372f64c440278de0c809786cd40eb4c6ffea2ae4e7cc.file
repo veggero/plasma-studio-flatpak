@@ -1,0 +1,87 @@
+/**
+ * @edit Text text
+ */
+
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Shapes
+import Studio as Studio
+import StudioEditor as Studio
+
+// In-preview editor for a Text node: the node keeps drawing its glyphs, and a
+// TextEdit with transparent text is laid over it through the placement to
+// take the typing, so only its caret and selection are drawn.
+Studio.EditorTool {
+    id: tool
+
+    readonly property var textNode: editTarget
+    readonly property real boxWidth: textNode && textNode.wrapWidth > 0 ? textNode.wrapWidth : field.contentWidth
+    readonly property real boxHeight: field.contentHeight
+
+    function refresh() { field.refresh() }
+
+    InPlaceText {
+        id: field
+        tool: tool
+        target: tool.textNode
+        undoText: i18n("Edit Text")
+        boxWidth: tool.textNode && tool.textNode.wrapWidth > 0 ? tool.textNode.wrapWidth : contentWidth
+        wrapMode: tool.textNode && tool.textNode.wrapWidth > 0 ? TextEdit.Wrap : TextEdit.NoWrap
+        font.family: tool.textNode ? Studio.SvgHelper.drawnFamily(tool.textNode.fontFamily, tool.textNode.italic) : Qt.application.font.family
+        // Laid out as the node's outlines are, at a fixed large size scaled down to the node's.
+        font.pixelSize: Studio.SvgHelper.textLayoutPixels
+        textScale: tool.textNode ? Math.max(1e-6, tool.textNode.fontSize) / Studio.SvgHelper.textLayoutPixels : 1
+        font.weight: tool.textNode ? tool.textNode.fontWeight : Font.Normal
+        font.italic: tool.textNode ? tool.textNode.italic : false
+        font.letterSpacing: tool.textNode ? tool.textNode.letterSpacing * Studio.SvgHelper.textLayoutPixels : 0
+        font.hintingPreference: Font.PreferNoHinting
+        horizontalAlignment: ({ Center: TextEdit.AlignHCenter, Right: TextEdit.AlignRight, Justify: TextEdit.AlignJustify })[tool.textNode ? tool.textNode.textAlign : "Left"] ?? TextEdit.AlignLeft
+        // Selected letters keep the node's own colour, unless it would not read
+        // on the selection's: a fill as light or dark as the highlight.
+        selectedTextColor: {
+            const fill = Qt.color(tool.textNode ? tool.textNode.fillColor : palette.text)
+            const reads = fill.a > 0.5 && Math.abs(Studio.NewShapeStyle.luminance(fill) - Studio.NewShapeStyle.luminance(palette.highlight)) > 0.2
+            return reads ? fill : palette.highlightedText
+        }
+    }
+
+    Studio.OverlayShape {
+        visible: tool.textNode !== null
+        ShapePath {
+            strokeColor: palette.highlight
+            strokeWidth: 1
+            strokeStyle: ShapePath.DashLine
+            fillColor: "transparent"
+            startX: tool.editToScreen(0, 0).x
+            startY: tool.editToScreen(0, 0).y
+            PathLine { x: tool.editToScreen(tool.boxWidth, 0).x; y: tool.editToScreen(tool.boxWidth, 0).y }
+            PathLine { x: tool.editToScreen(tool.boxWidth, tool.boxHeight).x; y: tool.editToScreen(tool.boxWidth, tool.boxHeight).y }
+            PathLine { x: tool.editToScreen(0, tool.boxHeight).x; y: tool.editToScreen(0, tool.boxHeight).y }
+            PathLine { x: tool.editToScreen(0, 0).x; y: tool.editToScreen(0, 0).y }
+        }
+    }
+
+    // The wrap-width handle on the right edge.
+    DragHandle {
+        tool: tool
+        visible: tool.textNode !== null
+        pos: tool.editToScreen(tool.boxWidth, tool.boxHeight / 2)
+        editText: i18n("Set Wrap Width")
+        dragged: p => {
+            let l = tool.editToLocal(p.x, p.y)
+            tool.setProp(tool.textNode, "wrapWidth", Math.max(1, tool.whole(l.x)))
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 8
+            height: 20
+            radius: 4
+            color: palette.base
+            border.color: palette.highlight
+            border.width: 2
+        }
+    }
+}

@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import Studio as Studio
+
+// Base for the nodes that take one 3D object and hand it on changed: the
+// target's lights and world pass through, and a subclass says what `shapes` become.
+Studio.Object3D {
+    id: root
+
+    property Item target
+    sources: root.target ? [root.target] : []
+    onTargetChanged: if (root.target) root.target.consumer = root
+
+    lights: root.target ? root.target.lights : []
+    world: root.target ? root.target.world : null
+}

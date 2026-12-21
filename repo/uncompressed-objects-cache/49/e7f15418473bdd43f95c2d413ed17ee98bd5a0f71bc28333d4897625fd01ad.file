@@ -1,0 +1,448 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// Every press on the lanes, decided in one place: a click selects - Shift
+// for a range, Ctrl to toggle - a drag on a clip moves the selection, a drag
+// on an end trims, a drag on empty track draws a rubber band, and the razor,
+// ripple and spacer tools change what those mean. Where two clips meet, the
+// cut itself rolls; with the trim tool a drag on a clip slips what it shows,
+// and with Alt slides it between its neighbours; a middle-button drag does
+// the same whatever the tool. A clip goes with the clips linked to it, unless
+// Alt is held. On a captions clip's cues a click picks
+// a cue, a drag moves it or by its ends retimes it, and a double-click types
+// its words; its name strip still moves the clip. Near an edge the view
+// scrolls along.
+// The edits work the drags out and the gesture draws them; nothing is
+// written until the drag is let go.
+MouseArea {
+    id: pointer
+
+    required property Studio.NodeManager manager
+    required property Studio.TimelineTracks tracks
+    required property Studio.TimelineEdits edits
+    required property Studio.TimeAxis axis
+    required property Studio.TimelineClock clock
+    required property Studio.TimelineSelection selection
+    required property Studio.TimelineGesture gesture
+    required property Studio.LaneStack stack
+    required property Studio.TimelineCommands commands
+    // What takes the keys on a press.
+    required property Item keysTo
+    required property Repeater clipItems
+    readonly property real scrollY: pointer.stack.contentY
+
+    acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+    hoverEnabled: true
+    preventStealing: true
+
+    // "" idle; "clip", "trim", "band", "envelope", "slip", "slide", "cue" while
+    // waiting for the drag threshold; then "move", "dragging" (a trim, roll,
+    // slip, slide or the spacer), "banding", "enveloping" or "cueing".
+    property string mode: ""
+    // The clip after a cut being rolled.
+    property int pressPartner: -1
+    property point pressPos
+    property real pressTime: 0
+    property int pressClip: -1
+    property var pressRef: null
+    property string pressEdge: ""
+    property string pressHandle: ""
+    // The cue pressed and the part of it grabbed, as CaptionCues.hit has it, or null.
+    property var pressCue: null
+    property int pressModifiers: 0
+    // The button the gesture is held by: another one pressed or let go meanwhile changes nothing.
+    property int pressButton: Qt.NoButton
+    property bool pressWasSelected: false
+    property point lastPos
+    property int lastModifiers: 0
+
+    readonly property bool banding: mode === "banding"
+    property real bandTime0: 0
+    property real bandY0: 0
+    property real bandTime1: 0
+    property real bandY1: 0
+    property var bandBase: []
+    readonly property point bandFrom: Qt.point(axis.viewXOf(bandTime0), bandY0 - scrollY)
+    readonly property point bandTo: Qt.point(axis.viewXOf(bandTime1), bandY1 - scrollY)
+
+    // The pressed clip as it was when the gesture began.
+    property var pressRow: null
+
+    function row(i) { return i >= 0 ? pointer.tracks.clip(i) : null }
+    function laneLocked(lane) { let l = pointer.stack.laneInfo(lane); return !!(l && l.locked) }
+
+    // What is under (x, y): { index, edge, handle, partner, cue } - the clip,
+    // which end a press would trim ("roll" on the cut between it and
+    // `partner`, the clip after it), which envelope handle it would grab, and
+    // which of a captions clip's cues.
+    function hitAt(x, y) {
+        let cy = y + pointer.scrollY
+        // Just past a clip's end still reaches its end.
+        let found = pointer.tracks.clipNear(x, cy, pointer.axis.timeScale, pointer.axis.scrollX)
+        if (found < 0) return { index: -1, edge: "", handle: "", partner: -1, cue: null }
+        let r = pointer.row(found)
+        let x0 = pointer.axis.viewXOf(r.start), x1 = pointer.axis.viewXOf(r.end)
+        let grip = Math.min(10, (x1 - x0) / 4)
+        let edge = x - x0 <= grip ? "left" : x1 - x <= grip + 2 ? "right" : ""
+        let item = pointer.clipItems.itemAt(found)
+        let handle = item && !pointer.gesture.razorArmed && !pointer.gesture.spacerArmed ? item.envelopeHit(x - pointer.axis.viewXOf(r.start), cy - item.y) : ""
+        if (handle) return { index: found, edge: "", handle: handle, partner: -1, cue: null }
+        // A cue, even by the clip's ends: the clip is trimmed by its name strip there.
+        let tools = pointer.gesture.razorArmed || pointer.gesture.spacerArmed || pointer.gesture.trimArmed
+        let cue = item && !tools && !pointer.laneLocked(r.lane) ? item.cueHit(x - x0, cy - item.y) : null
+        if (cue) return { index: found, edge: "", handle: "", partner: -1, cue: cue }
+        // Where it meets another clip, the few pixels either side of the cut roll it.
+        if (edge !== "" && !pointer.gesture.rippleArmed && !pointer.gesture.razorArmed) {
+            let other = pointer.tracks.neighbour(found, edge === "right")
+            let o = other >= 0 ? pointer.row(other) : null
+            let at = edge === "right" ? r.end : r.start
+            if (o && Math.abs((edge === "right" ? o.start : o.end) - at) < 1 && Math.abs(x - pointer.axis.viewXOf(at)) <= 5)
+                return { index: edge === "right" ? found : other, edge: "roll", handle: "", partner: edge === "right" ? other : found, cue: null }
+        }
+        return { index: found, edge: edge, handle: "", partner: -1, cue: null }
+    }
+
+    function updateHover(x, y, modifiers) {
+        pointer.gesture.razorAt = -1
+        if (pointer.gesture.spacerArmed) {
+            pointer.gesture.hoverClip = -1
+            pointer.gesture.hoverEdge = ""
+            pointer.cursorShape = Qt.SplitHCursor
+            return
+        }
+        let hit = pointer.hitAt(x, y)
+        let locked = hit.index >= 0 && (pointer.laneLocked(pointer.row(hit.index).lane)
+                                         || (hit.partner >= 0 && pointer.laneLocked(pointer.row(hit.partner).lane)))
+        pointer.gesture.hoverClip = hit.index
+        pointer.gesture.hoverEdge = locked || pointer.gesture.razorArmed ? "" : hit.edge
+        pointer.gesture.hoverPartner = hit.partner
+        if (pointer.gesture.razorArmed && hit.index >= 0 && !locked) pointer.gesture.razorAt = pointer.edits.cutTime(pointer.axis.timeAt(x), pointer.clock.snapsNow(modifiers))
+        pointer.cursorShape = pointer.gesture.razorArmed && hit.index >= 0 && !locked ? Qt.CrossCursor
+            : locked ? Qt.ArrowCursor
+            : hit.handle === "level" ? Qt.SizeVerCursor
+            : hit.handle === "point" ? Qt.SizeAllCursor
+            : hit.cue ? (hit.cue.part === "body" ? Qt.ArrowCursor : Qt.SizeHorCursor)
+            : hit.edge === "roll" ? Qt.SplitHCursor
+            : hit.handle !== "" || hit.edge !== "" ? Qt.SizeHorCursor
+            // The trim tool's body: what the clip shows slips under it, or with Alt the clip slides.
+            : pointer.gesture.trimArmed && hit.index >= 0 ? (modifiers & Qt.AltModifier ? Qt.OpenHandCursor : Qt.SizeAllCursor)
+            : Qt.ArrowCursor
+    }
+    // Alt pressed or let go over a clip changes what a drag would do; the cursor follows.
+    Connections {
+        target: Studio.ModifierWatcher
+        function onModifiersChanged() { if (pointer.containsMouse && !pointer.pressed) pointer.updateHover(pointer.mouseX, pointer.mouseY, Studio.ModifierWatcher.modifiers) }
+    }
+
+    onExited: {
+        pointer.gesture.hoverClip = -1
+        pointer.gesture.hoverEdge = ""
+        pointer.gesture.hoverPartner = -1
+        pointer.gesture.razorAt = -1
+    }
+
+    // A cue's words being typed over the clips: a press there is the box's own.
+    function onTyping(x, y) {
+        for (let i = 0; i < pointer.clipItems.count; ++i) {
+            let cues = pointer.cuesOf(i)
+            if (cues && cues.onTyping(pointer, x, y)) return true
+        }
+        return false
+    }
+
+    onPressed: (mouse) => {
+        if (pointer.pressedButtons & ~mouse.button) return
+        pointer.pressButton = mouse.button
+        if (pointer.onTyping(mouse.x, mouse.y)) {
+            mouse.accepted = false
+            return
+        }
+        pointer.keysTo.forceActiveFocus()
+        pointer.pressPos = Qt.point(mouse.x, mouse.y)
+        pointer.lastPos = pointer.pressPos
+        pointer.pressTime = pointer.axis.timeAt(mouse.x)
+        pointer.pressModifiers = mouse.modifiers
+        pointer.lastModifiers = mouse.modifiers
+        // The middle button takes the clip under it for a slip, never an end, a cut, a line or a cue.
+        const middle = mouse.button === Qt.MiddleButton
+        let hit = middle ? { index: pointer.tracks.clipNear(mouse.x, mouse.y + pointer.scrollY, pointer.axis.timeScale, pointer.axis.scrollX),
+                             edge: "", handle: "", partner: -1, cue: null }
+                         : pointer.hitAt(mouse.x, mouse.y)
+        pointer.pressClip = hit.index
+        pointer.pressEdge = hit.edge
+        pointer.pressHandle = hit.handle
+        pointer.pressCue = hit.cue
+        pointer.pressPartner = hit.partner
+        pointer.pressRow = pointer.row(hit.index)
+        let ref = hit.index >= 0 ? pointer.tracks.clip(hit.index).targetRef : null
+        pointer.pressRef = ref
+        let locked = hit.index >= 0 && pointer.laneLocked(pointer.pressRow.lane)
+
+        // With the trim tool, Alt on a clip slides it rather than singling it out.
+        let alone = !!(mouse.modifiers & Qt.AltModifier) && !(pointer.gesture.trimArmed && !hit.edge && !hit.handle)
+        if (mouse.button === Qt.RightButton) {
+            if (ref && !pointer.selection.isSelected(ref)) pointer.selection.select([ref], false, alone)
+            // On a volume point, or a line with points: their menu.
+            if (hit.handle && !locked && pointer.envelopeCall(hit.index, mouse.x, mouse.y, (env, p) => env.openMenu(hit.handle, p.x, p.y))) return
+            let cues = pointer.cuesOf(hit.index)
+            if (cues) cues.edits.select(hit.cue ? hit.cue.index : -1)
+            menu.load().openFor(ref ? pointer.tracks.clip(hit.index) : null, pointer.clock.toFrame(pointer.pressTime),
+                         pointer.tracks.laneAt(mouse.y + pointer.scrollY), cues)
+            return
+        }
+        if (!pointer.clock.groupItem) return
+
+        // A middle-button drag on a clip slips what it shows (Alt: slides it), as the trim tool's does.
+        if (middle) {
+            if (!ref) return
+            pointer.pressWasSelected = pointer.selection.pick(ref, 0, false)
+            if (locked) return
+            let cues = pointer.cuesOf(hit.index)
+            if (cues) cues.edits.select(-1)
+            pointer.gesture.pressedClip = hit.index
+            pointer.mode = mouse.modifiers & Qt.AltModifier ? "slide" : "slip"
+            pointer.cursorShape = pointer.mode === "slide" ? Qt.OpenHandCursor : Qt.SizeAllCursor
+            return
+        }
+        if (pointer.gesture.razorArmed) {
+            if (!ref || locked) return
+            pointer.commands.cutClipAt(ref, pointer.edits.cutTime(pointer.pressTime, pointer.clock.snapsNow(mouse.modifiers)), alone)
+            return
+        }
+        if (pointer.gesture.spacerArmed) return pointer.startDrag("spacer")
+        if (!ref) {
+            pointer.mode = "band"
+            return
+        }
+        pointer.pressWasSelected = pointer.selection.pick(ref, mouse.modifiers, alone)
+        if (locked || (hit.partner >= 0 && pointer.laneLocked(pointer.row(hit.partner).lane))) return
+        // Pressed anywhere but on a cue, a captions clip lets go of the cue picked on it, so Delete takes the clip.
+        let cues = pointer.cuesOf(hit.index)
+        if (cues && !hit.cue) cues.edits.select(-1)
+        if (hit.cue) {
+            pointer.mode = "cue"
+            return
+        }
+        pointer.gesture.pressedClip = hit.index
+        pointer.mode = hit.handle ? "envelope" : hit.edge ? "trim"
+            : pointer.gesture.trimArmed ? (mouse.modifiers & Qt.AltModifier ? "slide" : "slip") : "clip"
+    }
+
+    onPositionChanged: (mouse) => {
+        if (!pressed) return pointer.updateHover(mouse.x, mouse.y, mouse.modifiers)
+        pointer.lastPos = Qt.point(mouse.x, mouse.y)
+        pointer.lastModifiers = mouse.modifiers
+        pointer.follow()
+    }
+
+    // Everything a pointer move or a scroll step changes.
+    function follow() {
+        let far = Math.hypot(pointer.lastPos.x - pointer.pressPos.x, pointer.lastPos.y - pointer.pressPos.y) >= Qt.styleHints.startDragDistance
+        if (far) {
+            if (["clip", "trim", "slip", "slide"].includes(pointer.mode)) pointer.startDrag(pointer.mode)
+            else if (pointer.mode === "band") pointer.startBand()
+            else if (pointer.mode === "envelope") pointer.startEnvelope()
+            else if (pointer.mode === "cue") pointer.mode = "cueing"
+        }
+        if (pointer.mode === "move" || pointer.mode === "dragging")
+            pointer.gesture.draw(pointer.edits.dragTo(pointer.axis.timeAt(pointer.lastPos.x), pointer.lastPos.y + pointer.scrollY, pointer.clock.snapsNow(pointer.lastModifiers)))
+        else if (pointer.mode === "banding") pointer.updateBand()
+        else if (pointer.mode === "enveloping") pointer.updateEnvelope()
+        else if (pointer.mode === "cueing") pointer.updateCue()
+    }
+
+    // The drag the press grabbed (`how` as the edits name it), drawn by the gesture as the edits answer.
+    function startDrag(how) {
+        let drawn = pointer.edits.startDrag(how, pointer.pressClip, pointer.pressEdge, pointer.pressPartner, pointer.pressModifiers, pointer.pressTime, pointer.selection.refs)
+        pointer.mode = ""
+        if (!drawn) return
+        pointer.gesture.begin()
+        pointer.gesture.draw(drawn)
+        pointer.mode = how === "clip" ? "move" : "dragging"
+    }
+
+    function endMove() {
+        pointer.gesture.settle()
+        if (!pointer.gesture.moveValid) pointer.gesture.moveRefused(pointer.gesture.moveRefs)
+        pointer.gesture.end(() => pointer.edits.writeDrag())
+    }
+
+    // ---- the rubber band
+    function startBand() {
+        pointer.bandTime0 = pointer.pressTime
+        pointer.bandY0 = pointer.pressPos.y + pointer.scrollY
+        pointer.bandBase = pointer.pressModifiers & (Qt.ShiftModifier | Qt.ControlModifier) ? pointer.selection.refs.slice() : []
+        pointer.mode = "banding"
+    }
+
+    function updateBand() {
+        pointer.bandTime1 = pointer.axis.timeAt(pointer.lastPos.x)
+        pointer.bandY1 = pointer.lastPos.y + pointer.scrollY
+        let laneOf = (y) => {
+            let lane = pointer.tracks.laneAt(y)
+            return lane < 0 ? 0 : Math.min(pointer.tracks.laneCount - 1, lane)
+        }
+        let hits = pointer.tracks.clipsIn(pointer.bandTime0, pointer.bandTime1, laneOf(pointer.bandY0), laneOf(pointer.bandY1))
+        let picked = pointer.bandBase.slice()
+        for (let ref of hits) {
+            let at = picked.indexOf(ref)
+            if (at < 0) picked.push(ref)
+            else if (pointer.pressModifiers & Qt.ControlModifier) picked.splice(at, 1)
+        }
+        pointer.selection.select(picked, false, !!(pointer.pressModifiers & Qt.AltModifier))
+
+    }
+
+    // ---- a clip's fades and a sound's volume: AudioEnvelope works the drag out, the gesture holds it until let go.
+    // `call(env, point)` on clip `index`'s envelope, the pointer at (x, y) in its coordinates.
+    function envelopeCall(index, x, y, call) {
+        let item = index >= 0 ? pointer.clipItems.itemAt(index) : null
+        return item ? call(item.envelope, pointer.mapToItem(item.envelope, x, y)) : null
+    }
+    function startEnvelope() {
+        const t = pointer.clock.toFrame(pointer.axis.timeAt(pointer.pressPos.x))
+        pointer.gesture.envelopeDrag = pointer.envelopeCall(pointer.pressClip, pointer.pressPos.x, pointer.pressPos.y,
+                                                            (env, p) => env.startDrag(pointer.pressHandle, p.x, p.y, t))
+        pointer.mode = pointer.gesture.envelopeDrag ? "enveloping" : ""
+    }
+
+    function updateEnvelope() {
+        const d = pointer.gesture.envelopeDrag, t = pointer.clock.toFrame(pointer.axis.timeAt(pointer.lastPos.x))
+        const next = d ? pointer.envelopeCall(pointer.pressClip, pointer.lastPos.x, pointer.lastPos.y, (env, p) => env.dragTo(d, p.x, p.y, t)) : null
+        if (next) pointer.gesture.envelopeDrag = next
+    }
+
+    function endEnvelope() {
+        const d = pointer.gesture.envelopeDrag
+        pointer.gesture.envelopeDrag = null
+        if (d) pointer.envelopeCall(pointer.pressClip, 0, 0, env => env.commit(d))
+    }
+
+    // ---- a captions clip's cues
+    // The cues drawn on clip `index`, when it is a captions clip.
+    function cuesOf(index) {
+        let item = index >= 0 ? pointer.clipItems.itemAt(index) : null
+        return item && item.kind === "captions" ? item.captionCues : null
+    }
+    function updateCue() {
+        let cues = pointer.cuesOf(pointer.pressClip)
+        if (!cues) return
+        // The edge dragged lands on a frame, as clips do, and catches on the playhead when let near it.
+        let near = pointer.clock.snapsNow(pointer.lastModifiers) ? 8 / pointer.axis.timeScale : -1
+        cues.drag = cues.dragAt(pointer.pressCue.index, pointer.pressCue.part, pointer.pressTime, pointer.axis.timeAt(pointer.lastPos.x),
+                                t => pointer.clock.toFrame(t), pointer.clock.playheadTime, near)
+    }
+
+    onReleased: (mouse) => {
+        if (mouse.button !== pointer.pressButton) return
+        // Where it is let go counts, whether or not a move reported it.
+        pointer.lastPos = Qt.point(mouse.x, mouse.y)
+        pointer.lastModifiers = mouse.modifiers
+        pointer.follow()
+        let mode = pointer.mode
+        pointer.mode = ""
+        pointer.gesture.pressedClip = -1
+        pointer.gesture.snapAt = -1
+        if (mode === "move") pointer.endMove()
+        else if (mode === "dragging") pointer.gesture.end(() => pointer.edits.writeDrag())
+        else if (mode === "enveloping") pointer.endEnvelope()
+        else if (mode === "cueing") pointer.cuesOf(pointer.pressClip)?.writeDrag()
+        else if (mode === "cue") {
+            // A click on a cue picks it, and the playhead goes to its first frame: the playhead
+            // stands on frames, and the one before a cue starting between two does not show it.
+            let cues = pointer.cuesOf(pointer.pressClip)
+            if (cues) {
+                cues.edits.select(pointer.pressCue.index)
+                pointer.clock.requestSeek(pointer.clock.frameAfter(cues.groupStartOf(pointer.pressCue.index)))
+            }
+        }
+        else if (mode === "band") {
+            // A click on empty track: nothing selected, and the playhead there.
+            if (!(mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier))) pointer.selection.clear()
+            pointer.clock.requestSeek(pointer.pressTime)
+        } else if (mode === "clip" && pointer.pressWasSelected && !(mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier))) {
+            // A click on one of several selected clips picks it alone - if it
+            // is still there: a double-click opens a group under the pointer.
+            if (pointer.tracks.clipFor(pointer.pressRef).targetRef) pointer.selection.select([pointer.pressRef], false, !!(mouse.modifiers & Qt.AltModifier))
+        }
+        pointer.updateHover(mouse.x, mouse.y, mouse.modifiers)
+    }
+
+    // Puts the drag in flight down unwritten; whatever was carried eases home.
+    function cancel() {
+        pointer.mode = ""
+        pointer.gesture.settle()
+        pointer.gesture.pressedClip = -1
+        pointer.gesture.snapAt = -1
+        pointer.gesture.envelopeDrag = null
+        let cues = pointer.cuesOf(pointer.pressClip)
+        if (cues) cues.drag = null
+        pointer.gesture.end(null)
+    }
+    onCanceled: pointer.cancel()
+
+    // A double-click opens a group clip.
+    onDoubleClicked: (mouse) => {
+        if (mouse.button === Qt.MiddleButton) return
+        let hit = pointer.hitAt(mouse.x, mouse.y)
+        // A line with no level, fade or point set yet runs flat through the
+        // middle of the clip, where a double-click is meant for the clip: it
+        // opens it, and the line takes points once it has been shaped.
+        if (hit.handle === "level" && !pointer.envelopeCall(hit.index, mouse.x, mouse.y, env => env.shaped)) hit.handle = ""
+        // On a sound's line, a point added; on a point, taken away.
+        if (hit.handle && !pointer.laneLocked(pointer.row(hit.index).lane))
+            return pointer.envelopeCall(hit.index, mouse.x, mouse.y, (env, p) => env.doubleClick(hit.handle, p.x, p.y))
+        if (hit.index < 0 || hit.edge || hit.handle || pointer.gesture.razorArmed || pointer.gesture.spacerArmed) return
+        // On a cue: its words, typed over it.
+        if (hit.cue) return pointer.cuesOf(hit.index).editWords(hit.cue.index)
+        const clip = pointer.tracks.clip(hit.index)
+        // A clip whose file moved is found again; a group is opened.
+        if (clip.leaf && clip.leaf.sourceMissing === true) pointer.commands.relink(clip.leaf)
+        else pointer.commands.enterGroup(clip)
+    }
+
+    // Near either end the view scrolls along, faster the closer the pointer.
+    Timer {
+        interval: 16
+        repeat: true
+        running: pointer.pressed && ["move", "dragging", "banding", "enveloping", "cueing"].includes(pointer.mode)
+
+        onTriggered: {
+            let margin = 36, x = pointer.lastPos.x, y = pointer.lastPos.y
+            let dx = x < margin ? -(margin - x) : x > pointer.width - margin ? x - (pointer.width - margin) : 0
+            let dy = pointer.mode === "move" || pointer.mode === "banding"
+                ? (y < margin / 2 ? -(margin / 2 - y) : y > pointer.height - margin / 2 ? y - (pointer.height - margin / 2) : 0) : 0
+            if (!dx && !dy) return
+            if (dx) {
+                let max = Math.max(0, pointer.axis.contentWidth - pointer.axis.viewWidth / 2)
+                // Zoomed out past fit, the content may start right of the edge: it stays put there.
+                pointer.axis.scrollX = Math.max(Math.min(0, pointer.axis.scrollX), Math.min(max, pointer.axis.scrollX + dx * 0.5))
+            }
+            if (dy) {
+                pointer.stack.contentY += dy * 0.4
+                pointer.stack.clamp()
+            }
+            pointer.follow()
+        }
+    }
+
+    Studio.MenuLoader {
+        id: menu
+        sourceComponent: ClipMenu {
+            manager: pointer.manager
+            tracks: pointer.tracks
+            edits: pointer.edits
+            clock: pointer.clock
+            selection: pointer.selection
+            commands: pointer.commands
+            keys: pointer.keysTo
+        }
+    }
+    readonly property alias clipMenu: menu
+}

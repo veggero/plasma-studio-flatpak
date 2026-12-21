@@ -1,0 +1,296 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// The header's suggested nodes, in their groups, then the recent ones. As
+// the selection changes the buttons that no longer apply shrink away, the new
+// ones grow in and the rest slide over to make room. A narrow window drops
+// whole buttons from the end rather than cutting one in half; once not even
+// the first two fit with their labels, they all show as icons, their names
+// in the tooltips, and only then drop. What is dropped is still one click
+// away, in the menu of a button after the last one that stays.
+Item {
+    id: strip
+
+    required property NodeSuggestions suggestions
+    property string activeTool: ""
+
+    signal activated(string component, bool combine)
+    signal dropped(string component)
+
+    clip: true
+
+    // The More menu, once it has been opened (made then).
+    readonly property var moreMenu: moreMenuLoader.item
+
+    // [{ key, type, ... }]: a divider before each group, "Recent" before the recent ones.
+    readonly property var entries: {
+        let out = []
+        let button = (e, combine) => ({ key: "button:" + e.component, type: "button", component: e.component,
+                                        text: e.text, icon: e.icon, iconOnly: !!e.iconOnly,
+                                        live: e.enabled !== false, combine: !!combine })
+        let mark = (key, type) => ({ key: key, type: type, component: "", text: "", icon: "",
+                                     iconOnly: false, live: true, combine: false })
+        for (const group of strip.suggestions.context) {
+            out.push(mark("divider:" + group.map(e => e.component).join(","), "divider"))
+            for (const e of group) out.push(button(e, e.combine))
+        }
+        if (strip.suggestions.recent.length > 0) {
+            out.push(mark("divider:recent", "divider"))
+            out.push(mark("label:recent", "label"))
+            for (const e of strip.suggestions.recent) out.push(button(e, false))
+        }
+        return out
+    }
+
+    // Whether the buttons show only their icons: not even the first two fit
+    // with their labels, beside the More button when not all of them would.
+    readonly property bool compact: strip.leadWidth > (strip.labelledWidth > strip.width ? strip.width - strip.moreRoom : strip.width)
+    // How wide the cells up to the second button that stays are with their labels.
+    property real leadWidth: 0
+    // How wide all the cells that stay are with their labels.
+    property real labelledWidth: 0
+    function measure() {
+        let sum = 0, buttons = 0, all = 0
+        for (let i = 0; i < repeater.count; ++i) {
+            let item = repeater.itemAt(i)
+            if (!item || item.leaving) continue
+            all += item.labelledWidth
+            if (buttons >= 2) continue
+            sum += item.labelledWidth
+            if (item.type === "button") ++buttons
+        }
+        strip.leadWidth = sum
+        strip.labelledWidth = all
+    }
+    function remeasure() { remeasureSoon.restart() }
+    Timer { id: remeasureSoon; interval: 0; onTriggered: strip.measure() }
+
+    Studio.PresenceModel { id: cells }
+    // What is there when the window opens is simply there.
+    property bool settled: false
+    // While the pointer is on the strip what it offers holds still, so the
+    // node a click adds does not slide another one under the next click.
+    HoverHandler { id: pointer }
+    onEntriesChanged: {
+        if (!pointer.hovered) cells.sync(strip.entries)
+        // What the menu lists was what was left out as it opened.
+        if (strip.moreMenu) strip.moreMenu.close()
+    }
+    onWidthChanged: if (strip.moreMenu) strip.moreMenu.close()
+    Connections {
+        target: pointer
+        function onHoveredChanged() { if (!pointer.hovered) cells.sync(strip.entries) }
+    }
+    Component.onCompleted: {
+        cells.sync(strip.entries)
+        strip.settled = true
+    }
+
+    // Whether some button does not fit: then the last ones make room for the
+    // button holding what is left out. The cells keep their places whether
+    // they show or not, so this does not depend on what fits.
+    readonly property bool overflows: row.width > strip.width + 0.5
+    // How far the buttons that show may reach.
+    readonly property real reach: strip.overflows ? strip.width - strip.moreRoom : strip.width
+    readonly property real moreRoom: more.width + Kirigami.Units.smallSpacing
+    // Where the last cell that shows ends, one still shrinking away included.
+    readonly property real shownEnd: {
+        let end = 0
+        for (let i = 0; i < repeater.count; ++i) {
+            let item = repeater.itemAt(i)
+            if (item && item.fits) end = Math.max(end, item.x + item.width)
+        }
+        return end
+    }
+    // Whether the node armed to be drawn is one left out: the More button shows it armed.
+    readonly property bool armedAway: {
+        if (strip.activeTool === "") return false
+        for (let i = 0; i < repeater.count; ++i) {
+            let item = repeater.itemAt(i)
+            if (item && item.type === "button" && item.component === strip.activeTool && !item.leaving) return !item.fits
+        }
+        return false
+    }
+    // The buttons left out, with a separator where their groups part.
+    function leftOut() {
+        let out = []
+        for (let i = 0; i < repeater.count; ++i) {
+            let item = repeater.itemAt(i)
+            if (!item || item.leaving || item.fits) continue
+            if (item.type === "divider") { if (out.length > 0 && out[out.length - 1].type !== "divider") out.push({ type: "divider" }) }
+            else if (item.type === "button") out.push({ type: "button", component: item.component, text: item.text,
+                                                        icon: item.icon, live: item.live, combine: item.combine })
+        }
+        if (out.length > 0 && out[out.length - 1].type === "divider") out.pop()
+        return out
+    }
+
+    // Whether the first button from cell `i` on fits: a divider or label
+    // shows only with a button beside it that stays.
+    function leadFits(i) {
+        for (let j = i; j < repeater.count; ++j) {
+            let item = repeater.itemAt(j)
+            if (item && item.type === "button" && !item.leaving) return item.fits
+        }
+        return false
+    }
+
+    Row {
+        id: row
+        anchors.verticalCenter: parent.verticalCenter
+        height: strip.height
+
+        Repeater {
+            id: repeater
+            model: cells
+            delegate: Item {
+                id: cell
+                required property int index
+                required property int uid
+                required property bool leaving
+                required property string type
+                required property string component
+                required property string text
+                required property string icon
+                required property bool iconOnly
+                required property bool live
+                required property bool combine
+
+                // 0 away, 1 in its place; it grows in and shrinks out.
+                property real presence: strip.settled ? 0 : 1
+                Component.onCompleted: cell.presence = Qt.binding(() => cell.leaving ? 0 : 1)
+                Behavior on presence {
+                    NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                }
+                onPresenceChanged: if (cell.leaving && cell.presence <= 0) Qt.callLater(() => cells.drop(cell.uid))
+
+                // The gap before each cell; a divider keeps one after it too.
+                readonly property real gap: Kirigami.Units.smallSpacing
+                readonly property real trail: cell.type === "divider" ? Kirigami.Units.smallSpacing : 0
+                readonly property real contentWidth: content.item ? content.item.implicitWidth : 0
+                readonly property real labelledWidth: (cell.type === "button" && !cell.iconOnly && content.item
+                                                       ? content.item.labelledWidth : cell.contentWidth) + cell.gap + cell.trail
+                onLabelledWidthChanged: strip.remeasure()
+                onLeavingChanged: strip.remeasure()
+                width: (cell.contentWidth + cell.gap + cell.trail) * cell.presence
+                height: row.height
+                clip: cell.presence < 1
+                readonly property bool fits: cell.type === "button" ? cell.x + cell.width <= strip.reach
+                                                                    : strip.leadFits(cell.index + 1)
+
+                Loader {
+                    id: content
+                    x: (cell.width - width + (cell.gap - cell.trail) * cell.presence) / 2
+                    width: cell.contentWidth
+                    height: content.item ? content.item.implicitHeight : 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    enabled: !cell.leaving && cell.fits
+                    visible: cell.fits
+                    // Seen only in the last half of the way in, so what leaves has
+                    // faded before what arrives shows: never two buttons on one spot.
+                    opacity: Math.max(0, cell.presence * 2 - 1)
+                    scale: 0.8 + 0.2 * cell.presence
+                    sourceComponent: cell.type === "divider" ? dividerCell : cell.type === "label" ? labelCell : buttonCell
+                }
+
+                Component {
+                    id: dividerCell
+                    // Implicitly as tall as the header's own dividers: the loader sizes it by that.
+                    Kirigami.Separator { implicitHeight: row.height - Kirigami.Units.smallSpacing * 2 }
+                }
+                Component {
+                    id: labelCell
+                    Label {
+                        text: i18n("Recent")
+                        color: Kirigami.Theme.disabledTextColor
+                        font: Kirigami.Theme.smallFont
+                    }
+                }
+                Component {
+                    id: buttonCell
+                    Studio.DraggableToolButton {
+                        objectName: cell.leaving ? "" : "suggestion_" + cell.component
+                        actionText: cell.text
+                        actionIcon: cell.icon
+                        actionComponent: cell.component
+                        iconOnly: cell.iconOnly || strip.compact
+                        buttonEnabled: cell.live
+                        activeTool: strip.activeTool
+                        combines: cell.combine
+                        onActivated: (component) => strip.activated(component, cell.combine)
+                        onDropped: (component) => strip.dropped(component)
+                    }
+                }
+            }
+        }
+    }
+
+    ToolButton {
+        id: more
+        objectName: "suggestionsMore"
+        x: strip.shownEnd + Kirigami.Units.smallSpacing
+        anchors.verticalCenter: parent.verticalCenter
+        visible: strip.overflows
+        icon.name: "overflow-menu"
+        text: i18n("More nodes")
+        display: AbstractButton.IconOnly
+        focusPolicy: Qt.TabFocus
+        down: pressed || (!!strip.moreMenu && strip.moreMenu.visible)
+        // Checkable only so the style draws it checked; a click opens the menu instead.
+        checkable: true
+        checked: strip.armedAway
+        onClicked: {
+            more.checked = Qt.binding(() => strip.armedAway)
+            const menu = moreMenuLoader.load()
+            if (menu.visible) { menu.close(); return }
+            menu.entries = strip.leftOut()
+            menu.popup(more, 0, more.height)
+        }
+        ToolTip.text: i18n("The suggested nodes the window has no room for")
+        ToolTip.visible: hovered && !(strip.moreMenu && strip.moreMenu.visible)
+        ToolTip.delay: Kirigami.Units.toolTipDelay
+
+        Studio.MenuLoader {
+            id: moreMenuLoader
+            sourceComponent: Menu {
+                id: moreMenu
+                // Its button's, as made with it: a press on the button is inside it, so the close policy below holds.
+                parent: more
+                objectName: "suggestionsMoreMenu"
+                property var entries: []
+                // Pressing the button again closes it rather than closing and reopening it.
+                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                Instantiator {
+                    model: moreMenu.entries
+                    delegate: QtObject {
+                        required property var modelData
+                        readonly property var item: modelData.type === "divider" ? separator.createObject(null)
+                                                                                 : entry.createObject(null, { entry: modelData })
+                    }
+                    onObjectAdded: (index, object) => moreMenu.insertItem(index, object.item)
+                    onObjectRemoved: (index, object) => { moreMenu.removeItem(object.item); object.item.destroy() }
+                }
+            }
+        }
+        Component { id: separator; MenuSeparator {} }
+        Component {
+            id: entry
+            MenuItem {
+                property var entry
+                objectName: "more_" + entry.component
+                text: entry.text
+                icon.name: entry.icon
+                icon.color: Studio.NodeStyle.color(entry.component)
+                enabled: entry.live
+                onTriggered: strip.activated(entry.component, entry.combine)
+            }
+        }
+    }
+}

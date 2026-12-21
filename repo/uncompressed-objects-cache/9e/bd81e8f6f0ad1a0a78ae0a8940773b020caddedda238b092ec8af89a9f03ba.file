@@ -1,0 +1,207 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtCore
+import Studio as Studio
+import StudioEditor as Studio
+
+// The handful of nodes worth one click right now: those that suit what is
+// selected, in groups, and the ones added most recently. The header draws
+// them after Add node; everything else is one search away in the palette.
+QtObject {
+    id: root
+
+    required property var manager
+    // A stretch of sound picked out in the waveform view: what goes on a range comes first.
+    property bool audioRange: false
+
+    // [[{ component, text, icon, iconOnly, combine }]]: groups, drawn with a separator between.
+    readonly property var context: root.build()
+    // [{ component, text, icon }], newest first, none of which is already in `context`.
+    readonly property var recent: {
+        let shown = new Set([].concat(...root.context).map(e => e.component))
+        return root.remembered.filter(c => !shown.has(c) && root.exists(c)).slice(0, 2).map(c => root.entry(c))
+    }
+
+    // Called for every node added from the header or the palette.
+    function noteUsed(component) {
+        let list = [component, ...root.remembered.filter(c => c !== component)].slice(0, 8)
+        if (root.still) prefs.recentStill = list
+        else prefs.recent = list
+    }
+
+    readonly property Settings prefs: Settings {
+        category: "NodeSuggestions"
+        property var recent: []
+        property var recentStill: []
+    }
+    // A photo or a print plays nothing: the fades and sound effects last
+    // added to a video wait for the next video, a photo's grades for the next photo.
+    readonly property bool still: !(root.manager.documentFps > 0)
+    // The nodes added lately to this kind of project, newest first, as an
+    // array: a settings file gives a single one back as a plain string.
+    readonly property var remembered: [].concat((root.still ? prefs.recentStill : prefs.recent) || [])
+
+    // What to offer per kind of selection: groups of component names. An entry
+    // prefixed with "~" is a combine node, drawn as an icon and applied to the
+    // whole selection.
+    readonly property var table: ({
+        // Sources: the first grade, a reframe, the timing.
+        video:    [["RGBCurves", "LUT", "Transform", "PlaybackSpeed"], ["AutoSubtitles", "FadeIn", "Relight"]],
+        image:    [["Exposure", "RGBCurves", "Crop", "Transform"], ["Vignette", "Relight", "DropShadow"]],
+        raw:      [["Exposure", "WhiteBalance", "ToneEqualizer", "RGBCurves"], ["Crop", "NoiseReduction", "LocalContrast"]],
+        audio:    [["AudioMute", "AudioVolume", "AudioFadeIn", "AudioEqualizer"], ["AudioNoiseGate", "AudioCompressor"]],
+        // A range across lanes, which a header click wraps: the edits made to a stretch.
+        audioRange: [["AudioMute", "AudioVolume", "AudioFadeIn", "AudioEqualizer"]],
+        // An audio effect: the rest of a voice chain, then the room.
+        audioFx:  [["AudioEqualizer", "AudioCompressor", "AudioNoiseGate", "AudioLimiter"], ["AudioReverb", "AudioFadeOut"]],
+        text:     [["Transform", "AlongPath", "DropShadow", "FadeIn"], ["Outline", "Gradient"]],
+        vector:   [["Path", "Rectangle", "Circle", "Text"], ["~PathUnion", "~PathDifference", "~PathIntersection", "~PathExclusion"],
+                   ["Outline", "Gradient"]],
+        texture:  [["BlendMode", "Opacity", "Transform"], ["LuminanceRange", "Blur"]],
+        mask:     [["~MaskUnion", "~MaskDifference", "~MaskIntersection", "~MaskExclusion"], ["CircleMask", "GradientMask", "LuminanceRange", "PersonRange", "ObjectRange"]],
+        animated: [["AlongPath", "Transform", "LinearBlur"]],
+        // A grade on a picture: more grading, then where it applies.
+        color:    [["Exposure", "RGBCurves", "LUT", "Saturation"], ["CircleMask", "GradientMask", "PathMask", "PersonRange", "ObjectRange"]],
+        effect:   [["Vignette", "Sharpen", "Noise", "DropShadow"], ["CircleMask", "GradientMask"]],
+        geo:      [["Transform", "Crop", "Flip", "Perspective"], ["DropShadow", "Opacity"]],
+        // A control on a page: the other controls, then what dresses it.
+        interface: [["UIButton", "UISlider", "UITextField", "UIToggle"], ["Text", "DropShadow"]],
+        time:     [["FadeIn", "FadeOut", "PlaybackSpeed", "Reverse"], ["TimeRemapping", "AudioVolume"]],
+        // A group that lays out or runs what it holds: something to put in it.
+        layout:   [["Rectangle", "Circle", "Text", "Image"], ["LayoutGrid", "Repeat", "Scatter"]],
+        sequence: [["Video", "Image", "Text"], ["FadeIn", "FadeOut", "PlaybackSpeed"]],
+        d3:       [["Cube3D", "Sphere3D", "DirectionalLight3D"], ["Material3D", "Transform3D"]],
+        d3camera: [["Environment3D", "DirectionalLight3D", "SpotLight3D"], ["Cube3D", "Model3D", "Extrude3D"]],
+        d3light:  [["Transform3D", "LookAt3D"], ["DirectionalLight3D", "SpotLight3D", "PointLight3D", "Environment3D"]],
+        d3surface:[["ColorTexture3D", "NormalMap3D", "RoughnessMap3D"], ["UvTransform3D", "Material3D", "Transform3D"]],
+        capture:  [["CameraCapture", "ScreenCapture", "AudioCapture", "Text"], ["ChromaKey", "Record", "Stream"]],
+        output:   [["Export", "Stream", "Record", "Render"]],
+        scope:    [["Histogram", "Waveform", "Vectorscope", "RGBParade"]],
+        audioScope: [["AudioLevels", "Spectrogram"], ["AudioEqualizer", "AudioLimiter"]],
+        empty:    [["Video", "Image", "Audio"], ["Text", "Rectangle", "Circle"]],
+        // A page for print or a still, which is drawn on before anything is played.
+        page:     [["Path", "Rectangle", "Circle", "Text"], ["Image", "LayoutGrid"]],
+        // A page recorded or streamed: its sources, then what switches between them.
+        live:     [["CameraCapture", "ScreenCapture", "AudioCapture", "Text"], ["Image", "Scenes"]]
+    })
+
+    readonly property var available: new Set(Studio.JSDocParser.components)
+    function exists(component) { return root.available.has(component) }
+
+    // A combine node is only live while the selection has something to combine it with.
+    function entry(component, combine) {
+        let doc = Studio.JSDocParser.parse(component)
+        return { component: component, text: doc.name, icon: doc.icon || Studio.NodeStyle.icon(component),
+                 iconOnly: !!combine, combine: !!combine,
+                 enabled: !combine || root.manager.combineCandidates.some(c => c.component === component) }
+    }
+
+    // A group holding sound and nothing that draws: a podcast's lanes.
+    function soundOnly(node) {
+        return !!node && Studio.JSDocParser.getComponentName(node) === "Group" && node.targets.length > 0 && !(node.width > 0 && node.height > 0)
+    }
+
+    // Which row of `table` the selection reads as. Nothing selected in a group
+    // of sound alone, or the group itself, asks for what sound takes; nothing
+    // selected in a document that is one element, as an opened photo is, for
+    // what suits that element.
+    function selectionKey(node) {
+        if (!node) {
+            let page = root.manager.activeNode
+            // An element opened on its own, as a split-off sound: its footage's picture is dropped.
+            if (page && page.targets === undefined)
+                return Studio.SourceChain.soundOnly(page) ? "audio" : root.selectionKey(root.manager.elementBehind(page) || page)
+            return root.soundOnly(page) ? "audio" : "empty"
+        }
+        if (root.soundOnly(node)) return "audio"
+        let comp = Studio.JSDocParser.getComponentName(node)
+        let derives = (base) => Studio.JSDocParser.typeDerivesFrom(comp, base)
+        let element = root.manager.elementBehind(node) || node
+        let elementComp = Studio.JSDocParser.getComponentName(element)
+        let elementKind = Studio.NodeStyle.kindOf(element)
+        let kind = Studio.NodeStyle.kindOf(node)
+        // Something done to an element: behind one on the page, or made to wrap a target in the graph.
+        let onElement = element !== node || node.target !== undefined
+        // The timeline's Clip and Delay stand for the piece they time, which
+        // is what the sidebar shows for them: suggest for that piece.
+        if ((comp === "Clip" || comp === "Delay") && element !== node) return root.selectionKey(element)
+        // A page or a group selected asks for something to put on it.
+        if (comp === "Canvas" || comp === "Group" || comp === "Mask") return "empty"
+        if (derives("LayoutGrid") || derives("LayoutGroup")) return "layout"
+        if (comp === "Concatenate" || comp === "Scenes" || comp === "Transition") return "sequence"
+        if (kind === "d3") {
+            if (derives("Camera3D") || derives("Environment3D")) return "d3camera"
+            if (derives("Light3D") || derives("LookAt3D")) return "d3light"
+            if (derives("Material3D") || derives("Texture3D") || derives("UvTransform3D")) return "d3surface"
+            return "d3"
+        }
+        if (kind === "scope") return ["AudioLevels", "Spectrogram"].includes(comp) ? "audioScope" : "scope"
+        if (kind === "mask" || kind === "output" || kind === "capture" || kind === "interface") return kind
+        if (comp === "AlongPath" || (node.animations !== undefined && node.animations.length > 0)) return "animated"
+        if (kind === "text" || kind === "assist") return "text"
+        // Something done to an element asks for what goes with it, not for what suits the element.
+        if (onElement && kind === "color") return "color"
+        if (onElement && kind === "audio") return "audioFx"
+        if (onElement && kind === "effect") return "effect"
+        if (onElement && kind === "time") return "time"
+        if (onElement && kind === "geo" && !Studio.JSDocParser.isPlacementType(comp)) return "geo"
+        if (kind === "texture" || elementKind === "texture") return "texture"
+        if (elementComp === "RawImage") return "raw"
+        if (elementComp === "Video") return "video"
+        if (elementComp === "Image" || elementComp === "Gallery") return "image"
+        if (elementKind === "audio") return "audio"
+        if (elementKind === "text") return "text"
+        if (elementKind === "vector") return "vector"
+        return "empty"
+    }
+
+    // What the page on show is made for: "live" when something records or
+    // streams it, "still" when nothing renders it either, "" otherwise.
+    function pageUse() {
+        let page = root.manager.activeNode
+        if (!page || Studio.JSDocParser.getComponentName(page) !== "Canvas") return ""
+        let outputs = root.manager.consumersOf(page).map(c => Studio.JSDocParser.getComponentName(c))
+        if (outputs.some(c => c === "Record" || c === "Stream")) return "live"
+        return outputs.includes("Render") ? "" : "still"
+    }
+
+    function build() {
+        // Asked of the selection, its element and the page: re-asked on every change to the wiring.
+        if (root.manager.connections.count < 0) return []
+        let sel = root.manager.selectedNodes
+        let node = root.manager.selectedNode
+        let groups = []
+        let key = root.audioRange ? "audioRange" : root.selectionKey(node)
+        if (key === "empty") key = ({ live: "live", still: "page" })[root.pageUse()] ?? key
+        let rows = root.table[key] || []
+        // Several things selected that combine into one: the combine nodes come
+        // first - unless the selection's kind has combine nodes of its own, as
+        // shapes and masks do, which say it better than a sequence would.
+        let combine = root.manager.combineCandidates
+        if (sel.length > 1 && combine.length > 0 && !rows.some(g => g.some(c => c.startsWith("~"))))
+            groups.push(combine.slice(0, 4).map(c => ({ component: c.component, text: c.text, icon: c.icon,
+                                                        iconOnly: true, combine: true, enabled: true })))
+        // A photo opened on its own keeps its develop tools first and where they were whatever on it
+        // is picked, as a raw developer's panel does: a click on Exposure does not move Crop away
+        // from under the pointer. What suits the pick comes after them.
+        const doc = root.manager.activeNode
+        if (node && !root.audioRange && root.still && doc && doc.targets === undefined) {
+            const docKey = root.selectionKey(null)
+            if ((docKey === "raw" || docKey === "image") && key !== docKey
+                    && (root.manager.elementBehind(node) || node) === (root.manager.elementBehind(doc) || doc))
+                for (const g of root.table[docKey]) groups.push(g.filter(c => root.exists(c)).map(c => root.entry(c)))
+        }
+        const kept = new Set([].concat(...groups).map(e => e.component))
+        // Never the node already selected, unless it is a range that is being added to.
+        let selected = node && !root.audioRange ? Studio.JSDocParser.getComponentName(node) : ""
+        for (const g of rows) {
+            let list = g.filter(c => root.exists(c.replace("~", "")) && c.replace("~", "") !== selected && !kept.has(c.replace("~", "")))
+                        .map(c => root.entry(c.replace("~", ""), c.startsWith("~")))
+                        .filter(e => !e.combine || ![].concat(...groups).some(x => x.component === e.component))
+            if (list.length > 0) groups.push(list)
+        }
+        return groups
+    }
+}

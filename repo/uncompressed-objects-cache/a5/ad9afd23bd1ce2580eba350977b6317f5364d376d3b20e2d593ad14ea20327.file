@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// While the canvas is inside a group: Back, and where the group sits -
+// "Canvas › Intro › Title card" - the outer levels clickable, as the
+// timeline's lanes and the preview's nest trail read.
+Studio.CanvasChip {
+    id: trail
+
+    required property Studio.NodeManager manager
+    required property Studio.GraphScope scope
+    readonly property var levels: trail.scope.trail
+
+    shown: trail.scope.group !== null
+    leftPadding: Kirigami.Units.smallSpacing
+    rightPadding: Kirigami.Units.smallSpacing * 2.5
+
+    readonly property real fontSize: Kirigami.Theme.defaultFont.pointSize * 0.92
+
+    contentItem: RowLayout {
+        spacing: 0
+
+        ToolButton {
+            objectName: "graphBackButton"
+            icon.name: "go-previous"
+            display: AbstractButton.IconOnly
+            text: i18n("Back to %1", Studio.NodeStyle.buttonText(trail.levels.length > 1 ? trail.levels[trail.levels.length - 2].name : ""))
+            onClicked: trail.scope.leave()
+            ToolTip.visible: hovered
+            ToolTip.delay: Kirigami.Units.toolTipDelay
+            ToolTip.text: text.replace(/&&/g, "&")
+        }
+
+        Repeater {
+            model: trail.levels.length
+
+            delegate: RowLayout {
+                id: crumbRow
+                required property int index
+                readonly property bool last: index === trail.levels.length - 1
+                readonly property string name: trail.levels[index]?.name ?? ""
+                spacing: 0
+
+                Label {
+                    visible: crumbRow.index > 0
+                    text: "›"
+                    font.pointSize: trail.fontSize
+                    color: Kirigami.Theme.disabledTextColor
+                    leftPadding: Kirigami.Units.smallSpacing
+                    rightPadding: Kirigami.Units.smallSpacing
+                }
+
+                // An outer level: a link back out to it.
+                Label {
+                    visible: !crumbRow.last
+                    leftPadding: crumbRow.index === 0 ? Kirigami.Units.smallSpacing : 0
+                    text: crumbRow.name
+                    font.pointSize: trail.fontSize
+                    font.underline: outHover.hovered
+                    color: outHover.hovered ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
+                    Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                    HoverHandler { id: outHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: trail.manager.activeNode = trail.levels[crumbRow.index] }
+                    ToolTip.visible: outHover.hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    ToolTip.text: i18n("Back out to %1", crumbRow.name)
+                }
+
+                Label {
+                    visible: crumbRow.last
+                    text: crumbRow.name
+                    font.pointSize: trail.fontSize
+                    font.weight: Font.DemiBold
+                    HoverHandler { id: hereHover }
+                    ToolTip.visible: hereHover.hovered
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                    ToolTip.text: i18n("Inside this group. Escape goes back.")
+                }
+            }
+        }
+    }
+}

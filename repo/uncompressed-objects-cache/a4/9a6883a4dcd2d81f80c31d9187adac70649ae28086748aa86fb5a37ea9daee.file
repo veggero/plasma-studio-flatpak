@@ -1,0 +1,280 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// What can be typed in a formula, in three groups: the page's variables, the
+// outputs of other elements, and the functions. It never covers the field it
+// belongs to: below it, or above when the window has no room. The editor
+// forwards the keys: arrows move, Enter or Tab take, Escape closes.
+Popup {
+    id: root
+
+    required property Item field
+    // Interaction.completions() items: variables, then outputs, then functions.
+    property var items: []
+    property int current: 0
+
+    signal picked(var item)
+
+    readonly property var variables: root.items.filter(i => i.group === "variable")
+    readonly property var outputs: root.items.filter(i => i.group === "output")
+    readonly property var functions: root.items.filter(i => i.group === "function")
+    readonly property int outputBase: root.variables.length
+    readonly property int functionBase: root.outputBase + root.outputs.length
+    readonly property real overhang: Kirigami.Units.smallSpacing * 1.5
+
+    parent: root.field
+    x: -root.overhang
+    width: root.field.width + root.overhang * 2
+    padding: 0
+    focus: false
+    modal: false
+    closePolicy: Popup.CloseOnPressOutside
+
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration } }
+    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Kirigami.Units.shortDuration } }
+
+    background: Kirigami.ShadowedRectangle {
+        Kirigami.Theme.colorSet: Kirigami.Theme.View
+        Kirigami.Theme.inherit: false
+        color: Kirigami.Theme.backgroundColor
+        border.width: 1
+        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.28)
+        radius: Kirigami.Units.cornerRadius
+        shadow.size: 18
+        shadow.yOffset: 4
+        shadow.color: Qt.rgba(0, 0, 0, Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark ? 0.45 : 0.16)
+    }
+
+    // Under the field, or over it when the window ends first.
+    function place() {
+        const gap = Kirigami.Units.smallSpacing
+        const bottom = root.field.mapToItem(null, 0, root.field.height).y
+        root.y = bottom + root.implicitHeight + gap * 2 < root.field.Window.height ? root.field.height + gap : -root.implicitHeight - gap
+    }
+
+    function show(found) {
+        root.items = found.items
+        root.current = 0
+        root.place()
+        if (!root.opened) root.open()
+    }
+
+    function reveal() {
+        const repeater = root.current < root.outputBase ? variableRows : root.current < root.functionBase ? outputRows : functionRows
+        const base = repeater === variableRows ? 0 : repeater === outputRows ? root.outputBase : root.functionBase
+        const row = repeater.itemAt(root.current - base)
+        if (!row) return
+        const top = row.mapToItem(flick.contentItem, 0, 0).y
+        if (top < flick.contentY) flick.contentY = top - Kirigami.Units.smallSpacing
+        else if (top + row.height > flick.contentY + flick.height) flick.contentY = top + row.height - flick.height + Kirigami.Units.smallSpacing
+    }
+
+    onCurrentChanged: Qt.callLater(root.reveal)
+    onImplicitHeightChanged: if (root.opened) root.place()
+
+    // Whether the key was the list's.
+    function handleKey(event) {
+        const count = root.items.length
+        if (count === 0) return false
+        switch (event.key) {
+        case Qt.Key_Down: root.current = (root.current + 1) % count; return true
+        case Qt.Key_Up: root.current = (root.current - 1 + count) % count; return true
+        case Qt.Key_PageDown: root.current = Math.min(count - 1, root.current + 8); return true
+        case Qt.Key_PageUp: root.current = Math.max(0, root.current - 8); return true
+        case Qt.Key_Tab: case Qt.Key_Return: case Qt.Key_Enter: root.picked(root.items[root.current]); return true
+        case Qt.Key_Escape: root.close(); return true
+        }
+        return false
+    }
+
+    component GroupTitle: Label {
+        Layout.fillWidth: true
+        Layout.leftMargin: Kirigami.Units.smallSpacing * 2
+        Layout.topMargin: Kirigami.Units.smallSpacing * 1.5
+        font.pointSize: Studio.SettingStyle.smallFont.pointSize * 0.92
+        font.weight: Font.DemiBold
+        font.capitalization: Font.AllUppercase
+        font.letterSpacing: 0.4
+        color: Studio.SettingStyle.muted(Kirigami.Theme)
+        elide: Text.ElideRight
+    }
+
+    // One choice: the plate, and the pointer or a click choosing it.
+    component Entry: Item {
+        id: entry
+        required property int slot
+        required property var item
+        default property alias content: holder.data
+        readonly property bool on: root.current === entry.slot
+        readonly property color ink: entry.on ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+        readonly property color softInk: entry.on ? Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.highlightColor, Kirigami.Theme.highlightedTextColor, 0.8)
+                                                  : Studio.SettingStyle.muted(Kirigami.Theme)
+        implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.45)
+        Studio.ListHighlight { selected: entry.on }
+        Item {
+            id: holder
+            anchors.fill: parent
+            anchors.leftMargin: Kirigami.Units.smallSpacing * 2.5
+            anchors.rightMargin: Kirigami.Units.smallSpacing * 2.5
+        }
+        HoverHandler { onHoveredChanged: if (hovered) root.current = entry.slot }
+        TapHandler { onTapped: root.picked(entry.item) }
+    }
+
+    component Mono: Label {
+        font: Studio.SettingStyle.monoFont
+        elide: Text.ElideRight
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 0
+
+        Flickable {
+            id: flick
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(column.implicitHeight + Kirigami.Units.smallSpacing * 2, Kirigami.Units.gridUnit * 16)
+            contentWidth: width
+            contentHeight: column.implicitHeight + Kirigami.Units.smallSpacing * 2
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: Studio.GutterScrollBar { id: bar }
+            Kirigami.WheelHandler { target: flick }
+
+            ColumnLayout {
+                id: column
+                x: Kirigami.Units.smallSpacing
+                y: Kirigami.Units.smallSpacing
+                width: flick.width - Kirigami.Units.smallSpacing * 2 - bar.room
+                spacing: 0
+
+                GroupTitle { text: i18nc("@title:group in the formula completions", "Variables"); visible: root.variables.length > 0 }
+                Repeater {
+                    id: variableRows
+                    model: root.variables
+                    delegate: Entry {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        slot: index
+                        item: modelData
+                        Kirigami.Icon {
+                            id: variableIcon
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Kirigami.Units.iconSizes.small * 0.75
+                            height: width
+                            source: "code-variable"
+                            isMask: true
+                            color: softInk
+                        }
+                        Mono {
+                            anchors.left: variableIcon.right
+                            anchors.leftMargin: Kirigami.Units.smallSpacing * 2
+                            anchors.right: variableValue.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData.label
+                            font.weight: Font.DemiBold
+                            color: ink
+                        }
+                        Label {
+                            id: variableValue
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.typeLabel(modelData.type) + " · " + modelData.value
+                            font: Studio.SettingStyle.smallFont
+                            color: softInk
+                        }
+                    }
+                }
+
+                GroupTitle { text: i18nc("@title:group in the formula completions", "Outputs of other elements"); visible: root.outputs.length > 0 }
+                Repeater {
+                    id: outputRows
+                    model: root.outputs
+                    delegate: Entry {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        slot: root.outputBase + index
+                        item: modelData
+                        Studio.KindBadge {
+                            id: outputBadge
+                            anchors.verticalCenter: parent.verticalCenter
+                            node: modelData.component
+                            implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 0.95)
+                        }
+                        Row {
+                            anchors.left: outputBadge.right
+                            anchors.leftMargin: Kirigami.Units.smallSpacing * 2
+                            anchors.right: outputValue.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            clip: true
+                            Label {
+                                text: modelData.element + " › "
+                                font: Studio.SettingStyle.font
+                                color: softInk
+                            }
+                            Label {
+                                text: modelData.label
+                                font.family: Studio.SettingStyle.font.family
+                                font.pointSize: Studio.SettingStyle.font.pointSize
+                                font.weight: Font.DemiBold
+                                color: ink
+                            }
+                        }
+                        Label {
+                            id: outputValue
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData.value
+                            font: Studio.SettingStyle.smallFont
+                            color: softInk
+                        }
+                    }
+                }
+
+                GroupTitle { text: i18nc("@title:group in the formula completions", "Functions"); visible: root.functions.length > 0 }
+                Grid {
+                    Layout.fillWidth: true
+                    columns: 2
+                    Repeater {
+                        id: functionRows
+                        model: root.functions
+                        delegate: Entry {
+                            required property var modelData
+                            required property int index
+                            width: column.width / 2
+                            slot: root.functionBase + index
+                            item: modelData
+                            Row {
+                                anchors.fill: parent
+                                clip: true
+                                Mono {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.label
+                                    font.weight: Font.DemiBold
+                                    color: ink
+                                }
+                                Mono {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.signature
+                                    color: softInk
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    function typeLabel(type) {
+        return type === "text" ? i18n("Text") : type === "bool" ? i18n("Yes/no") : type === "color" ? i18n("Color") : i18n("Number")
+    }
+}

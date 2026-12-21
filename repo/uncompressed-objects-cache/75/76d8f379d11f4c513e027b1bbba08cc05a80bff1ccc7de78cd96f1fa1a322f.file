@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.components
+
+// A chip floating over the canvas - view options, a node's handle modes, where
+// in the nest the view is. It fades and settles in rather than popping, and
+// stays laid out while it fades.
+FloatingToolBar {
+    // Whether the chip belongs on screen; `visible` follows the fade.
+    property bool shown: true
+
+    padding: 3
+    opacity: shown ? 1 : 0
+    scale: shown ? 1 : 0.97
+    visible: opacity > 0
+    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+    Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+}

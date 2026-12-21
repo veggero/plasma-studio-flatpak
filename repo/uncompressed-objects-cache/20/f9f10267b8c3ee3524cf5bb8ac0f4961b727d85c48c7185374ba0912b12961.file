@@ -1,0 +1,223 @@
+// SPDX-FileCopyrightText: 2026 Niccolò Venerandi <niccolo@venerandi.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import Studio as Studio
+import StudioEditor as Studio
+
+// A section of the sidebar that belongs to an element rather than to a node of
+// its chain - Variables, Behaviors, Interactions - all alike and unlike an
+// effect: a tinted line with the section's icon, its name in small capitals
+// and how many it holds, an eye that switches everything in it off at once, a
+// ⋮, and the + that adds one; its rows below. Whether it is open is the
+// sidebar's to keep, as it keeps the nodes': the header asks with
+// `toggleExpanded()` and the answer comes back as `choice`.
+Item {
+    id: section
+
+    property string title
+    property string icon
+    // How many it holds, beside the title.
+    property int count: 0
+    // It holds something: one that does starts open, one that does not starts shut.
+    readonly property bool filled: section.count > 0
+    // Open or shut as the user left it, undefined until they do.
+    property var choice
+    readonly property bool expanded: section.choice ?? section.startsOpen
+    // Whether it held something when it was made.
+    property bool startsOpen: false
+    // Everything in it is switched off: the eye is shut. A section that cannot be switched off has no eye.
+    property bool off: false
+    property bool switchable: true
+    // What the eye does, said on hover.
+    property string eyeTip
+    // What the section is, said over its name; what the + adds, and whether there is anything left to add.
+    property string titleTip
+    property string addTip
+    property bool canAdd: true
+    readonly property alias addButton: addButton
+    property string menuTip: i18n("More for %1", section.title)
+    // The section's contents, shown while it is open.
+    default property alias contents: bodyColumn.data
+    readonly property alias header: header
+    // The ⋮ is open, from the owner's menu.
+    property bool menuShown: false
+
+    signal toggleExpanded()
+    signal eyeClicked()
+    signal menuRequested(Item anchor)
+    signal addRequested()
+
+    readonly property color mutedColor: Studio.SettingStyle.muted(Kirigami.Theme)
+    readonly property bool buttonsWanted: headerHover.hovered || header.activeFocus || eye.inUse || menuButton.inUse
+    // The buttons are made while the header is pointed at, as the other sections' are, and kept a moment after.
+    property bool buttonsLive: false
+    onButtonsWantedChanged: {
+        if (section.buttonsWanted) { section.buttonsLive = true; letGo.stop() }
+        else letGo.restart()
+    }
+    Timer { id: letGo; interval: 1000; onTriggered: section.buttonsLive = false }
+
+    Component.onCompleted: section.startsOpen = section.filled
+
+    // Opened or closed from its header: the one change that unfolds.
+    property bool unfolding: false
+    onToggleExpanded: { section.unfolding = true; unfolded.restart() }
+    function open() { if (!section.expanded) section.toggleExpanded() }
+    Timer { id: unfolded; interval: Kirigami.Units.longDuration + 100; onTriggered: section.unfolding = false }
+
+    implicitHeight: column.implicitHeight
+
+    ColumnLayout {
+        id: column
+        width: parent.width
+        spacing: 0
+
+        Rectangle {
+            id: header
+            objectName: "logicHeader"
+            Layout.fillWidth: true
+            implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.6)
+            color: headerHover.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : Qt.alpha(Kirigami.Theme.textColor, 0.04)
+            Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: section.title
+            Accessible.description: section.titleTip
+            Accessible.onPressAction: section.toggleExpanded()
+
+            // What a key does to the focused header, or null: the other sections' keys.
+            function keyAction(event) {
+                if (Studio.Keymap.matches(event, "section.toggle")) return () => section.toggleExpanded()
+                if (Studio.Keymap.matches(event, "menu")) return () => section.menuRequested(menuButton.button ?? menuButton)
+                return null
+            }
+            Keys.onShortcutOverride: (event) => event.accepted = header.keyAction(event) !== null
+            Keys.onPressed: (event) => {
+                let action = header.keyAction(event)
+                if (!action) return
+                action()
+                event.accepted = true
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                visible: header.activeFocus && Studio.ModifierWatcher.keyboardNavigating
+                color: "transparent"
+                border.width: 1
+                border.color: Kirigami.Theme.focusColor
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onPressed: header.forceActiveFocus()
+                onClicked: (mouse) => mouse.button === Qt.RightButton ? section.menuRequested(null) : section.toggleExpanded()
+            }
+            HoverHandler { id: headerHover }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Kirigami.Units.smallSpacing * 2.5
+                anchors.rightMargin: Kirigami.Units.smallSpacing
+                spacing: Kirigami.Units.smallSpacing * 1.5
+
+                Kirigami.Icon {
+                    source: section.icon
+                    Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                    Layout.preferredHeight: Layout.preferredWidth
+                    color: section.mutedColor
+                    isMask: true
+                    opacity: section.off ? 0.45 : 1
+                }
+                Label {
+                    id: titleLabel
+                    text: section.title
+                    font.pointSize: Studio.SettingStyle.smallFont.pointSize
+                    font.weight: Font.DemiBold
+                    font.capitalization: Font.AllUppercase
+                    font.letterSpacing: 0.6
+                    font.strikeout: section.off
+                    color: section.off ? Studio.SettingStyle.faint(Kirigami.Theme) : section.mutedColor
+                    HoverHandler { id: titleHover }
+                    ToolTip.text: section.titleTip
+                    ToolTip.visible: titleHover.hovered && section.titleTip !== ""
+                    ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+                Label {
+                    visible: section.count > 0
+                    text: section.count
+                    font: Studio.SettingStyle.smallFont
+                    color: Studio.SettingStyle.faint(Kirigami.Theme)
+                }
+                Item { Layout.fillWidth: true }
+
+                HeaderButton {
+                    id: eye
+                    objectName: "logicEye"
+                    visible: section.switchable && section.filled
+                    live: section.buttonsLive
+                    iconColor: section.mutedColor
+                    iconName: section.off ? "view-hidden" : "view-visible"
+                    onClicked: section.eyeClicked()
+                    tip: section.eyeTip
+                }
+                HeaderButton {
+                    id: menuButton
+                    objectName: "logicMenu"
+                    live: section.buttonsLive || section.menuShown
+                    iconColor: section.mutedColor
+                    iconName: "overflow-menu"
+                    onClicked: section.menuRequested(menuButton.button ?? menuButton)
+                    tip: section.menuShown ? "" : section.menuTip
+                }
+                Studio.MiniButton {
+                    id: addButton
+                    objectName: "logicAdd"
+                    icon.name: "list-add"
+                    enabled: section.canAdd
+                    tip: section.addTip
+                    onClicked: section.addRequested()
+                }
+                Kirigami.Icon {
+                    source: "arrow-down"
+                    Layout.preferredWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                    Layout.preferredHeight: Layout.preferredWidth
+                    color: Studio.SettingStyle.faint(Kirigami.Theme)
+                    isMask: true
+                    rotation: section.expanded ? 180 : 0
+                    Behavior on rotation { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+                }
+            }
+        }
+
+        Item {
+            id: body
+            Layout.fillWidth: true
+            // Preferred, not implicit: a layout keeps the last height of an item whose implicit height is 0.
+            Layout.preferredHeight: section.expanded ? bodyColumn.implicitHeight : 0
+            clip: true
+            Behavior on Layout.preferredHeight {
+                enabled: section.unfolding
+                NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+            }
+            ColumnLayout {
+                id: bodyColumn
+                width: parent.width
+                spacing: 0
+                visible: section.expanded || body.Layout.preferredHeight > 0
+                opacity: section.expanded ? 1 : 0
+                Behavior on opacity { enabled: section.unfolding; NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: Studio.SettingStyle.separator(Kirigami.Theme)
+        }
+    }
+}
